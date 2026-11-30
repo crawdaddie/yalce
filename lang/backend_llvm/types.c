@@ -175,7 +175,10 @@ LLVMTypeRef tuple_type(Type *tuple_type, JITLangCtx *ctx,
 
   for (int i = 0; i < len; i++) {
 
-    if (tuple_type->data.T_CONS.args[i]->kind == T_FN &&
+    // Unit occupies storage in aggregates; LLVM void cannot be a field.
+    if (tuple_type->data.T_CONS.args[i]->kind == T_VOID) {
+      element_types[i] = LLVMInt8TypeInContext(module_context(module));
+    } else if (tuple_type->data.T_CONS.args[i]->kind == T_FN &&
         !is_closure(tuple_type->data.T_CONS.args[i])) {
       element_types[i] = generic_ptr_type(module);
     } else {

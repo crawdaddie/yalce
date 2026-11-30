@@ -14,4 +14,5 @@ double audio_clock_now(void);
 void audio_clock_publish(uint64_t sample, double time, int sample_rate);
 void audio_clock_invalidate(void);
 int audio_clock_read(AudioClock *snapshot);
+int audio_clock_wait(void);
 #endif

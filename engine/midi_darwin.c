@@ -42,6 +42,7 @@ static TransportCallback midi_stop_handler;
 
 // macOS-specific variables
 static MIDIPortRef output_port;
+static MIDIPortRef input_port;
 static MIDIClientRef client;
 static double sample_to_ns_ratio;
 static mach_timebase_info_data_t timebase_info;
@@ -227,6 +228,10 @@ static void MIDIInputCallback(const MIDIPacketList *pktlist,
 
 // Setup functions
 void midi_setup() {
+  if (client) {
+    return;
+  }
+
   // Initialize handler arrays
   memset(cc_handlers, 0, sizeof(cc_handlers));
   memset(note_on_handlers, 0, sizeof(note_on_handlers));
@@ -235,16 +240,15 @@ void midi_setup() {
 
   MIDIClientCreate(CFSTR("MIDI client"), NULL, NULL, &client);
 
-  MIDIPortRef inputPort;
   MIDIInputPortCreate(client, CFSTR("Input port"), MIDIInputCallback, NULL,
-                      &inputPort);
+                      &input_port);
 
   ItemCount sourceCount = MIDIGetNumberOfSources();
   printf("Found %lu MIDI source%s\n", sourceCount, sourceCount > 1 ? "s" : "");
 
   for (ItemCount i = 0; i < sourceCount; i++) {
     MIDIEndpointRef source = MIDIGetSource(i);
-    MIDIPortConnectSource(inputPort, source, NULL);
+    MIDIPortConnectSource(input_port, source, NULL);
 
     CFStringRef nameCF;
     char name[128];
@@ -259,6 +263,34 @@ void midi_setup() {
     }
   }
   init_midi_timing(get_start_time());
+}
+
+int midi_connect_input(const char *name) {
+  if (!name || !*name) {
+    return -1;
+  }
+  midi_setup();
+  if (!input_port) {
+    return -1;
+  }
+
+  for (ItemCount i = 0; i < MIDIGetNumberOfSources(); i++) {
+    MIDIEndpointRef source = MIDIGetSource(i);
+    CFStringRef source_name;
+    if (MIDIObjectGetStringProperty(source, kMIDIPropertyName, &source_name) != noErr) {
+      continue;
+    }
+    char port_name[128];
+    Boolean valid = CFStringGetCString(source_name, port_name, sizeof(port_name),
+                                       kCFStringEncodingUTF8);
+    CFRelease(source_name);
+    if (valid && strcmp(port_name, name) == 0) {
+      // Setup already subscribes to every CoreMIDI source.
+      return 0;
+    }
+  }
+  fprintf(stderr, "MIDI input not found: %s\n", name);
+  return -1;
 }
 
 void midi_out_setup() {

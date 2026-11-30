@@ -23,6 +23,8 @@ typedef void (*TransportCallback)(void);
 
 // Core MIDI setup functions
 void midi_setup();
+// Exact source port name; repeated connections succeed. Returns 0 or -1.
+int midi_connect_input(const char *name);
 void midi_out_setup();
 
 // Handler registration functions
@@ -89,5 +91,9 @@ void list_destinations();
 
 // Raw data sending
 void send_data(midi_endpoint_t destination, size_t size, char *data);
+
+// Blocking control-thread exchange; replies use a separate input subscription.
+int midi_sysex_request(int destination, const unsigned char *request, int size,
+                       unsigned char *reply, int capacity, int timeout_ms);
 
 #endif

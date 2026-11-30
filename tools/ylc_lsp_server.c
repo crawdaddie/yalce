@@ -27,6 +27,8 @@
 #define LSP_SYMBOL_KIND_OPERATOR 25
 
 #define LSP_SYNC_FULL 1
+#define LSP_INVALID_REQUEST -32600
+#define LSP_INVALID_PARAMS -32602
 #define SERVER_CONTINUE 0
 #define SERVER_EXIT_OK 1
 #define SERVER_EXIT_ERROR 2
@@ -51,6 +53,7 @@ typedef struct {
 
 typedef struct {
   Ast *node;
+  Type *type;
   long long start_offset;
   long long end_offset;
 } node_match;
@@ -67,10 +70,11 @@ typedef struct {
   lsp_server *server;
   document *doc;
   Ast *target_node;
-  char *target_name;
+  const char *target_name;
   long long cursor_offset;
   bool done;
   Ast *definition_node;
+  definition_binding *scope;
   definition_binding *allocated_bindings;
 } definition_search;
 
@@ -352,6 +356,8 @@ static long long top_level_stmt_end_offset(const char *src,
   return offset;
 }
 
+static bool should_clamp_selection_end_with_scan(Ast *node);
+
 static bool stmt_range_for_doc(document *doc, Ast *stmt, Ast *next_stmt,
                                source_range *out_range) {
   long long end_offset = 0;
@@ -360,7 +366,9 @@ static bool stmt_range_for_doc(document *doc, Ast *stmt, Ast *next_stmt,
     return false;
   }
 
-  if (next_stmt && next_stmt->loc_info) {
+  // A final function spans its body, including newlines and semicolons.
+  if ((next_stmt && next_stmt->loc_info) ||
+      !should_clamp_selection_end_with_scan(stmt)) {
     return true;
   }
 
@@ -541,17 +549,7 @@ static char *completion_prefix_at_position(const char *src, int line,
   return prefix;
 }
 
-static Type *completion_item_type(TypeEnv *type_env) {
-  if (!type_env) {
-    return NULL;
-  }
-
-  return type_env->type;
-}
-
-static int completion_kind_for_type(TypeEnv *type_env) {
-  Type *type = completion_item_type(type_env);
-
+static int completion_kind_for_type(Type *type) {
   if (!type) {
     return LSP_COMPLETION_KIND_TEXT;
   }
@@ -567,17 +565,17 @@ static int completion_kind_for_type(TypeEnv *type_env) {
   return LSP_COMPLETION_KIND_VARIABLE;
 }
 
-static void add_completion_item(struct json_object *items, ht *seen,
+static struct json_object *add_completion_item(struct json_object *items, ht *seen,
                                 const char *label, int kind, Type *type) {
   struct json_object *item;
   char *sort_text;
 
   if (!items || !seen || !label || ht_get(seen, label)) {
-    return;
+    return NULL;
   }
 
   if (!ht_set(seen, label, (void *)label)) {
-    return;
+    return NULL;
   }
 
   item = json_object_new_object();
@@ -594,21 +592,29 @@ static void add_completion_item(struct json_object *items, ht *seen,
     free(sort_text);
   }
 
+  if (type && !is_module(type)) {
+    char *signature = type_to_string_dynamic(type);
+    if (signature) {
+      json_object_object_add(item, "detail", json_object_new_string(signature));
+      free(signature);
+    }
+  }
   json_object_array_add(items, item);
+  return item;
 }
 
-static void add_completion_item_if_matches(struct json_object *items, ht *seen,
+static struct json_object *add_completion_item_if_matches(struct json_object *items, ht *seen,
                                            const char *label, int kind,
                                            Type *type, const char *prefix) {
   if (!label || !prefix) {
-    return;
+    return NULL;
   }
 
   if (strncmp(label, prefix, strlen(prefix)) != 0) {
-    return;
+    return NULL;
   }
 
-  add_completion_item(items, seen, label, kind, type);
+  return add_completion_item(items, seen, label, kind, type);
 }
 
 typedef struct completion_builtin_ctx {
@@ -626,7 +632,7 @@ static void add_builtin_completion(const char *name, TypeEnv *entry,
   }
 
   add_completion_item_if_matches(ctx->items, ctx->seen, name,
-                                 completion_kind_for_type(entry), entry->type,
+                                 completion_kind_for_type(entry->type), entry->type,
                                  ctx->prefix);
 }
 
@@ -641,6 +647,9 @@ static node_match choose_better_match(node_match current,
   }
 
   if (candidate.start_offset > current.start_offset) {
+    if (!candidate.type) {
+      candidate.type = current.type;
+    }
     return candidate;
   }
 
@@ -650,6 +659,9 @@ static node_match choose_better_match(node_match current,
 
   if ((candidate.end_offset - candidate.start_offset) <
       (current.end_offset - current.start_offset)) {
+    if (!candidate.type) {
+      candidate.type = current.type;
+    }
     return candidate;
   }
 
@@ -735,16 +747,19 @@ static node_match find_smallest_node_in_subtree(Ast *node,
   }
 
   start_offset = node->loc_info->absolute_offset;
-  if (start_offset > cursor_offset || cursor_offset >= end_offset ||
-      start_offset >= end_offset) {
+  if (cursor_offset >= end_offset) {
     return best;
   }
 
-  best = (node_match){
-      .node = node,
-      .start_offset = start_offset,
-      .end_offset = end_offset,
-  };
+  // Pipes place the callee after its argument; still visit earlier children.
+  if (start_offset <= cursor_offset && start_offset < end_offset) {
+    best = (node_match){
+        .node = node,
+        .type = node->type,
+        .start_offset = start_offset,
+        .end_offset = end_offset,
+    };
+  }
 
   switch (node->tag) {
   case AST_BODY:
@@ -1328,6 +1343,13 @@ static Ast *import_module_ast(Ast *import_ast) {
   }
 
   module = get_module(key);
+  if (!module) {
+    register_module_ast(key, NULL);
+    module = get_module(key);
+  }
+  if (module && !module->ast) {
+    module = init_import(module);
+  }
   return module ? module->ast : NULL;
 }
 
@@ -1388,84 +1410,46 @@ static Ast *stmt_value_node(Ast *stmt) {
   return NULL;
 }
 
-static bool find_module_member_definition(Ast *module_ast, const char *name,
-                                          Ast **definition_node_out,
-                                          Ast **value_node_out) {
-  Ast *body = module_body(module_ast);
-
-  if (definition_node_out) {
-    *definition_node_out = NULL;
-  }
-  if (value_node_out) {
-    *value_node_out = NULL;
-  }
-
-  if (!body || !name) {
-    return false;
-  }
-
-  if (body->tag != AST_BODY) {
-    const char *candidate = stmt_binding_name(body);
-    if (!candidate || strcmp(candidate, name) != 0) {
-      return false;
-    }
-
-    if (definition_node_out) {
-      *definition_node_out = stmt_definition_node(body);
-    }
-    if (value_node_out) {
-      *value_node_out = stmt_value_node(body);
-    }
-    return definition_node_out ? *definition_node_out != NULL : true;
-  }
-
-  for (AstList *stmt = body->data.AST_BODY.stmts; stmt; stmt = stmt->next) {
-    const char *candidate = stmt_binding_name(stmt->ast);
-    if (!candidate || strcmp(candidate, name) != 0) {
-      continue;
-    }
-
-    if (definition_node_out) {
-      *definition_node_out = stmt_definition_node(stmt->ast);
-    }
-    if (value_node_out) {
-      *value_node_out = stmt_value_node(stmt->ast);
-    }
-    return definition_node_out ? *definition_node_out != NULL : true;
-  }
-
-  return false;
-}
+static definition_binding *
+definition_push_stmt_binding(definition_search *search, definition_binding *env,
+                             Ast *stmt);
 
 static definition_binding *
 definition_push_module_exports(definition_search *search,
                                definition_binding *env, Ast *module_ast) {
   Ast *body = module_body(module_ast);
-
   if (!body) {
     return env;
   }
 
+  // Follow open imports so re-exports keep their original definitions.
   if (body->tag != AST_BODY) {
-    const char *name = stmt_binding_name(body);
-    Ast *def_node = stmt_definition_node(body);
-    Ast *value_node = stmt_value_node(body);
-    if (name && def_node) {
-      env = definition_push_binding(search, env, name, def_node, value_node);
-    }
-    return env;
+    return definition_push_stmt_binding(search, env, body);
   }
 
   for (AstList *stmt = body->data.AST_BODY.stmts; stmt; stmt = stmt->next) {
-    const char *name = stmt_binding_name(stmt->ast);
-    Ast *def_node = stmt_definition_node(stmt->ast);
-    Ast *value_node = stmt_value_node(stmt->ast);
-    if (name && def_node) {
-      env = definition_push_binding(search, env, name, def_node, value_node);
-    }
+    env = definition_push_stmt_binding(search, env, stmt->ast);
+  }
+  return env;
+}
+
+static bool find_module_member_definition(Ast *module_ast, const char *name,
+                                          Ast **definition_node_out,
+                                          Ast **value_node_out) {
+  definition_search search = {0};
+  definition_binding *env = definition_push_module_exports(&search, NULL,
+                                                           module_ast);
+  definition_binding *binding = definition_lookup(env, name);
+  if (definition_node_out) {
+    *definition_node_out = binding ? binding->definition_node : NULL;
+  }
+  if (value_node_out) {
+    *value_node_out = binding ? binding->value_node : NULL;
   }
 
-  return env;
+  bool found = binding != NULL;
+  definition_search_free_bindings(&search);
+  return found;
 }
 
 static bool definition_set_from_binding(definition_search *search,
@@ -1766,6 +1750,7 @@ static bool resolve_expr_definition(definition_search *search,
   switch (node->tag) {
   case AST_IDENTIFIER:
     if (cursor_on_identifier(search, node)) {
+      search->scope = env;
       definition_binding *binding =
           definition_lookup(env, node->data.AST_IDENTIFIER.value);
       if (binding) {
@@ -2747,6 +2732,7 @@ static void handle_initialize(lsp_server *server, int id) {
   struct json_object *completion_provider = json_object_new_object();
   struct json_object *sync = json_object_new_object();
   struct json_object *trigger_characters = json_object_new_array();
+  struct json_object *rename_provider = json_object_new_object();
 
   (void)server;
 
@@ -2764,8 +2750,9 @@ static void handle_initialize(lsp_server *server, int id) {
                          json_object_new_boolean(1));
   json_object_object_add(capabilities, "referencesProvider",
                          json_object_new_boolean(1));
-  json_object_object_add(capabilities, "renameProvider",
+  json_object_object_add(rename_provider, "prepareProvider",
                          json_object_new_boolean(1));
+  json_object_object_add(capabilities, "renameProvider", rename_provider);
   for (size_t i = 0; i < sizeof(completion_trigger_chars) /
                              sizeof(completion_trigger_chars[0]);
        i++) {
@@ -2821,6 +2808,7 @@ static void handle_did_change(lsp_server *server, struct json_object *params) {
 
   if (!json_object_object_get_ex(params, "textDocument", &text_document) ||
       !json_object_object_get_ex(params, "contentChanges", &changes) ||
+      !json_object_is_type(changes, json_type_array) ||
       json_object_array_length(changes) == 0) {
     return;
   }
@@ -2908,6 +2896,30 @@ static void handle_document_symbol(lsp_server *server, int id,
   send_response_int(id, symbols);
 }
 
+static bool paren_block_range(document *doc, long long cursor,
+                               source_range *range) {
+  if (doc->root->tag != AST_BODY) {
+    return false;
+  }
+
+  for (AstList *stmt = doc->root->data.AST_BODY.stmts; stmt; stmt = stmt->next) {
+    loc_info *loc = stmt->ast->loc_info;
+    if (!loc || loc->paren_end <= loc->paren_start ||
+        cursor < loc->paren_start || cursor >= loc->paren_end) {
+      continue;
+    }
+
+    range->start_offset = loc->paren_start;
+    range->end_offset = loc->paren_end;
+    line_col_for_offset(doc->text, range->start_offset, &range->start_line,
+                        &range->start_col);
+    line_col_for_offset(doc->text, range->end_offset, &range->end_line,
+                        &range->end_col);
+    return true;
+  }
+  return false;
+}
+
 static void handle_selection_range(lsp_server *server, int id,
                                    struct json_object *params) {
   struct json_object *text_document = NULL;
@@ -2918,8 +2930,9 @@ static void handle_selection_range(lsp_server *server, int id,
   int num_positions;
 
   if (!json_object_object_get_ex(params, "textDocument", &text_document) ||
-      !json_object_object_get_ex(params, "positions", &positions)) {
-    send_error_int(id, -32602, "missing selectionRange params");
+      !json_object_object_get_ex(params, "positions", &positions) ||
+      !json_object_is_type(positions, json_type_array)) {
+    send_error_int(id, LSP_INVALID_PARAMS, "invalid selectionRange params");
     json_object_put(ranges);
     return;
   }
@@ -2938,15 +2951,20 @@ static void handle_selection_range(lsp_server *server, int id,
     struct json_object *selection = json_object_new_object();
     int line = json_get_int_default(position, "line", 0) + 1;
     int character = json_get_int_default(position, "character", 0);
-    long long cursor_offset;
+    long long cursor_offset = offset_for_position(doc->text, line - 1, character);
     long long target_end_offset = 0;
     Ast *next_stmt = NULL;
     Ast *stmt = find_stmt_at_line(doc, line, &next_stmt);
 
+    if (paren_block_range(doc, cursor_offset, &range)) {
+      json_object_object_add(selection, "range", range_to_json(&range));
+      json_object_array_add(ranges, selection);
+      continue;
+    }
+
     if (stmt && stmt_range_for_doc(doc, stmt, next_stmt, &range)) {
       Ast *target;
 
-      cursor_offset = offset_for_position(doc->text, line - 1, character);
       target = find_selection_target_in_sequence(
           stmt, cursor_offset, range.end_offset, &target_end_offset);
       if (target && target->loc_info &&
@@ -2982,6 +3000,69 @@ static void handle_selection_range(lsp_server *server, int id,
   send_response_int(id, ranges);
 }
 
+static Ast *resolve_definition_at_position(lsp_server *server, document *doc,
+                                           int line, int character,
+                                           char **target_name_out);
+
+static char *comment_above(Ast *node) {
+  if (!node || !node->loc_info || !node->loc_info->src_content) {
+    return NULL;
+  }
+
+  const char *src = node->loc_info->src_content;
+  long long end = node->loc_info->absolute_offset;
+  while (end > 0 && src[end - 1] != '\n') {
+    end--;
+  }
+
+  // Only adjacent comment lines document this declaration.
+  long long start = end;
+  while (start > 0) {
+    long long previous = start - 1;
+    while (previous > 0 && src[previous - 1] != '\n') {
+      previous--;
+    }
+    long long text = previous;
+    while (src[text] == ' ' || src[text] == '\t') {
+      text++;
+    }
+    if (src[text] != '#') {
+      break;
+    }
+    start = previous;
+  }
+  if (start == end) {
+    return NULL;
+  }
+
+  char *comment = malloc((size_t)(end - start) + 1);
+  if (!comment) {
+    return NULL;
+  }
+  size_t size = 0;
+  while (start < end) {
+    while (src[start] == ' ' || src[start] == '\t') {
+      start++;
+    }
+    start++;
+    if (src[start] == ' ') {
+      start++;
+    }
+    while (start < end && src[start] != '\n') {
+      if (src[start] != '\r') {
+        comment[size++] = src[start];
+      }
+      start++;
+    }
+    start++;
+    if (start < end) {
+      comment[size++] = '\n';
+    }
+  }
+  comment[size] = '\0';
+  return comment;
+}
+
 static void handle_hover(lsp_server *server, int id,
                          struct json_object *params) {
   struct json_object *text_document = NULL;
@@ -2995,10 +3076,12 @@ static void handle_hover(lsp_server *server, int id,
   long long cursor_offset;
   Ast *stmt;
   Ast *hover_node;
+  node_match hover_match;
   Ast *next_stmt = NULL;
   source_range range;
   char *type_str;
   char *value;
+  char *comment;
   const char *name = NULL;
   ObjString binding_name = {0};
 
@@ -3028,13 +3111,17 @@ static void handle_hover(lsp_server *server, int id,
   }
 
   cursor_offset = offset_for_position(doc->text, line - 1, character);
-  hover_node =
-      find_smallest_node_in_subtree(stmt, cursor_offset, range.end_offset).node;
-  if (!hover_node || !hover_node->type) {
+  hover_match =
+      find_smallest_node_in_subtree(stmt, cursor_offset, range.end_offset);
+  hover_node = hover_match.node;
+  if (!hover_node || !hover_match.type) {
     hover_node = stmt;
+    hover_match.type = stmt->type;
   }
 
-  type_str = type_to_string_dynamic(hover_node->type);
+  Ast *definition = resolve_definition_at_position(server, doc, line - 1,
+                                                    character, NULL);
+  type_str = type_to_string_dynamic(hover_match.type);
   if (!type_str) {
     json_object_put(result);
     send_response_int(id, json_object_new_null());
@@ -3050,15 +3137,21 @@ static void handle_hover(lsp_server *server, int id,
     name = hover_node->data.AST_IMPORT.identifier;
   }
 
-  if (name) {
-    size_t len = strlen(name) + strlen(type_str) + 16;
-    value = malloc(len);
-    snprintf(value, len, "`%s : %s`", name, type_str);
-  } else {
-    size_t len = strlen(type_str) + 8;
-    value = malloc(len);
-    snprintf(value, len, "`%s`", type_str);
+  comment = comment_above(definition);
+  size_t len = (name ? strlen(name) : 0) + strlen(type_str) +
+               (comment ? strlen(comment) : 0) + sizeof("` : `\n\n");
+  value = malloc(len);
+  if (!value) {
+    free(comment);
+    free(type_str);
+    json_object_put(contents);
+    json_object_put(result);
+    send_response_int(id, json_object_new_null());
+    return;
   }
+  snprintf(value, len, "`%s%s%s`%s%s", name ? name : "", name ? " : " : "",
+           type_str, comment ? "\n\n" : "", comment ? comment : "");
+  free(comment);
 
   json_object_object_add(contents, "kind", json_object_new_string("markdown"));
   json_object_object_add(contents, "value", json_object_new_string(value));
@@ -3237,6 +3330,11 @@ static void handle_references(lsp_server *server, int id,
 }
 
 static bool is_valid_rename_name(const char *name) {
+  static const char *reserved[] = {
+      "fn", "module", "let", "in", "and", "extern", "true", "false",
+      "match", "with", "import", "open", "type", "test", "of", "if",
+      "then", "else", "yield", "for", "to", "_",
+  };
   if (!name || name[0] == '\0') {
     return false;
   }
@@ -3247,6 +3345,12 @@ static bool is_valid_rename_name(const char *name) {
 
   for (size_t i = 1; name[i] != '\0'; i++) {
     if (!is_identifier_char(name[i])) {
+      return false;
+    }
+  }
+
+  for (size_t i = 0; i < sizeof(reserved) / sizeof(reserved[0]); i++) {
+    if (strcmp(name, reserved[i]) == 0) {
       return false;
     }
   }
@@ -3266,6 +3370,57 @@ static bool definition_node_belongs_to_doc(document *doc, Ast *node) {
   return strcmp(node->loc_info->src_file, doc->path) == 0;
 }
 
+static void handle_prepare_rename(lsp_server *server, int id,
+                                  struct json_object *params) {
+  struct json_object *text_document = NULL;
+  struct json_object *position = NULL;
+  if (!json_object_object_get_ex(params, "textDocument", &text_document) ||
+      !json_object_object_get_ex(params, "position", &position)) {
+    send_error_int(id, LSP_INVALID_PARAMS, "missing prepareRename params");
+    return;
+  }
+
+  const char *uri = json_get_string(text_document, "uri");
+  document *doc = uri ? find_doc(server, uri) : NULL;
+  int line = json_get_int_default(position, "line", 0);
+  int character = json_get_int_default(position, "character", 0);
+  Ast *definition = resolve_definition_at_position(server, doc, line, character,
+                                                   NULL);
+  if (!definition_node_belongs_to_doc(doc, definition)) {
+    send_response_int(id, json_object_new_null());
+    return;
+  }
+
+  long long offset = offset_for_position(doc->text, line, character);
+  Ast *next = NULL;
+  Ast *stmt = find_stmt_at_line(doc, line + 1, &next);
+  node_match match = {0};
+  source_range range;
+  if (stmt_range_for_doc(doc, stmt, next, &range)) {
+    match = find_smallest_node_in_subtree(stmt, offset, range.end_offset);
+  }
+  const char *name = NULL;
+  if (range_for_definition_node(definition, &range) &&
+      offset >= range.start_offset && offset < range.end_offset) {
+    name = definition->tag == AST_IDENTIFIER ? identifier_name(definition)
+                                            : stmt_binding_name(definition);
+  } else if (match.node && match.node->tag == AST_IDENTIFIER &&
+             range_for_definition_node(match.node, &range) &&
+             offset >= range.start_offset && offset < range.end_offset) {
+    name = identifier_name(match.node);
+  }
+  if (!name) {
+    send_response_int(id, json_object_new_null());
+    return;
+  }
+
+  struct json_object *result = json_object_new_object();
+  json_object_object_add(result, "range", range_to_json(&range));
+  json_object_object_add(result, "placeholder",
+                         json_object_new_string(name));
+  send_response_int(id, result);
+}
+
 static void handle_rename(lsp_server *server, int id,
                           struct json_object *params) {
   struct json_object *text_document = NULL;
@@ -3282,13 +3437,13 @@ static void handle_rename(lsp_server *server, int id,
 
   if (!json_object_object_get_ex(params, "textDocument", &text_document) ||
       !json_object_object_get_ex(params, "position", &position)) {
-    send_error_int(id, -32602, "missing rename params");
+    send_error_int(id, LSP_INVALID_PARAMS, "missing rename params");
     return;
   }
 
   new_name = json_get_string(params, "newName");
   if (!is_valid_rename_name(new_name)) {
-    send_error_int(id, -32602, "invalid rename target");
+    send_error_int(id, LSP_INVALID_PARAMS, "invalid rename target");
     return;
   }
 
@@ -3329,6 +3484,100 @@ static void handle_rename(lsp_server *server, int id,
   json_object_object_add(workspace_edit, "changes", changes);
   send_response_int(id, workspace_edit);
   free(target_name);
+}
+
+static char *completion_scope(document *doc, long long start, long long end,
+                               definition_search *search) {
+  static const char marker[] = "__ylc_completion";
+  char *name = identifier_text_at_offset(doc->text, start);
+  if (name) {
+    search->target_name = name;
+    search->cursor_offset = start;
+    resolve_body_definition(search, NULL, doc->root);
+    free(name);
+    search->target_name = NULL;
+    if (search->done) {
+      return NULL;
+    }
+    definition_search_free_bindings(search);
+    *search = (definition_search){0};
+  }
+
+  size_t length = strlen(doc->text);
+  char *source = malloc(length - (size_t)(end - start) + sizeof(marker));
+  if (!source) {
+    return NULL;
+  }
+  memcpy(source, doc->text, (size_t)start);
+  memcpy(source + start, marker, sizeof(marker) - 1);
+  strcpy(source + start + sizeof(marker) - 1, doc->text + end);
+
+  // Replace unfinished expressions so the parser can retain their local scope.
+  ParsingContext saved = pctx;
+  Ast *root = parse_input_buffer(doc->path, source);
+  pctx = saved;
+  search->target_name = marker;
+  search->cursor_offset = start;
+  resolve_body_definition(search, NULL, root);
+  if (search->done || !root || root->tag != AST_BODY) {
+    return source;
+  }
+
+  for (AstList *stmt = root->data.AST_BODY.stmts; stmt; stmt = stmt->next) {
+    if (stmt->ast->loc_info && stmt->ast->loc_info->absolute_offset >= start) {
+      break;
+    }
+    search->scope = definition_push_stmt_binding(search, search->scope,
+                                                 stmt->ast);
+  }
+  return source;
+}
+
+static definition_binding *completion_members(definition_search *search,
+                                               char *path) {
+  char *rest = NULL;
+  char *name = strtok_r(path, ".", &rest);
+  definition_binding *binding = definition_lookup(search->scope, name);
+  Ast *module = binding ? binding->value_node : NULL;
+  while (module && (name = strtok_r(NULL, ".", &rest))) {
+    Ast *definition = NULL;
+    Ast *value = NULL;
+    find_module_member_definition(module, name, &definition, &value);
+    module = value;
+  }
+  return definition_push_module_exports(search, NULL, module);
+}
+
+static void add_scope_completions(struct json_object *items, ht *seen,
+                                  definition_binding *scope,
+                                  const char *prefix) {
+  for (definition_binding *binding = scope; binding; binding = binding->next) {
+    Type *type = binding->definition_node->type;
+    int kind = type ? completion_kind_for_type(type)
+                    : LSP_COMPLETION_KIND_VARIABLE;
+    Ast *expr = binding->definition_node->tag == AST_LET
+                    ? binding->definition_node->data.AST_LET.expr
+                    : NULL;
+    if (binding->value_node) {
+      kind = LSP_COMPLETION_KIND_MODULE;
+    } else if (expr && (expr->tag == AST_LAMBDA || expr->tag == AST_EXTERN_FN)) {
+      kind = LSP_COMPLETION_KIND_FUNCTION;
+    }
+    struct json_object *item = add_completion_item_if_matches(
+        items, seen, binding->name, kind, type, prefix);
+    if (!item) {
+      continue;
+    }
+    char *comment = comment_above(binding->definition_node);
+    if (!comment) {
+      continue;
+    }
+    struct json_object *docs = json_object_new_object();
+    json_object_object_add(docs, "kind", json_object_new_string("markdown"));
+    json_object_object_add(docs, "value", json_object_new_string(comment));
+    json_object_object_add(item, "documentation", docs);
+    free(comment);
+  }
 }
 
 static void handle_completion(lsp_server *server, int id,
@@ -3377,27 +3626,49 @@ static void handle_completion(lsp_server *server, int id,
     ensure_doc_analysis(doc);
   }
 
-  if (doc->typecheck_ok && doc->type_env) {
-    for (TypeEnv *env = doc->type_env; env; env = env->next) {
-      add_completion_item_if_matches(items, &seen, env->name,
-                                     completion_kind_for_type(env), env->type,
-                                     prefix);
+  long long offset = offset_for_position(doc->text, line, character);
+  long long start = offset - (long long)strlen(prefix);
+  long long path_end = start;
+  if (start > 0 && doc->text[start - 1] == '.') {
+    path_end = --start;
+    while (start > 0 && (is_identifier_char(doc->text[start - 1]) ||
+                         doc->text[start - 1] == '.')) {
+      start--;
+    }
+  }
+  long long end = offset;
+  while (is_identifier_char(doc->text[end])) {
+    end++;
+  }
+  definition_search search = {0};
+  char *source = completion_scope(doc, start, end, &search);
+  definition_binding *scope = search.scope;
+  bool qualified = path_end > start;
+  if (qualified) {
+    char *path = strndup(doc->text + start, (size_t)(path_end - start));
+    scope = path ? completion_members(&search, path) : NULL;
+    free(path);
+  }
+  add_scope_completions(items, &seen, scope, prefix);
+
+  if (!qualified) {
+    completion_builtin_ctx builtin_ctx = {
+        .items = items,
+        .seen = &seen,
+        .prefix = prefix,
+    };
+    builtin_env_foreach(add_builtin_completion, &builtin_ctx);
+
+    for (size_t i = 0;
+         i < sizeof(completion_keywords) / sizeof(completion_keywords[0]); i++) {
+      add_completion_item_if_matches(items, &seen, completion_keywords[i],
+                                     LSP_COMPLETION_KIND_KEYWORD, NULL, prefix);
     }
   }
 
-  completion_builtin_ctx builtin_ctx = {
-      .items = items,
-      .seen = &seen,
-      .prefix = prefix,
-  };
-  builtin_env_foreach(add_builtin_completion, &builtin_ctx);
-
-  for (size_t i = 0;
-       i < sizeof(completion_keywords) / sizeof(completion_keywords[0]); i++) {
-    add_completion_item_if_matches(items, &seen, completion_keywords[i],
-                                   LSP_COMPLETION_KIND_KEYWORD, NULL, prefix);
-  }
-
+  definition_search_free_bindings(&search);
+  ht_destroy(&seen);
+  free(source);
   free(prefix);
   json_object_object_add(result, "isIncomplete", json_object_new_boolean(0));
   json_object_object_add(result, "items", items);
@@ -3405,22 +3676,23 @@ static void handle_completion(lsp_server *server, int id,
 }
 
 static int handle_request(lsp_server *server, struct json_object *message) {
-  struct json_object *method_obj = NULL;
   struct json_object *params = NULL;
   struct json_object *id_obj = NULL;
   const char *method = NULL;
   int id = -1;
 
-  if (!json_object_object_get_ex(message, "method", &method_obj)) {
-    return 0;
-  }
-
-  method = json_object_get_string(method_obj);
-  json_object_object_get_ex(message, "params", &params);
-
   if (json_object_object_get_ex(message, "id", &id_obj)) {
     id = json_object_get_int(id_obj);
   }
+
+  method = json_get_string(message, "method");
+  if (!method) {
+    if (id >= 0) {
+      send_error_int(id, LSP_INVALID_REQUEST, "missing or invalid method");
+    }
+    return 0;
+  }
+  json_object_object_get_ex(message, "params", &params);
 
   if (strcmp(method, "initialize") == 0 && id >= 0) {
     handle_initialize(server, id);
@@ -3472,6 +3744,11 @@ static int handle_request(lsp_server *server, struct json_object *message) {
 
   if (strcmp(method, "textDocument/references") == 0 && id >= 0) {
     handle_references(server, id, params);
+    return 0;
+  }
+
+  if (strcmp(method, "textDocument/prepareRename") == 0 && id >= 0) {
+    handle_prepare_rename(server, id, params);
     return 0;
   }
 

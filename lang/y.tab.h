@@ -183,7 +183,7 @@ extern int yydebug;
 #if ! defined YYSTYPE && ! defined YYSTYPE_IS_DECLARED
 union YYSTYPE
 {
-#line 33 "lang/parser.y"
+#line 37 "lang/parser.y"
 
     Ast *ast_node_ptr;          /* node pointer */
     ObjString vident;           /* identifier */

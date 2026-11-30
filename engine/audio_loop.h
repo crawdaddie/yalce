@@ -1,5 +1,6 @@
 #ifndef _ENGINE_AUDIO_LOOP_H
 #define _ENGINE_AUDIO_LOOP_H
+#include "node.h"
 #include <stdint.h>
 #include <time.h>
 
@@ -19,5 +20,5 @@ int get_block_frame_offset(struct timespec start, struct timespec end,
 
 uint64_t get_frame_offset();
 
-void set_input_conf(char *conf);
+Signal *request_hw_input(int channel);
 #endif

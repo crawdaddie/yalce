@@ -1,0 +1,4 @@
+# Import after libs/audio_jit/DSP. Indices are zero-based hardware channels.
+let hw_inlet = extern fn Int -> Ptr;
+# Capture starts on the first request; invalid indices return Ptr 0.
+let input = fn index -> hw_inlet index;;

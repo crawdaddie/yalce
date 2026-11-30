@@ -1,0 +1,289 @@
+#!/usr/bin/env python3
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+
+ROOT = Path(__file__).resolve().parents[1]
+INVALID_PARAMS = -32602
+INVALID_REQUEST = -32600
+
+
+def run_requests(messages):
+    payload = bytearray()
+    for message in messages:
+        body = json.dumps({"jsonrpc": "2.0", **message}).encode()
+        payload.extend(f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
+
+    process = subprocess.run(
+        [os.environ.get("YLC_LSP_SERVER", ROOT / "build/tools/ylc_lsp_server")], input=payload,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30,
+        env={**os.environ, "YLC_BASE_DIR": str(ROOT)},
+    )
+    assert process.returncode == 0, process.stderr.decode()
+    output = process.stdout
+    responses = {}
+    while output:
+        header, output = output.split(b"\r\n\r\n", 1)
+        size = int(header.split(b":", 1)[1])
+        message = json.loads(output[:size])
+        output = output[size:]
+        if "id" in message:
+            responses[message["id"]] = message
+    return responses
+
+
+with tempfile.TemporaryDirectory(prefix="ylc-lsp-") as directory:
+    (Path(directory) / "DocMod.ylc").write_text(
+        "# Add one.\n# Keep the input unchanged.\nlet inc = extern fn Int -> Int;\n"
+        "let Audio = extern fn (T: (Double ... -> Double)) -> T;\n"
+        "# Play a sample.\n"
+        "let basic = @Audio fn buffer: (Double) dur: (Double) -> buffer * dur;;\n"
+        "let choose = extern fn Array of Double -> Double;\n"
+    )
+    uri = (Path(directory) / "test.ylc").as_uri()
+    source = 'import libs/audio_jit/SF;\nSF.load_ref "kick.wav"\n'
+    messages = [{"id": 1, "method": "initialize", "params": {}}]
+    messages.append({"method": "textDocument/didOpen", "params": {
+        "textDocument": {"uri": uri, "languageId": "ylc", "version": 1,
+                         "text": source}}})
+
+    def request(request_id, method, line, character, **extra):
+        messages.append({"id": request_id, "method": f"textDocument/{method}",
+                         "params": {"textDocument": {"uri": uri},
+                                    "position": {"line": line,
+                                                 "character": character},
+                                    **extra}})
+
+    request(2, "hover", 1, 6)
+    request(16, "prepareRename", 1, 6)
+    local_uri = (Path(directory) / "rename.ylc").as_uri()
+    messages.append({"method": "textDocument/didOpen", "params": {
+        "textDocument": {"uri": local_uri, "languageId": "ylc", "version": 1,
+                         "text": "let id = fn b -> b;;\nid 1\n"}}})
+    uri = local_uri
+    request(3, "prepareRename", 0, 12)
+    request(4, "rename", 0, 12, newName="sample")
+    request(5, "rename", 0, 12, newName="let")
+    request(6, "prepareRename", 1, 6)
+    request(7, "prepareRename", 1, 14)
+    request(8, "rename", 0, 12, newName="_")
+    request(15, "prepareRename", 0, 4)
+    doc_uri = (Path(directory) / "docs.ylc").as_uri()
+    docs = ("import DocMod; let play_node = extern fn Double -> Double;\n"
+            "let x = fn b ->\n  DocMod.inc b;\n  yield 1.5;\n  yield x b\n;;\n"
+            "# Local documentation.\nlet local = fn a -> a + 2;;\nlocal 1;\n"
+            "# Detached comment.\n\nlet plain = fn a -> a + 3;;\nplain 1;\n"
+            "let voice = fn b ->\n  DocMod.basic b 0.1 |> play_node;\n  yield 1.5;\n"
+            "  DocMod.basic b (DocMod.choose [|0.5, 1.|]) |> play_node;\n"
+            "  yield voice b\n;;\n")
+    messages.append({"method": "textDocument/didOpen", "params": {
+        "textDocument": {"uri": doc_uri, "languageId": "ylc", "version": 1,
+                         "text": docs}}})
+    uri_before = uri
+    uri = doc_uri
+    request(10, "hover", 2, 10)
+    request(11, "hover", 8, 2)
+    request(12, "hover", 12, 2)
+    request(14, "hover", 14, 11)
+    request(17, "hover", 16, 11)
+    request(18, "hover", 16, docs.splitlines()[16].index("choose") + 1)
+    uri = uri_before
+    messages.append({"id": 13, "method": "shutdown", "params": None})
+    responses = run_requests(messages)
+
+    hover = responses[2]["result"]
+    assert hover and "load_ref : (String ->" in hover["contents"]["value"], hover
+    assert hover["range"] == {"start": {"line": 1, "character": 3},
+                              "end": {"line": 1, "character": 11}}, hover
+
+    imported_hover = responses[10]["result"]
+    assert imported_hover and "inc : (Int -> Int)" in imported_hover["contents"]["value"], imported_hover
+    assert imported_hover["contents"]["value"].endswith(
+        "\n\nAdd one.\nKeep the input unchanged."), imported_hover
+    assert "Local documentation." in responses[11]["result"]["contents"]["value"], responses[11]
+    assert "Detached comment." not in responses[12]["result"]["contents"]["value"], responses[12]
+    decorated = responses[14]["result"]
+    assert decorated and "basic : (Double -> (Double -> Double))" in decorated["contents"]["value"], decorated
+    assert "Play a sample." in decorated["contents"]["value"], decorated
+    assert responses[17]["result"]["contents"] == decorated["contents"], responses[17]
+    assert "choose : (Array of Double -> Double)" in responses[18]["result"]["contents"]["value"], responses[18]
+
+    prepared = responses[3].get("result")
+    assert prepared == {"range": {"start": {"line": 0, "character": 12},
+                                  "end": {"line": 0, "character": 13}},
+                        "placeholder": "b"}, responses[3]
+    edits = responses[4]["result"]["changes"][uri]
+    assert [edit["range"]["start"]["character"] for edit in edits] == [12, 17], edits
+    assert all(edit["newText"] == "sample" for edit in edits), edits
+    assert responses[5].get("error", {}).get("code") == INVALID_PARAMS, responses[5]
+    assert responses[6].get("result", "missing") is None, responses[6]
+    assert responses[7].get("result", "missing") is None, responses[7]
+    assert responses[8].get("error", {}).get("code") == INVALID_PARAMS, responses[8]
+    assert responses[15].get("result") == {
+        "range": {"start": {"line": 0, "character": 4},
+                  "end": {"line": 0, "character": 6}},
+        "placeholder": "id"}, responses[15]
+    assert responses[16].get("result", "missing") is None, responses[16]
+    assert responses[1]["result"]["capabilities"]["renameProvider"] == {
+        "prepareProvider": True}, responses[1]
+
+    (Path(directory) / "Leaf.ylc").write_text(
+        "# Trigger an impulse.\nlet pulse = extern fn Double -> Double;\n")
+    (Path(directory) / "Bridge.ylc").write_text("open Leaf;\n")
+    (Path(directory) / "Outer.ylc").write_text("open Bridge;\n")
+    uri = (Path(directory) / "reexport.ylc").as_uri()
+    source = ("open Outer; import Outer;\n"
+              "let voice = fn freq ->\n  let t = pulse freq;\n  Outer.pulse t\n;;\n"
+              "let pulse = extern fn Int -> Int;\nlet local = pulse 1\n")
+    messages = [{"id": 1, "method": "initialize", "params": {}}]
+    messages.append({"method": "textDocument/didOpen", "params": {
+        "textDocument": {"uri": uri, "languageId": "ylc", "version": 1,
+                         "text": source}}})
+    request(2, "definition", 2, 12)
+    request(3, "hover", 2, 12)
+    request(4, "definition", 3, 10)
+    request(5, "hover", 3, 10)
+    request(6, "definition", 6, 14)
+    messages.append({"id": 7, "method": "shutdown", "params": None})
+    responses = run_requests(messages)
+    leaf_uri = (Path(directory) / "Leaf.ylc").as_uri()
+    for request_id in (2, 4):
+        assert responses[request_id].get("result") == [{
+            "uri": leaf_uri,
+            "range": {"start": {"line": 1, "character": 4},
+                      "end": {"line": 1, "character": 9}},
+        }], responses[request_id]
+    for request_id in (3, 5):
+        value = responses[request_id]["result"]["contents"]["value"]
+        assert "pulse : (Double -> Double)" in value, value
+        assert "Trigger an impulse." in value, value
+    assert responses[6]["result"][0]["uri"] == uri, responses[6]
+    assert responses[6]["result"][0]["range"]["start"]["line"] == 5, responses[6]
+
+    messages = [{"id": 1, "method": "initialize", "params": {}}]
+
+    def complete(request_id, text, line, character):
+        nonlocal_uri = (Path(directory) / f"completion{request_id}.ylc").as_uri()
+        messages.append({"method": "textDocument/didOpen", "params": {
+            "textDocument": {"uri": nonlocal_uri, "languageId": "ylc",
+                             "version": 1, "text": text}}})
+        messages.append({"id": request_id, "method": "textDocument/completion",
+                         "params": {"textDocument": {"uri": nonlocal_uri},
+                                    "position": {"line": line,
+                                                 "character": character}}})
+
+    complete(2, "import DocMod;\nDocMod.ba\n", 1, 9)
+    complete(3, "import DocMod;\nDocMod.\n", 1, 7)
+    complete(4, "import Outer;\nOuter.pu\n", 1, 8)
+    complete(5, "let outside = 1;\nlet f = fn param ->\n  let local = param;\n  lo\n;;\n", 3, 4)
+    complete(6, "let f = fn param ->\n  par\n;;\nlet later = 2\n", 1, 5)
+    complete(7, "let f = fn hidden -> hidden;;\nhi\n", 1, 2)
+    complete(8, "import DocMod;\nUnknown.ba\n", 1, 10)
+    (Path(directory) / "Rack.ylc").write_text("import DocMod;\n")
+    complete(10, "import Rack;\nRack.DocMod.ba\n", 1, 14)
+    complete(11, "import DocMod;\nlet f = fn DocMod ->\n  DocMod.ba\n;;\n", 2, 11)
+    complete(12, "let f = fn param ->\n  \n;;\nlet later = 2\n", 1, 2)
+    messages.append({"id": 13, "method": "textDocument/completion", "params": {
+        "textDocument": {"uri": (Path(directory) / "completion2.ylc").as_uri()},
+        "position": {"line": 1, "character": 9}}})
+    messages.append({"id": 9, "method": "shutdown", "params": None})
+    responses = run_requests(messages)
+
+    def items(request_id):
+        return {item["label"]: item for item in responses[request_id]["result"]["items"]}
+
+    assert set(items(2)) == {"basic"}, responses[2]
+    basic = items(2)["basic"]
+    assert basic["kind"] == 3 and "Double ->" in basic["detail"], basic
+    assert basic["documentation"] == {"kind": "markdown", "value": "Play a sample."}, basic
+    assert {"basic", "inc", "choose"} <= set(items(3)), responses[3]
+    assert "fn" not in items(3) and "print" not in items(3), responses[3]
+    assert set(items(4)) == {"pulse"}, responses[4]
+    assert "Trigger an impulse." in items(4)["pulse"]["documentation"]["value"], responses[4]
+    assert "local" in items(5), responses[5]
+    assert "param" in items(6) and "later" not in items(6), responses[6]
+    assert "hidden" not in items(7), responses[7]
+    assert not items(8), responses[8]
+    assert set(items(10)) == {"basic"}, responses[10]
+    assert not items(11), responses[11]
+    assert "param" in items(12) and "later" not in items(12), responses[12]
+    assert items(12)["param"]["kind"] == 6, responses[12]
+    assert set(items(13)) == {"basic"}, responses[13]
+
+    uri = (Path(directory) / "blocks.ylc").as_uri()
+    source = ('let before = 0;\n(\n  let text = "ignore ) (";\n'
+              '  # Ignore another closing parenthesis: )\n'
+              '  (\n    let inner = 1;\n    inner + 2\n  );\n  text\n);\n'
+              'let after = 2\n')
+    messages = [{"id": 1, "method": "initialize", "params": {}}]
+    messages.append({"method": "textDocument/didOpen", "params": {
+        "textDocument": {"uri": uri, "languageId": "ylc", "version": 1,
+                         "text": source}}})
+    messages.append({"id": 2, "method": "textDocument/selectionRange", "params": {
+        "textDocument": {"uri": uri}, "positions": [
+            {"line": 1, "character": 0}, {"line": 5, "character": 8},
+            {"line": 8, "character": 3}, {"line": 9, "character": 0}]}})
+    uri = (Path(directory) / "single_block.ylc").as_uri()
+    single = "  (1 + (2 * 3));\nlet after = 4\n"
+    messages.append({"method": "textDocument/didOpen", "params": {
+        "textDocument": {"uri": uri, "languageId": "ylc", "version": 1,
+                         "text": single}}})
+    messages.append({"id": 3, "method": "textDocument/selectionRange", "params": {
+        "textDocument": {"uri": uri}, "positions": [{"line": 0, "character": 9}]}})
+    uri = (Path(directory) / "function_block.ylc").as_uri()
+    messages.append({"method": "textDocument/didOpen", "params": {
+        "textDocument": {"uri": uri, "languageId": "ylc", "version": 1,
+                         "text": "let f = fn x ->\n  (\n    x;\n    x + 1\n  )\n;;\nf 1\n"}}})
+    messages.append({"id": 5, "method": "textDocument/selectionRange", "params": {
+        "textDocument": {"uri": uri}, "positions": [{"line": 3, "character": 5}]}})
+    messages.append({"id": 4, "method": "shutdown", "params": None})
+    responses = run_requests(messages)
+    expected = {"start": {"line": 1, "character": 0},
+                "end": {"line": 9, "character": 1}}
+    assert all(item["range"] == expected for item in responses[2]["result"]), responses[2]
+    assert responses[3]["result"] == [{"range": {
+        "start": {"line": 0, "character": 2},
+        "end": {"line": 0, "character": single.index(";")}}}], responses[3]
+    assert responses[5]["result"] == [{"range": {
+        "start": {"line": 0, "character": 0},
+        "end": {"line": 6, "character": 0}}}], responses[5]
+
+    messages = [{"id": 1, "method": "initialize", "params": {}},
+                {"id": 2, "method": None, "params": {}},
+                {"id": 3, "method": "shutdown", "params": None}]
+    responses = run_requests(messages)
+    assert responses[2].get("error", {}).get("code") == INVALID_REQUEST, responses[2]
+    assert responses[3].get("result", "missing") is None, responses[3]
+
+    messages = [{"id": 1, "method": "initialize", "params": {}},
+                {"method": "textDocument/didOpen", "params": {
+                    "textDocument": {"uri": uri, "text": "let ok = 1\n"}}},
+                {"id": 2, "method": "textDocument/selectionRange", "params": {
+                    "textDocument": {"uri": uri}, "positions": {}}},
+                {"method": "textDocument/didChange", "params": {
+                    "textDocument": {"uri": uri}, "contentChanges": {}}},
+                {"id": 3, "method": "shutdown", "params": None}]
+    responses = run_requests(messages)
+    assert responses[2].get("error", {}).get("code") == INVALID_PARAMS, responses[2]
+    assert responses[3].get("result", "missing") is None, responses[3]
+
+    messages = [{"id": 1, "method": "initialize", "params": {}},
+                {"method": "textDocument/didOpen", "params": {
+                    "textDocument": {"uri": uri, "text": "let ok = 1\n"}}}]
+    edits = ["let broken = )\n", "", "(", "let f = fn x ->\n  x.\n;;\n",
+             "let ok = 1;\nok\n"]
+    for version, text in enumerate(edits, 2):
+        messages.append({"method": "textDocument/didChange", "params": {
+            "textDocument": {"uri": uri, "version": version},
+            "contentChanges": [{"text": text}]}})
+        messages.append({"id": version, "method": "textDocument/hover", "params": {
+            "textDocument": {"uri": uri}, "position": {"line": 1, "character": 0}}})
+    messages.append({"id": 7, "method": "shutdown", "params": None})
+    responses = run_requests(messages)
+    assert set(responses) == set(range(1, 8)), responses
+    assert "ok : Int" in responses[6]["result"]["contents"]["value"], responses[6]
+
+print("LSP feature and crash checks passed")

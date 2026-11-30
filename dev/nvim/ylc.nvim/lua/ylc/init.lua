@@ -1011,9 +1011,8 @@ function M.open_notebook(opts)
 	})
 
 	if prelude ~= "" then
-		vim.defer_fn(function()
-			send_to_job(prelude)
-		end, 50)
+		-- Queue the prelude before a first Ctrl+Enter can send its block.
+		send_to_job(prelude)
 	end
 end
 
@@ -1201,6 +1200,19 @@ function M.select_and_send_current_chunk()
 	local bufnr = vim.api.nvim_get_current_buf()
 	if current_line_is_blank() then
 		return
+	end
+
+	-- Prefer a complete parenthesized block within a notebook cell.
+	local block = get_selection_range_from_lsp(bufnr)
+	if block then
+		local code = get_text_for_range(bufnr, block.start.line, block.start.character,
+			block["end"].line, block["end"].character)
+		local trimmed = vim.trim(code)
+		if trimmed:sub(1, 1) == "(" and trimmed:sub(-1) == ")" then
+			select_range(bufnr, block)
+			M.send(code)
+			return
+		end
 	end
 
 	local text, range = get_text_for_notebook_cell(bufnr)

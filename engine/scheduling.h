@@ -17,6 +17,9 @@ void *schedule_event(uint64_t now, double delay_seconds,
 void *ylc_schedule_current_task_event(uint64_t now, double delay_seconds);
 void ylc_complete_current_task(void);
 void cancel_task(void *handle);
+void mute_task(void *handle);
+void unmute_task(void *handle);
+int task_is_muted(void *handle);
 
 int get_tl_frame_offset();
 extern atomic_ullong global_sample_position;

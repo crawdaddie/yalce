@@ -32,7 +32,7 @@ ylc.setup({
 	cmd = { "ylc-test" },
 	lsp = { enabled = false },
 })
-ylc.open()
+ylc.send("let check = boot;")
 
 vim.wait(1000, function()
 	return #sent > 0
@@ -40,10 +40,68 @@ end, 10)
 
 assert(vim.deep_equal(cmd_seen, { "ylc-test", "-i" }), vim.inspect(cmd_seen))
 assert(sent[1] == "let boot = 1;\n\n", vim.inspect(sent))
+assert(sent[2] == "let check = boot;\n\n", vim.inspect(sent))
 assert(not sent[1]:find("#%%", 1, false), vim.inspect(sent))
 assert(not sent[1]:find("let stop", 1, false), vim.inspect(sent))
 
 vim.api.nvim_win_set_cursor(0, { 4, 0 })
 ylc.send_selection_or_current_chunk()
 
-assert(sent[2] == "let stop = 2;\n\n", vim.inspect(sent))
+assert(sent[3] == "let stop = 2;\n\n", vim.inspect(sent))
+
+vim.cmd("normal! " .. string.char(27))
+vim.cmd("edit! /tmp/ylc_nvim_prelude.ylc")
+local lines = {
+	"let modulator = extern fn () -> Int;",
+	"let voice = extern fn Int -> Int;",
+	"let play_node = extern fn Int -> Int;",
+	"#%%",
+	"(",
+	"let modulation = modulator ();",
+	"voice modulation |> play_node",
+	");",
+	"",
+	"(",
+	"voice (modulator ()) |> play_node",
+	")",
+}
+vim.api.nvim_buf_set_lines(0, 0, -1, false, lines)
+sent = {}
+ylc.open()
+vim.wait(1000, function()
+	return #sent > 0
+end, 10)
+
+assert(vim.deep_equal(cmd_seen, { "ylc-test", "-i" }), vim.inspect(cmd_seen))
+assert(#sent == 1 and sent[1]:find("let play_node", 1, true), vim.inspect(sent))
+assert(not sent[1]:find("#%%", 1, true), vim.inspect(sent))
+assert(not sent[1]:find("let modulation", 1, true), vim.inspect(sent))
+
+local ready = false
+local client_id = vim.lsp.start({
+	name = "ylc_block_test",
+	cmd = { root .. "/build/tools/ylc_lsp_server" },
+	root_dir = root,
+	cmd_env = { YLC_BASE_DIR = root },
+	on_init = function()
+		ready = true
+	end,
+})
+assert(client_id and vim.wait(5000, function() return ready end, 10), "LSP did not start")
+
+for _, row in ipairs({ 5, 6, 7, 8 }) do
+	vim.cmd("normal! " .. string.char(27))
+	vim.api.nvim_win_set_cursor(0, { row, 0 })
+	ylc.send_selection_or_current_chunk()
+	local text = sent[#sent]
+	assert(text == "( \\\nlet modulation = modulator (); \\\nvoice modulation |> play_node \\\n)\n\n", vim.inspect(text))
+	assert(vim.fn.getpos("'<")[2] == 5 and vim.fn.getpos("'>")[2] == 8,
+		vim.inspect({ vim.fn.getpos("'<"), vim.fn.getpos("'>") }))
+end
+
+vim.cmd("normal! " .. string.char(27))
+vim.api.nvim_win_set_cursor(0, { 11, 0 })
+ylc.send_selection_or_current_chunk()
+assert(sent[#sent] == "( \\\nvoice (modulator ()) |> play_node \\\n)\n\n", vim.inspect(sent[#sent]))
+
+vim.lsp.get_client_by_id(client_id):stop(true)

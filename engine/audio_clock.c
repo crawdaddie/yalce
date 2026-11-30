@@ -42,3 +42,18 @@ int audio_clock_read(AudioClock *snapshot) {
   return snapshot->sample_rate > 0 &&
          snapshot->generation == atomic_load(&generation) ? 0 : -1;
 }
+
+int audio_clock_wait(void) {
+  enum { STARTUP_POLLS = 1000 };
+  const struct timespec poll_delay = {.tv_nsec = 1000000};
+  AudioClock snapshot;
+
+  // Wait up to one second for the first presentation timestamp.
+  for (int i = 0; i < STARTUP_POLLS; i++) {
+    if (audio_clock_read(&snapshot) == 0) {
+      return 0;
+    }
+    nanosleep(&poll_delay, NULL);
+  }
+  return audio_clock_read(&snapshot);
+}

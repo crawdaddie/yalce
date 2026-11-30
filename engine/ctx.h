@@ -27,8 +27,6 @@ typedef struct {
 typedef struct {
   double *output_buf;
   int output_buf_capacity;
-  int num_input_signals;
-  Signal *input_signals;
 
   node_group_state graph;
   AudioRenderPlan render_plan;

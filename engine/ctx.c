@@ -1,6 +1,5 @@
 #include "./ctx.h"
 #include "./node.h"
-#include "audio_routing.h"
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -11,16 +10,6 @@ void init_ctx() {
   ctx.output_buf =
       calloc((size_t)ctx.output_buf_capacity * LAYOUT, sizeof(double));
 
-  ctx.num_input_signals = num_signals;
-  ctx.input_signals = malloc(sizeof(Signal) * num_signals);
-
-  for (int i = 0; i < num_signals; i++) {
-    int layout = signal_info[i].num_channels;
-
-    ctx.input_signals[i].buf = calloc(1, sizeof(double) * BUF_SIZE * layout);
-    ctx.input_signals[i].layout = layout;
-    ctx.input_signals[i].size = BUF_SIZE;
-  }
   ctx.main_vol = 0.25;
 }
 

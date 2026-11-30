@@ -20,6 +20,10 @@ extern char *yytext;
   ast_set_loc((ast), (loc).first_line, (loc).first_column, (loc).last_line,  \
               (loc).last_column)
 
+#define SET_AST_PARENS(ast, loc)                                             \
+  ast_set_parens((ast), (loc).first_line, (loc).first_column, (loc).last_line, \
+                 (loc).last_column)
+
 #define AST_CONST(type, val)                                            \
     ({                                                                  \
       Ast *prefix = Ast_new(type);                                      \
@@ -217,13 +221,13 @@ simple_expr:
   | tuple                 { $$ = $1; }
   | fstring               { $$ = parse_fstring_expr($1); }
   | TOK_CHAR              { $$ = ast_char($1); SET_AST_LOC($$, @$); }
-  | '(' expr_sequence ')' { $$ = $2; }
-  | '(' FN lambda_args ARROW expr_sequence ')' { $$ = ast_lambda($3, $5); SET_AST_LOC($$, @$); }
-  | '(' FN TOK_VOID ARROW expr_sequence ')'    { $$ = ast_void_lambda($5); SET_AST_LOC($$, @$); }
+  | '(' expr_sequence ')' { $$ = $2; SET_AST_PARENS($$, @$); }
+  | '(' FN lambda_args ARROW expr_sequence ')' { $$ = ast_lambda($3, $5); SET_AST_LOC($$, @$); SET_AST_PARENS($$, @$); }
+  | '(' FN TOK_VOID ARROW expr_sequence ')'    { $$ = ast_void_lambda($5); SET_AST_LOC($$, @$); SET_AST_PARENS($$, @$); }
   | '(' LET IDENTIFIER '=' FN lambda_args ARROW expr_sequence ')'
-                                    { $$ = ast_let(ast_identifier($3), ast_lambda($6, $8), NULL); SET_AST_LOC($$, @$); }
+                                    { $$ = ast_let(ast_identifier($3), ast_lambda($6, $8), NULL); SET_AST_LOC($$, @$); SET_AST_PARENS($$, @$); }
   | '(' LET IDENTIFIER '=' FN TOK_VOID ARROW expr_sequence ')'
-                                    { $$ = ast_let(ast_identifier($3), ast_void_lambda($8), NULL); SET_AST_LOC($$, @$); }
+                                    { $$ = ast_let(ast_identifier($3), ast_void_lambda($8), NULL); SET_AST_LOC($$, @$); SET_AST_PARENS($$, @$); }
   | '(' '+' ')'           { $$ = ast_identifier((ObjString){"+", 1}); SET_AST_LOC($$, @$); }
   | '(' '-' ')'           { $$ = ast_identifier((ObjString){"-", 1}); SET_AST_LOC($$, @$); }
   | '(' '*' ')'           { $$ = ast_identifier((ObjString){"*", 1}); SET_AST_LOC($$, @$); }
@@ -240,7 +244,7 @@ simple_expr:
   | '(' PIPE ')'          { $$ = ast_identifier((ObjString){"|", 1}); SET_AST_LOC($$, @$); }
   | '(' ':' ')'           { $$ = ast_identifier((ObjString){":", 1}); SET_AST_LOC($$, @$); }
   | '(' DOUBLE_COLON ')'  { $$ = ast_identifier((ObjString){"::", 2}); SET_AST_LOC($$, @$); }
-  | '(' IDENTIFIER ')'            { $$ = ast_identifier($2); SET_AST_LOC($$, @$); }
+  | '(' IDENTIFIER ')'            { $$ = ast_identifier($2); SET_AST_LOC($$, @$); SET_AST_PARENS($$, @$); }
   ;
 
 
@@ -329,7 +333,7 @@ lambda_args:
   ;
 
 lambda_arg:
-    IDENTIFIER              { $$ = ast_identifier($1); }
+    IDENTIFIER              { $$ = ast_identifier($1); SET_AST_LOC($$, @$); }
   | '(' expr_list ')'       { $$ = ast_tuple($2); }
   | IDENTIFIER DOUBLE_COLON lambda_arg  { $$ = ast_list_prepend(ast_identifier($1), $3); }
   | '_'                               { $$ = Ast_new(AST_PLACEHOLDER_ID); }
@@ -350,7 +354,7 @@ array:
 
 
 tuple:
-    '(' expr ')'          { $$ = $2; }
+    '(' expr ')'          { $$ = $2; SET_AST_PARENS($$, @$); }
   | '(' expr_list ')'     { $$ = ast_tuple($2); }
   | '(' expr_list ',' ')' { $$ = ast_tuple($2); }
   ;

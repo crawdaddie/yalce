@@ -1,0 +1,31 @@
+type Result = | Ok of T | Error of String;
+
+let (>>=) = fn result f ->
+  match result with
+  | Ok value -> f value
+  | Error message -> Error message
+;;
+
+let label = fn value -> if value > 0 then Ok "positive" else Error "negative";;
+let calls = [| 0 |];
+let unit_step = fn () -> calls[0] := calls[0] + 1; Ok ();;
+
+let test = module () ->
+  let test_change_type = fn () ->
+    match Ok 1 >>= label with
+    | Ok text -> text == "positive"
+    | Error _ -> false
+  ;;
+  let test_double = fn () ->
+    match Ok 0.5 with | Ok value -> value == 0.5 | Error _ -> false
+  ;;
+  let test_unit = fn () ->
+    match Ok () >>= unit_step with | Ok _ -> true | Error _ -> false
+  ;;
+  let test_error = fn () ->
+    let before = calls[0];
+    match Error "first" >>= unit_step with
+    | Error message -> message == "first" && calls[0] == before
+    | Ok _ -> false
+  ;;
+;

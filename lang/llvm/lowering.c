@@ -992,6 +992,9 @@ static LLVMTypeRef lower_mir_value_storage_type(Type *type, JITLangCtx *ctx,
     return NULL;
   }
 
+  if (type->kind == T_VOID) {
+    return LLVMInt8TypeInContext(LLVMGetModuleContext(module));
+  }
   if (type->kind == T_FN && !is_closure(type)) {
     return lower_mir_generic_ptr_type(module);
   }
@@ -1006,6 +1009,9 @@ static LLVMValueRef lower_mir_cast_value_to_storage(LLVMValueRef value,
                                                     LLVMModuleRef module,
                                                     LLVMBuilderRef builder,
                                                     const char *name) {
+  if (type && type->kind == T_VOID) {
+    return LLVMConstNull(lower_mir_value_storage_type(type, ctx, module));
+  }
   if (!value || !type) {
     return value;
   }
@@ -3551,6 +3557,9 @@ static LLVMValueRef lower_mir_variant_payload(MirInstr *instr,
                                               JITLangCtx *ctx) {
   if (!instr || !instr->type) {
     return NULL;
+  }
+  if (instr->type->kind == T_VOID) {
+    return LLVMConstNull(lower_mir_value_storage_type(instr->type, ctx, module));
   }
 
   LLVMValueRef value =

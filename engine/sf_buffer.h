@@ -13,6 +13,7 @@ typedef struct {
 } SfBufferView;
 
 void *sf_ref_load(_String path);
+void *sf_ref_load_sel(_String path, double start, double end);
 bool sf_ref_valid(void *buffer);
 const SfBufferView *sf_ref_view(void *buffer);
 

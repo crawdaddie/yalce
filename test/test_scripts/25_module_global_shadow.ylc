@@ -1,0 +1,13 @@
+let Outer = module () ->
+  let device = 12345;
+  let Inner = module () ->
+    let device = 77;
+  ;
+  let read = fn () -> device;;
+;
+
+let test = module () ->
+  let test_parent_device = fn () -> Outer.device == 12345;;
+  let test_parent_capture = fn () -> Outer.read () == 12345;;
+  let test_nested_device = fn () -> Outer.Inner.device == 77;;
+;

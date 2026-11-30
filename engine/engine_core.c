@@ -691,17 +691,16 @@ NodeRef multi_chan_inlet(int layout, double default_val) {
 }
 
 NodeRef hw_inlet(int idx) {
-  Ctx *audio_ctx = get_audio_ctx();
-  if (!audio_ctx || idx < 0 || idx >= audio_ctx->num_input_signals) {
+  Signal *signal = request_hw_input(idx);
+  if (!signal) {
     return NULL;
   }
 
-  Node *node =
-      node_alloc(0, audio_ctx->input_signals[idx].layout, BUF_SIZE, "hw_inlet");
+  Node *node = node_alloc(0, 1, BUF_SIZE, "hw_inlet");
   if (!node) {
     return NULL;
   }
-  node->output = audio_ctx->input_signals[idx];
+  node->output = *signal;
   return node;
 }
 
@@ -950,8 +949,93 @@ int load_sf_buffer(_String path) {
   return buffer->index;
 }
 
+int load_sf_buffer_sel(_String path, double st, double end) {
+  if (!isfinite(st) || !isfinite(end) || st < 0 || end <= st) {
+    return -1;
+  }
+
+  char *filename = sf_path(path);
+  if (!filename) {
+    return -1;
+  }
+
+  SF_INFO info = {0};
+  SNDFILE *file = sf_open(filename, SFM_READ, &info);
+  free(filename);
+  if (!file || info.frames <= 0 || info.channels <= 0 ||
+      info.samplerate <= 0) {
+    if (file) {
+      sf_close(file);
+    }
+    return -1;
+  }
+
+  // Clamp before conversion so times beyond EOF cannot overflow frame counts.
+  double start_pos = st * info.samplerate;
+  double end_pos = end * info.samplerate;
+  if (start_pos >= (double)info.frames) {
+    sf_close(file);
+    return -1;
+  }
+
+  sf_count_t start_frame = (sf_count_t)start_pos;
+  sf_count_t end_frame = end_pos >= (double)info.frames
+                             ? info.frames
+                             : (sf_count_t)end_pos;
+  sf_count_t frames = end_frame - start_frame;
+  if (frames <= 0 || frames > INT32_MAX) {
+    sf_close(file);
+    return -1;
+  }
+
+  uint64_t samples = (uint64_t)frames * (uint64_t)info.channels;
+  if (samples > (SIZE_MAX - sizeof(SfArrayPayload)) / sizeof(double) ||
+      samples > INT32_MAX ||
+      sf_seek(file, start_frame, SEEK_SET) != start_frame) {
+    sf_close(file);
+    return -1;
+  }
+
+  size_t bytes = sizeof(SfArrayPayload) + (size_t)samples * sizeof(double);
+  SfArrayPayload *array = malloc(bytes);
+  SfBuffer *buffer = malloc(sizeof(*buffer));
+  if (!array || !buffer) {
+    free(array);
+    free(buffer);
+    sf_close(file);
+    return -1;
+  }
+
+  array->rc.rc = 1;
+  array->rc.tag_or_size_class = 0;
+  sf_count_t read = sf_readf_double(file, array->data, frames);
+  sf_close(file);
+  if (read != frames) {
+    free(array);
+    free(buffer);
+    return -1;
+  }
+
+  *buffer = (SfBuffer){
+      .view = {array->data, (int)frames, info.channels, info.samplerate},
+      .array = array,
+      .index = sf_buffer_next++,
+      .frames = (int)frames,
+      .channels = info.channels,
+      .samplerate = info.samplerate,
+      .next = sf_buffers,
+  };
+  sf_buffers = buffer;
+  return buffer->index;
+}
+
 void *load_sf_buffer_path(_String path) {
   int index = load_sf_buffer(path);
+  return index < 0 ? NULL : sf_buffer(index);
+}
+
+void *load_sf_buffer_path_sel(_String path, double st, double end) {
+  int index = load_sf_buffer_sel(path, st, end);
   return index < 0 ? NULL : sf_buffer(index);
 }
 
@@ -969,6 +1053,10 @@ void *sf_buffer(int index) {
 
 /* References remain valid while the engine registry is alive. */
 void *sf_ref_load(_String path) { return load_sf_buffer_path(path); }
+
+void *sf_ref_load_sel(_String path, double st, double end) {
+  return load_sf_buffer_path_sel(path, st, end);
+}
 
 bool sf_ref_valid(void *raw) {
   SfBuffer *buffer = raw;

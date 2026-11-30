@@ -431,6 +431,7 @@ int bind_pattern(Ast *pattern, Type *value_type, TICtx *ctx);
 Type *infer_type_declaration(Ast *ast, TICtx *ctx) {
   Ast *binding = ast->data.AST_LET.binding;
   Ast *expr = ast->data.AST_LET.expr;
+  TypeEnv *outer_env = ctx->env;
 
   // if (expr->tag == AST_LAMBDA) {
   //   expr = expr->data.AST_LAMBDA.body;
@@ -515,6 +516,8 @@ Type *infer_type_declaration(Ast *ast, TICtx *ctx) {
     ctx->env->md.type = BT_TYPE_DECL;
   }
   if (is_sum_type(computed) && introduces_constructors) {
+    // Freshen payload variables per use, as with built-in Some/None.
+    generalize_env(ctx->env, outer_env);
     for (int i = 0; i < computed->data.T_CONS.num_args; i++) {
       Type *mem = computed->data.T_CONS.args[i];
       Type *ctor_type = computed;
@@ -524,6 +527,7 @@ Type *infer_type_declaration(Ast *ast, TICtx *ctx) {
       }
       ctx->env = env_extend(ctx->env, mem->data.T_CONS.name, ctor_type);
       ctx->env->md.type = BT_TYPE_CONSTRUCTOR;
+      generalize_env(ctx->env, outer_env);
     }
   }
 

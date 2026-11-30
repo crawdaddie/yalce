@@ -115,6 +115,8 @@ Ast *Ast_new(enum ast_tag tag) {
   loc->src_content = pctx.cur_script_content;
   loc->src_ptr = pctx.cur_script_content + yyprevoffset;
   loc->absolute_offset = yyprevoffset;
+  loc->paren_start = 0;
+  loc->paren_end = 0;
   node->tag = tag;
   node->loc_info = loc;
   return node;
@@ -137,6 +139,27 @@ void ast_set_loc(Ast *node, int first_line, int first_col, int last_line,
   node->loc_info->src_ptr = pctx.cur_script_content + offset;
   node->loc_info->absolute_offset = offset;
   (void)last_line;
+}
+
+void ast_set_parens(Ast *node, int first_line, int first_col, int last_line,
+                    int last_col) {
+  if (!node || !node->loc_info) {
+    return;
+  }
+
+  // Keep group boundaries separate from identifier and expression locations.
+  node->loc_info->paren_start =
+      offset_for_line_col(pctx.cur_script_content, first_line, first_col);
+  node->loc_info->paren_end =
+      offset_for_line_col(pctx.cur_script_content, last_line, last_col) + 1;
+
+  // Bodies are flattened later; keep the enclosing group on each statement.
+  if (node->tag == AST_BODY) {
+    for (AstList *stmt = node->data.AST_BODY.stmts; stmt; stmt = stmt->next) {
+      stmt->ast->loc_info->paren_start = node->loc_info->paren_start;
+      stmt->ast->loc_info->paren_end = node->loc_info->paren_end;
+    }
+  }
 }
 
 void ast_body_push(Ast *body, Ast *stmt) {
@@ -428,23 +451,25 @@ static void reset_parser_position(void) {
 Ast *parse_input_buffer(const char *filename, const char *input) {
   char *current_dir = get_dirname(filename);
 
-  Ast *ast_root = Ast_new(AST_BODY);
-  ast_root->data.AST_BODY.len = 0;
-  ast_root->data.AST_BODY.stmts = NULL;
-  ast_root->data.AST_BODY.tail = NULL;
-
   pctx = (ParsingContext){
       .filename = filename,
       .import_current_dir = current_dir,
       .cur_script = (char *)filename,
       .cur_script_content = input,
-      .ast_root = ast_root,
       .custom_binops = NULL,
       .process_imports = true,
   };
 
   YY_BUFFER_STATE new_buffer = yy_scan_string((char *)input);
   reset_parser_position();
+  // Root diagnostics must refer to this input, including empty/error parses.
+  Ast *ast_root = Ast_new(AST_BODY);
+  ast_root->data.AST_BODY.len = 0;
+  ast_root->data.AST_BODY.stmts = NULL;
+  ast_root->data.AST_BODY.tail = NULL;
+
+  pctx.ast_root = ast_root;
+  ast_set_loc(ast_root, 1, 1, 1, 1);
   parse_clear_error();
   yyparse();
   yy_delete_buffer(new_buffer);
@@ -1440,17 +1465,11 @@ Ast *parse_input_script(const char *filename) {
   const char *input = fcontent;
 
   // Set up new parsing context
-  Ast *ast_root = Ast_new(AST_BODY);
-  ast_root->data.AST_BODY.len = 0;
-  ast_root->data.AST_BODY.stmts = NULL;
-  ast_root->data.AST_BODY.tail = NULL;
-
   pctx = (ParsingContext){
       .filename = filename,
       .import_current_dir = current_dir,
       .cur_script = filename,
       .cur_script_content = input,
-      .ast_root = ast_root,
   };
 
   // Create and switch to new buffer for parsing imported file
@@ -1458,6 +1477,14 @@ Ast *parse_input_script(const char *filename) {
 
   // Parse the input
   reset_parser_position();
+  // Root diagnostics must refer to this input, including empty/error parses.
+  Ast *ast_root = Ast_new(AST_BODY);
+  ast_root->data.AST_BODY.len = 0;
+  ast_root->data.AST_BODY.stmts = NULL;
+  ast_root->data.AST_BODY.tail = NULL;
+
+  pctx.ast_root = ast_root;
+  ast_set_loc(ast_root, 1, 1, 1, 1);
   parse_clear_error();
   yyparse();
 

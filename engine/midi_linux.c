@@ -53,7 +53,7 @@ static double queue_offset;
 static int clock_mapped;
 static int queue_rate;
 enum { MIDI_PORT_SHIFT = 16, MIDI_ADDR_MASK = 255, NS_PER_SECOND = 1000000000 };
-static int input_port_id;
+static int input_port_id = -1;
 static pthread_t midi_thread;
 static int running = 0;
 
@@ -223,8 +223,6 @@ void midi_setup() {
 
   printf("ALSA MIDI client created with ID %d\n", client_id);
   printf("MIDI input port created with ID %d\n", input_port_id);
-  printf("For MIDI input only: aconnect <source_client:port> %d:%d\n",
-         client_id, input_port_id);
 }
 
 void midi_out_setup() {
@@ -695,7 +693,10 @@ int send_midi_clock(midi_endpoint_t destination) {
 }
 
 // Device management functions
-static midi_endpoint_t find_destination(midi_count_t index, const char *name) {
+enum MidiPortKind { MIDI_SOURCE, MIDI_DESTINATION };
+
+static midi_endpoint_t find_midi_port(midi_count_t index, const char *name,
+                                       enum MidiPortKind kind) {
   if (seq_handle == NULL) {
     return NULL;
   }
@@ -715,8 +716,10 @@ static midi_endpoint_t find_destination(midi_count_t index, const char *name) {
     while (snd_seq_query_next_port(seq_handle, pinfo) >= 0) {
       const char *port_name = snd_seq_port_info_get_name(pinfo);
       unsigned int caps = snd_seq_port_info_get_capability(pinfo);
-      if (client == client_id || !(caps & SND_SEQ_PORT_CAP_WRITE) ||
-          !(caps & SND_SEQ_PORT_CAP_SUBS_WRITE)) {
+      unsigned int required = kind == MIDI_SOURCE
+          ? SND_SEQ_PORT_CAP_READ | SND_SEQ_PORT_CAP_SUBS_READ
+          : SND_SEQ_PORT_CAP_WRITE | SND_SEQ_PORT_CAP_SUBS_WRITE;
+      if (client == client_id || (caps & required) != required) {
         continue;
       }
       if (name ? strcmp(port_name, name) == 0 : index-- == 0) {
@@ -729,15 +732,40 @@ static midi_endpoint_t find_destination(midi_count_t index, const char *name) {
   return NULL;
 }
 
+int midi_connect_input(const char *name) {
+  if (!name || !*name) {
+    return -1;
+  }
+  midi_setup();
+  if (!seq_handle || input_port_id < 0) {
+    return -1;
+  }
+
+  midi_endpoint_t source = find_midi_port(0, name, MIDI_SOURCE);
+  if (!source) {
+    fprintf(stderr, "MIDI input not found: %s\n", name);
+    return -1;
+  }
+
+  uintptr_t address = (uintptr_t)source;
+  int result = snd_seq_connect_from(seq_handle, input_port_id,
+      (address >> MIDI_PORT_SHIFT) & MIDI_ADDR_MASK, address & MIDI_ADDR_MASK);
+  if (result < 0 && result != -EBUSY) {
+    fprintf(stderr, "Cannot connect MIDI input: %s\n", snd_strerror(result));
+    return -1;
+  }
+  return 0;
+}
+
 midi_endpoint_t get_destination(midi_count_t index) {
-  return find_destination(index, NULL);
+  return find_midi_port(index, NULL, MIDI_DESTINATION);
 }
 
 midi_endpoint_t get_destination_by_name(const char *name) {
   if (name == NULL) {
     return NULL;
   }
-  return find_destination(0, name);
+  return find_midi_port(0, name, MIDI_DESTINATION);
 }
 
 void list_destinations() {

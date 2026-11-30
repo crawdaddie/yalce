@@ -38,6 +38,7 @@ ln -s "$PWD/build/ylc" "$HOME/.local/bin/ylc"
 
 - [Band-limited oscillators for A4 voices](bandlimited_oscillators.md)
 - [Reverb implementation plan](reverb_implementation_plan.md)
+- [External MIDI latency compensation](external_midi_latency_compensation.md)
 
 
 ## Examples

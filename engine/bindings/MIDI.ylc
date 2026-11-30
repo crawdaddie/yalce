@@ -53,3 +53,9 @@ let midi_panic = extern fn Int -> Int -> Int;
 # MIDI tempo requires 24 clock messages per quarter note.
 let send_midi_start_ts = extern fn Int -> Uint64 -> Int;
 let send_midi_clock_ts = extern fn Int -> Uint64 -> Int;
+
+# Exact source port name; returns 0 on success, -1 if unavailable.
+let connect_input = fn name ->
+  let midi_connect_input = extern fn Ptr -> Int in
+  midi_connect_input (cstr name)
+;;

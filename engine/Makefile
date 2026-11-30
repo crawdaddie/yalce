@@ -78,6 +78,14 @@ test: | $(BUILD_DIR)
 	$(CC) -g -I. -o $(BUILD_DIR)/test_audio_loop_utils \
 		test/test_audio_loop_utils.c audio_loop_utils.c -lsoundio -lm
 	$(BUILD_DIR)/test_audio_loop_utils
+	$(CC) -g -ffunction-sections -fdata-sections -I. -I../lang/ \
+		-o $(BUILD_DIR)/test_hw_inputs test/test_hw_inputs.c audio_loop_utils.c \
+		-Xlinker $(if $(filter Darwin,$(shell uname -s)),-dead_strip,--gc-sections) -lsoundio -lsndfile -lm -lpthread
+	$(BUILD_DIR)/test_hw_inputs
+	$(CC) -g -ffunction-sections -fdata-sections -I. -I../lang/ \
+		-o $(BUILD_DIR)/test_sf_selection test/test_sf_selection.c \
+		-Xlinker $(if $(filter Darwin,$(shell uname -s)),-dead_strip,--gc-sections) -lsndfile -lm -lpthread
+	$(BUILD_DIR)/test_sf_selection
 
 ifneq ($(shell uname -s),Darwin)
 test: test_midi
@@ -89,6 +97,9 @@ test_midi_live: | $(BUILD_DIR)
 	$(BUILD_DIR)/test_midi_live
 
 test_midi: | $(BUILD_DIR)
+	$(CC) -g -Wall -Wextra -I. -o $(BUILD_DIR)/test_midi_sysex \
+		test/test_midi_sysex.c -lasound
+	$(BUILD_DIR)/test_midi_sysex
 	$(CC) -g -I. -I../lang/ -o $(BUILD_DIR)/test_midi_linux \
 		test/test_midi_linux.c -lasound -lpthread -lm
 	$(BUILD_DIR)/test_midi_linux

@@ -73,6 +73,8 @@ typedef struct loc_info {
   int col;
   int col_end;
   long long absolute_offset;
+  long long paren_start;
+  long long paren_end;
 } loc_info;
 
 typedef struct source_range {
@@ -380,6 +382,8 @@ struct Ast {
 Ast *Ast_new(enum ast_tag tag);
 void ast_set_loc(Ast *node, int first_line, int first_col, int last_line,
                  int last_col);
+void ast_set_parens(Ast *node, int first_line, int first_col, int last_line,
+                    int last_col);
 
 void ast_body_push(Ast *body, Ast *stmt);
 

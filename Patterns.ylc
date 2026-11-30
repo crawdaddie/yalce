@@ -1,0 +1,2 @@
+type PatternCtx = (bpm: Double, spl: Double, logical_time: Double);
+let x = 2;

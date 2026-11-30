@@ -2,9 +2,22 @@
 #include <math.h>
 #include "../audio_clock.c"
 
+static void *publish_clock(void *unused) {
+  const struct timespec delay = {.tv_nsec = 10000000};
+  nanosleep(&delay, NULL);
+  audio_clock_publish(0, audio_clock_now(), 48000);
+  return NULL;
+}
+
 int main(void) {
   AudioClock snapshot;
   assert(audio_clock_read(&snapshot) < 0);
+  assert(audio_clock_wait() < 0);
+  pthread_t publisher;
+  assert(pthread_create(&publisher, NULL, publish_clock, NULL) == 0);
+  assert(audio_clock_wait() == 0);
+  assert(audio_clock_read(&snapshot) == 0);
+  pthread_join(publisher, NULL);
   audio_clock_publish(48000, 10.032, 48000);
   assert(audio_clock_read(&snapshot) == 0);
   assert(snapshot.sample == 48000 && snapshot.time == 10.032);

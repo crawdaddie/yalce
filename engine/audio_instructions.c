@@ -25,6 +25,15 @@ typedef struct {
 
 static AudioCancellation cancellations[MSG_QUEUE_MAX_SIZE];
 static int cancellation_count;
+static atomic_int audio_offset;
+
+int set_audio_offset(int samples) {
+  if (samples < 0) {
+    return -1;
+  }
+  atomic_store_explicit(&audio_offset, samples, memory_order_relaxed);
+  return 0;
+}
 
 static int audio_event_before(AudioPending left, AudioPending right) {
   if (left.msg.tick != right.msg.tick) {
@@ -397,14 +406,27 @@ void print_msg(audio_instruction *msg) {
 }
 
 void push_msg(audio_instructions_queue *queue, audio_instruction msg) {
+  if (msg.type != AUDIO_CANCEL_TASK && !msg.task) {
+    msg.task = get_current_task_token();
+  }
+
+  // Suppress new actions while leaving cleanup and pattern timing intact.
+  // shortcut: queued actions survive mute; gate dispatch for immediate mutes.
+  if (msg.type != AUDIO_CANCEL_TASK && msg.type != NODE_REMOVE &&
+      task_is_muted(msg.task)) {
+    return;
+  }
+
   if (atomic_load_explicit(&queue->num_msgs, memory_order_relaxed) ==
       MSG_QUEUE_MAX_SIZE) {
     fprintf(stderr, "Audio Instruction Error: Command FIFO full\n");
     return;
   }
 
-  if (msg.type != AUDIO_CANCEL_TASK && !msg.task) {
-    msg.task = get_current_task_token();
+  // Shift audio deadlines once; cancellation must still stop pending events.
+  if (msg.type != AUDIO_CANCEL_TASK) {
+    uint64_t offset = atomic_load_explicit(&audio_offset, memory_order_relaxed);
+    msg.tick = offset > UINT64_MAX - msg.tick ? UINT64_MAX : msg.tick + offset;
   }
 
   int write_ptr = atomic_load_explicit(&queue->write_ptr, memory_order_relaxed);

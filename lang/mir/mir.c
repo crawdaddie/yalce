@@ -5872,7 +5872,7 @@ static bool mir_export_expr_binding(MirBuilder *builder, MirCtx *ctx,
   const char *global_name = mir_global_storage_name(builder, ctx, name);
 
   // Reuse the storage slot of an existing durable MIR_SYMBOL_GLOBAL for
-  // this name (re-binding `x` in a later input), else allocate a fresh
+  // this qualified name (re-binding `x` in a later input), else allocate a fresh
   // slot from the root frame's counter. The slot indexes the
   // process-global storage array, so a store in one REPL input loads in
   // a later input via the same C array slot.
@@ -5884,6 +5884,8 @@ static bool mir_export_expr_binding(MirBuilder *builder, MirCtx *ctx,
       }
       MirSymbol *existing = ht_get(frame->table, name);
       if (existing && existing->kind == MIR_SYMBOL_GLOBAL &&
+          existing->as.global_name && global_name &&
+          strcmp(existing->as.global_name, global_name) == 0 &&
           existing->global_slot >= 0) {
         global_slot = existing->global_slot;
         break;
@@ -7323,6 +7325,23 @@ static MirValueId mir_eq_for_type(MirBuilder *builder, Ast *origin, Type *type,
     return MIR_NO_VALUE;
   }
 
+  // Reuse string equality instead of comparing buffer addresses.
+  if (is_string_type(type)) {
+    MirBuiltinSymbol *eq = mir_program_lookup_builtin(builder->program, "==");
+    if (!eq) {
+      return MIR_NO_VALUE;
+    }
+    MirInstr call = mir_make_instr(MIR_CALL, &t_bool, origin);
+    Type *signature = type_fn(type, type_fn(type, &t_bool));
+    mir_emit_call_init(&call, MIR_NO_VALUE, eq, signature);
+    mir_call_push_operand(builder->program->arena, &call, lhs,
+                          MIR_OPERAND_USE_BORROW);
+    mir_call_push_operand(builder->program->arena, &call, rhs,
+                          MIR_OPERAND_USE_BORROW);
+    mir_call_apply_callee_summary(builder, &call);
+    return mir_builder_append_instr(builder, call);
+  }
+
   switch (type->kind) {
   case T_INT:
     return mir_ieq(builder, origin, lhs, rhs);
@@ -7791,8 +7810,14 @@ static bool mir_lower_pattern_to_cfg(MirBuilder *builder, MirCtx *ctx,
   case AST_FLOAT:
   case AST_DOUBLE:
   case AST_CHAR:
+  case AST_STRING:
   case AST_BOOL: {
-    MirValueId literal = mir_expr(builder, pattern, ctx);
+    MirValueId literal =
+        pattern->tag == AST_STRING
+            ? mir_const_string(builder, value_type, pattern,
+                                pattern->data.AST_STRING.value,
+                                pattern->data.AST_STRING.length)
+            : mir_expr(builder, pattern, ctx);
     MirValueId eq =
         mir_eq_for_type(builder, pattern, value_type, value, literal);
     if (eq == MIR_NO_VALUE) {
@@ -9928,27 +9953,11 @@ static void mir_register_function_once(MirProgram *program, MirFunction *fn) {
   MIR_VEC_PUSH(program->arena, &program->functions, MirFunction *, fn);
 }
 
-static void mir_register_durable_functions(MirProgram *program,
-                                           MirStackFrame *frame) {
-  if (!program || !program->arena || !frame || !frame->table) {
-    return;
-  }
-
-  hti it = ht_iterator(frame->table);
-  while (ht_next(&it)) {
-    MirSymbol *symbol = it.value;
-    if (!symbol || symbol->module_member_name ||
-        (symbol->kind != MIR_SYMBOL_FUNCTION &&
-         symbol->kind != MIR_SYMBOL_EXTERN_FUNCTION) ||
-        !symbol->as.function) {
-      continue;
-    }
-    mir_register_function_once(program, symbol->as.function);
-  }
-
+// Retained extension helpers can first become reachable in a later REPL input.
+static void mir_register_fn_refs(MirProgram *program) {
   for (size_t i = 0; i < program->functions.len; i++) {
     MirFunction *owner = program->functions.items[i];
-    if (!owner || owner->arena != program->durable_arena) {
+    if (!owner) {
       continue;
     }
 
@@ -9972,6 +9981,27 @@ static void mir_register_durable_functions(MirProgram *program,
       }
     }
   }
+}
+
+static void mir_register_durable_functions(MirProgram *program,
+                                           MirStackFrame *frame) {
+  if (!program || !program->arena || !frame || !frame->table) {
+    return;
+  }
+
+  hti it = ht_iterator(frame->table);
+  while (ht_next(&it)) {
+    MirSymbol *symbol = it.value;
+    if (!symbol || symbol->module_member_name ||
+        (symbol->kind != MIR_SYMBOL_FUNCTION &&
+         symbol->kind != MIR_SYMBOL_EXTERN_FUNCTION) ||
+        !symbol->as.function) {
+      continue;
+    }
+    mir_register_function_once(program, symbol->as.function);
+  }
+
+  mir_register_fn_refs(program);
 }
 
 MirProgram *mir_build_program(MirArena *arena, Ast *prog_ast, MirCtx *ctx) {
@@ -10118,6 +10148,8 @@ MirProgram *mir_build_program(MirArena *arena, Ast *prog_ast, MirCtx *ctx) {
               builder.block->term.kind == MIR_TERM_UNREACHABLE)) {
     mir_builder_set_return(&builder, MIR_NO_VALUE);
   }
+
+  mir_register_fn_refs(program);
 
   return program;
 }

@@ -33,6 +33,45 @@ static int capture(snd_seq_t *seq, snd_seq_event_t *event) {
 static int drain(snd_seq_t *seq) { return 0; }
 #define snd_seq_event_output capture
 #define snd_seq_drain_output drain
+static int connect_result;
+static int connected_client;
+static int connected_port;
+static int connected_input;
+static int source_queries;
+
+static int fake_next_client(snd_seq_t *seq, snd_seq_client_info_t *info) {
+  int client = snd_seq_client_info_get_client(info);
+  if (client >= 36) {
+    return -ENOENT;
+  }
+  snd_seq_client_info_set_client(info, client < 24 ? 24 : 36);
+  return 0;
+}
+
+static int fake_next_port(snd_seq_t *seq, snd_seq_port_info_t *info) {
+  source_queries++;
+  if (snd_seq_port_info_get_port(info) == 0) {
+    return -ENOENT;
+  }
+  snd_seq_port_info_set_port(info, 0);
+  snd_seq_port_info_set_name(info, "Midi Fighter Twister MIDI 1");
+  unsigned int caps = snd_seq_port_info_get_client(info) == 36
+      ? SND_SEQ_PORT_CAP_READ | SND_SEQ_PORT_CAP_SUBS_READ
+      : SND_SEQ_PORT_CAP_WRITE | SND_SEQ_PORT_CAP_SUBS_WRITE;
+  snd_seq_port_info_set_capability(info, caps);
+  return 0;
+}
+
+static int fake_connect_from(snd_seq_t *seq, int input, int client, int port) {
+  connected_input = input;
+  connected_client = client;
+  connected_port = port;
+  return connect_result;
+}
+
+#define snd_seq_query_next_client fake_next_client
+#define snd_seq_query_next_port fake_next_port
+#define snd_seq_connect_from fake_connect_from
 #include "../midi_linux.c"
 #include "../midi_output.c"
 
@@ -42,6 +81,22 @@ uint64_t get_tl_tick(void) { return 48000; }
 
 int main(void) {
   seq_handle = (snd_seq_t *)1;
+  input_port_id = 7;
+  client_id = 99;
+  assert(midi_connect_input(NULL) < 0);
+  assert(midi_connect_input("") < 0);
+  assert(source_queries == 0);
+  assert(midi_connect_input("Missing controller") < 0);
+  assert(midi_connect_input("Midi Fighter Twister MIDI 1") == 0);
+  assert(connected_client == 36 && connected_port == 0 && connected_input == 7);
+  connect_result = -EBUSY;
+  assert(midi_connect_input("Midi Fighter Twister MIDI 1") == 0);
+  connect_result = -EACCES;
+  assert(midi_connect_input("Midi Fighter Twister MIDI 1") < 0);
+  connect_result = 0;
+  client_id = 36;
+  assert(midi_connect_input("Midi Fighter Twister MIDI 1") < 0);
+  client_id = 99;
   output_port_id = 1;
   output_queue = 2;
   clock_mapped = 0;

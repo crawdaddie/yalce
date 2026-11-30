@@ -51,9 +51,26 @@ let load_sf_mono = fn path ->
 
 # Registry-owned references outlive every voice that borrows them.
 let sf_ref_load = extern fn String -> BufferRef;
+let sf_ref_load_sel = extern fn String -> Double -> Double -> BufferRef;
 let sf_ref_valid = extern fn BufferRef -> Bool;
+
+let load_ref_opt = fn path ->
+  let buffer = sf_ref_load path;
+  if sf_ref_valid buffer then Some buffer else None
+;;
+
 let load_ref = fn path ->
   let buffer = sf_ref_load path;
+  if sf_ref_valid buffer then buffer else (Ptr 0) 
+;;
+
+let load_ref_sel = fn path st end ->
+  let buffer = sf_ref_load_sel path st end;
+  if sf_ref_valid buffer then buffer else (Ptr 0)
+;;
+
+let load_ref_sel_opt = fn path st end ->
+  let buffer = sf_ref_load_sel path st end;
   if sf_ref_valid buffer then Some buffer else None
 ;;
 

@@ -9,12 +9,16 @@ Neovim plugin for running `ylc <current-file> -i` in a side terminal and sending
 - `:YlcOpenKitty` starts YLC in an external Kitty window and sends snippets via Kitty remote control
 - `:YlcOpenDebug` starts `ylc` under `lldb`, runs it automatically, and uses the same input send path as normal mode
 - `:YlcReload` restarts the plugin-managed YLC job if one is open, otherwise starts one
-- `<C-CR>` / `<D-CR>` in normal mode sends the current notebook cell, or expands to the attached LSP `selectionRange`
+- `<C-CR>` / `<D-CR>` in normal mode prefers a parenthesized block, then the current notebook cell or LSP `selectionRange`
 - `<C-CR>` / `<D-CR>` in visual mode sends the current selection
 - `gd` runs deduped YLC go-to-definition
 - `<leader>yo` runs `:YlcReload`
 - blank lines are ignored in normal mode
 - `:YlcRestart`, `:YlcStop`, `:YlcDefinition`, `:YlcSelectNode`, `:YlcSendNode`, `:YlcSendParagraph`, `:YlcSendLine`, and `:YlcSendBuffer`
+
+Use a standalone `#%%` to end the prelude: opening the file runs only the code
+above it. Ctrl+Enter selects and sends an enclosing top-level `(…)` block;
+otherwise it sends the current cell.
 
 ## Install
 

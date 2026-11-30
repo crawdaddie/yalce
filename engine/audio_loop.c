@@ -62,7 +62,24 @@ int get_block_frame_offset(struct timespec start, struct timespec end,
 struct timespec get_block_time() { return block_time; }
 struct timespec get_start_time() { return start_time; }
 
-struct SoundIoRingBuffer *ring_buffer = NULL;
+typedef struct {
+  uint64_t channels;
+  double samples[];
+} InputFrame;
+
+static struct SoundIo *capture_io;
+static struct SoundIoDevice *capture_device;
+static struct SoundIoInStream *capture_stream;
+static int capture_started;
+static struct SoundIoChannelLayout capture_layout;
+static int capture_sample_rate;
+static double capture_latency;
+static _Atomic(Signal *) captures[SOUNDIO_MAX_CHANNELS];
+static _Atomic(struct SoundIoRingBuffer *) capture_ring;
+
+static int input_frame_bytes(void) {
+  return sizeof(InputFrame) + capture_layout.channel_count * sizeof(double);
+}
 
 static const char *preferred_input_device_name = NULL;
 
@@ -93,68 +110,182 @@ panic(const char *format, ...) {
 
 static int min_int(int a, int b) { return (a < b) ? a : b; }
 
+static double read_input_sample(enum SoundIoFormat format, const char *ptr) {
+  switch (format) {
+  case SoundIoFormatFloat32NE: {
+    float value;
+    memcpy(&value, ptr, sizeof(value));
+    return value;
+  }
+  case SoundIoFormatFloat64NE: {
+    double value;
+    memcpy(&value, ptr, sizeof(value));
+    return value;
+  }
+  case SoundIoFormatS32NE: {
+    int32_t value;
+    memcpy(&value, ptr, sizeof(value));
+    return value / -(double)INT32_MIN;
+  }
+  case SoundIoFormatS16NE: {
+    int16_t value;
+    memcpy(&value, ptr, sizeof(value));
+    return value / -(double)INT16_MIN;
+  }
+  default:
+    return 0.;
+  }
+}
+
 static void read_callback(struct SoundIoInStream *instream, int frame_count_min,
                           int frame_count_max) {
-  struct SoundIoChannelArea *areas;
-  int err;
-
-  if (!ring_buffer)
-    return;
-
-  char *write_ptr = soundio_ring_buffer_write_ptr(ring_buffer);
-  int free_bytes = soundio_ring_buffer_free_count(ring_buffer);
-  int bytes_per_frame = req_hardware_inputs * instream->bytes_per_sample;
-  int free_frames = free_bytes / bytes_per_frame;
-
-  if (frame_count_min > free_frames) {
-    panic("Ring buffer overflow");
-  }
-
-  int write_frames = min_int(free_frames, frame_count_max);
-  int frames_left = write_frames;
-
+  int frames_left = frame_count_max;
   while (frames_left > 0) {
-    int frame_count = frames_left;
-
-    if ((err = soundio_instream_begin_read(instream, &areas, &frame_count))) {
+    struct SoundIoChannelArea *areas;
+    int frames = frames_left;
+    int err = soundio_instream_begin_read(instream, &areas, &frames);
+    if (err) {
       panic("Begin read error: %s", soundio_strerror(err));
     }
-
-    if (!frame_count)
+    if (!frames) {
       break;
+    }
 
-    if (!areas) {
-      memset(write_ptr, 0, frame_count * bytes_per_frame);
-      fprintf(stderr, "Dropped %d frames\n", frame_count);
-    } else {
-      for (int frame = 0; frame < frame_count; frame++) {
-        for (int i = 0; i < num_input_mappings; i++) {
-          int hw_ch = input_mappings[i].hardware_input;
-
-          if (hw_ch < instream->layout.channel_count) {
-            memcpy(write_ptr, areas[hw_ch].ptr, instream->bytes_per_sample);
-          } else {
-            memset(write_ptr, 0, instream->bytes_per_sample);
-          }
-
-          write_ptr += instream->bytes_per_sample;
-        }
-
-        for (int ch = 0; ch < instream->layout.channel_count; ch++) {
-          areas[ch].ptr += areas[ch].step;
-        }
+    // Commit all channels together so mono sources can form aligned stereo pairs.
+    struct SoundIoRingBuffer *ring = atomic_load(&capture_ring);
+    int frame_bytes = input_frame_bytes();
+    int free_frames = soundio_ring_buffer_free_count(ring) / frame_bytes;
+    int count = min_int(frames, free_frames);
+    char *out = soundio_ring_buffer_write_ptr(ring);
+    uint64_t channels = 0;
+    int active[SOUNDIO_MAX_CHANNELS];
+    int active_count = 0;
+    for (int ch = 0; ch < instream->layout.channel_count; ch++) {
+      if (atomic_load(&captures[ch])) {
+        channels |= UINT64_C(1) << ch;
+        active[active_count++] = ch;
       }
     }
 
-    if ((err = soundio_instream_end_read(instream))) {
+    for (int frame = 0; frame < count; frame++) {
+      InputFrame *dest = (InputFrame *)(out + frame * frame_bytes);
+      dest->channels = channels;
+      for (int i = 0; i < active_count; i++) {
+        int ch = active[i];
+        dest->samples[ch] = areas ? read_input_sample(instream->format,
+                                    areas[ch].ptr + frame * areas[ch].step) : 0.;
+      }
+    }
+    soundio_ring_buffer_advance_write_ptr(ring, count * frame_bytes);
+
+    err = soundio_instream_end_read(instream);
+    if (err) {
       panic("End read error: %s", soundio_strerror(err));
     }
+    frames_left -= frames;
+  }
+}
 
-    frames_left -= frame_count;
+Signal *request_hw_input(int channel) {
+  if (!capture_device || channel < 0 || channel >= capture_layout.channel_count) {
+    return NULL;
   }
 
-  soundio_ring_buffer_advance_write_ptr(ring_buffer,
-                                        write_frames * bytes_per_frame);
+  Signal *input = atomic_load(&captures[channel]);
+  if (input) {
+    return input;
+  }
+
+  // Open capture on the control thread, only after the first input request.
+  if (!capture_stream) {
+    struct SoundIoInStream *stream = soundio_instream_create(capture_device);
+    if (!stream) {
+      return NULL;
+    }
+    stream->format = SoundIoFormatInvalid;
+    const enum SoundIoFormat formats[] = {
+        SoundIoFormatFloat32NE, SoundIoFormatFloat64NE,
+        SoundIoFormatS32NE, SoundIoFormatS16NE};
+    for (int i = 0; i < sizeof(formats) / sizeof(formats[0]); i++) {
+      if (soundio_device_supports_format(capture_device, formats[i])) {
+        stream->format = formats[i];
+        break;
+      }
+    }
+    if (stream->format == SoundIoFormatInvalid) {
+      fprintf(stderr, "No supported capture sample format\n");
+      soundio_instream_destroy(stream);
+      return NULL;
+    }
+    stream->sample_rate = capture_sample_rate;
+    stream->layout = capture_layout;
+    stream->software_latency = capture_latency;
+    stream->read_callback = read_callback;
+    int err = soundio_instream_open(stream);
+    if (err) {
+      fprintf(stderr, "Unable to open input stream: %s\n", soundio_strerror(err));
+      soundio_instream_destroy(stream);
+      return NULL;
+    }
+    capture_stream = stream;
+  }
+
+  input = calloc(1, sizeof(*input) + BUF_SIZE * sizeof(double));
+  if (!input) {
+    return NULL;
+  }
+  *input = (Signal){.layout = 1, .size = BUF_SIZE, .buf = (double *)(input + 1)};
+
+  if (!atomic_load(&capture_ring)) {
+    int capacity = get_output_buf_frames(capture_latency, capture_sample_rate) *
+                   RING_BUFFER_CAPACITY_SCALING * input_frame_bytes();
+    struct SoundIoRingBuffer *ring = soundio_ring_buffer_create(capture_io, capacity);
+    if (!ring) {
+      free(input);
+      return NULL;
+    }
+    atomic_store(&capture_ring, ring);
+  }
+
+  if (!capture_started) {
+    int err = soundio_instream_start(capture_stream);
+    if (err) {
+      fprintf(stderr, "Unable to start input stream: %s\n", soundio_strerror(err));
+      free(input);
+      return NULL;
+    }
+    capture_started = 1;
+  }
+  atomic_store(&captures[channel], input);
+  return input;
+}
+
+static void read_inputs(int frames) {
+  struct SoundIoRingBuffer *ring = atomic_load(&capture_ring);
+  if (!ring) {
+    return;
+  }
+
+  int frame_bytes = input_frame_bytes();
+  int available = soundio_ring_buffer_fill_count(ring) / frame_bytes;
+  int count = min_int(frames, available);
+  const char *data = soundio_ring_buffer_read_ptr(ring);
+  for (int ch = 0; ch < capture_layout.channel_count; ch++) {
+    Signal *input = atomic_load(&captures[ch]);
+    if (!input) {
+      continue;
+    }
+
+    // Newly requested channels and missing frames produce silence.
+    memset(input->buf, 0, frames * sizeof(double));
+    for (int frame = 0; frame < count; frame++) {
+      const InputFrame *src = (const InputFrame *)(data + frame * frame_bytes);
+      if (src->channels & (UINT64_C(1) << ch)) {
+        input->buf[frame] = src->samples[ch];
+      }
+    }
+  }
+  soundio_ring_buffer_advance_read_ptr(ring, count * frame_bytes);
 }
 
 static void write_callback(struct SoundIoOutStream *outstream,
@@ -193,30 +324,7 @@ static void write_callback(struct SoundIoOutStream *outstream,
     while (frames_remaining > 0) {
       int subframes = min_int(frames_remaining, BUF_SIZE);
 
-      // Process input data in BUF_SIZE-bounded chunks.
-      if (ring_buffer) {
-        char *read_ptr = soundio_ring_buffer_read_ptr(ring_buffer);
-        int fill_bytes = soundio_ring_buffer_fill_count(ring_buffer);
-        int bytes_per_frame = req_hardware_inputs * outstream->bytes_per_sample;
-        int available_frames = fill_bytes / bytes_per_frame;
-        int read_frames = min_int(subframes, available_frames);
-
-        for (int frame = 0; frame < read_frames; frame++) {
-          for (int i = 0; i < num_input_mappings; i++) {
-            InputMapping *mapping = &input_mappings[i];
-            char *sample_ptr = read_ptr + (frame * req_hardware_inputs + i) *
-                                              outstream->bytes_per_sample;
-            float fsample = *(float *)sample_ptr;
-            double sample = (double)fsample;
-            Signal *sig = &ctx->input_signals[mapping->signal_index];
-            int buffer_index = frame * sig->layout + mapping->signal_channel;
-            sig->buf[buffer_index] = sample;
-          }
-        }
-
-        soundio_ring_buffer_advance_read_ptr(ring_buffer,
-                                             read_frames * bytes_per_frame);
-      }
+      read_inputs(subframes);
 
       set_block_time(&block_time);
       atomic_store(&global_sample_position, subblock_start_sample);
@@ -550,75 +658,24 @@ int start_audio() {
   fprintf(stderr, ANSI_COLOR_RED "Actual output latency: %.4f sec\n",
           actual_latency);
 
-  struct SoundIoInStream *instream = NULL;
+  capture_io = soundio;
+  capture_device = in_device;
+  capture_layout = in_layout;
+  capture_sample_rate = sample_rate;
+  capture_latency = actual_latency;
 
-  if (req_hardware_inputs > 0) {
-    instream = soundio_instream_create(in_device);
-    if (!instream) {
-      panic("out of memory");
-    }
-    instream->format = fmt;
-    instream->sample_rate = sample_rate;
-    instream->layout = in_layout;
-    instream->software_latency = outstream->software_latency;
-    instream->read_callback = read_callback;
-
-    if ((err = soundio_instream_open(instream))) {
-      fprintf(stderr, "unable to open input stream: %s", soundio_strerror(err));
-      return 1;
-    }
-
-    int channel_bytes_per_frame =
-        req_hardware_inputs * instream->bytes_per_sample;
-
-    int capacity = actual_latency * RING_BUFFER_CAPACITY_SCALING *
-                   instream->sample_rate * channel_bytes_per_frame;
-
-    ring_buffer = soundio_ring_buffer_create(soundio, capacity);
-    if (!ring_buffer)
-      panic("unable to create ring buffer: out of memory");
-
-    char *buf = soundio_ring_buffer_write_ptr(ring_buffer);
-    int fill_count =
-        actual_latency * outstream->sample_rate * channel_bytes_per_frame;
-    memset(buf, 0, fill_count);
-    soundio_ring_buffer_advance_write_ptr(ring_buffer, fill_count);
-  }
-
-  print_routing_setup(outstream, instream, ring_buffer);
+  print_routing_setup(outstream);
 
   ctx.sample_rate = outstream->sample_rate;
   ctx.spf = 1.0 / outstream->sample_rate;
 
   fprintf(stderr, "\nStarting streams...\n");
 
-  if (instream && (err = soundio_instream_start(instream))) {
-    panic("unable to start input device: %s", soundio_strerror(err));
-  }
-
   if ((err = soundio_outstream_start(outstream))) {
     panic("unable to start output device: %s", soundio_strerror(err));
   }
   set_block_time(&start_time);
   return 0;
-}
-
-static int __config[16];
-static int32_t config_size = 0;
-typedef struct IntLL {
-  int32_t data;
-  struct IntLL *next;
-} IntLL;
-
-void set_input_conf(char *conf) {
-  IntLL *l = (IntLL *)conf;
-
-  config_size = 0;
-  while (l && config_size < (int32_t)(sizeof(__config) / sizeof(__config[0]))) {
-    __config[config_size] = l->data;
-    config_size++;
-    l = l->next;
-  }
 }
 
 void set_input_device(_String name) {
@@ -633,11 +690,9 @@ int init_audio() {
 
   ylc_config.interactive_mode = true;
 
-  if (config_size) {
-    parse_input_config(__config, config_size);
+  if (start_audio() != 0 || audio_clock_wait() < 0) {
+    panic("Audio presentation clock unavailable");
   }
-  start_audio();
-  // printf("inited audio\n");
 
   scheduler_event_loop();
 

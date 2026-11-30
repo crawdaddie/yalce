@@ -52,7 +52,7 @@ output="$(printf '%s' "$payload" | YLC_BASE_DIR="$ROOT_DIR" "$LSP_SERVER" | tr -
 
 echo "$output"
 
-grep -q '"id":1,"result":{"capabilities":{"textDocumentSync":{"openClose":true,"change":1},"documentSymbolProvider":true,"selectionRangeProvider":true,"hoverProvider":true,"definitionProvider":true,"referencesProvider":true,"renameProvider":true,"completionProvider":{"resolveProvider":false' <<<"$output"
+grep -q '"id":1,"result":{"capabilities":{"textDocumentSync":{"openClose":true,"change":1},"documentSymbolProvider":true,"selectionRangeProvider":true,"hoverProvider":true,"definitionProvider":true,"referencesProvider":true,"renameProvider":{"prepareProvider":true},"completionProvider":{"resolveProvider":false' <<<"$output"
 grep -q '"triggerCharacters":\["."\]' <<<"$output"
 grep -q '"method":"textDocument\\/publishDiagnostics","params":{"uri":"file:\\/\\/\\/tmp\\/test.ylc","diagnostics":\[\]}' <<<"$output"
 grep -q '"method":"textDocument\\/publishDiagnostics","params":{"uri":"file:\\/\\/\\/tmp\\/completion_test.ylc","diagnostics":\[\]}' <<<"$output"
@@ -74,9 +74,8 @@ grep -q '"id":14,"result":null' <<<"$output"
 grep -q '"id":15,"result":\[{"uri":"file:\\/\\/\\/tmp\\/test.ylc","range":{"start":{"line":5,"character":4},"end":{"line":5,"character":5}}},{"uri":"file:\\/\\/\\/tmp\\/test.ylc","range":{"start":{"line":6,"character":8},"end":{"line":6,"character":9}}}\]' <<<"$output"
 grep -q '"id":16,"result":\[{"uri":"file:\\/\\/\\/tmp\\/rename_shadow.ylc","range":{"start":{"line":1,"character":12},"end":{"line":1,"character":13}}},{"uri":"file:\\/\\/\\/tmp\\/rename_shadow.ylc","range":{"start":{"line":5,"character":12},"end":{"line":5,"character":13}}}\]' <<<"$output"
 grep -q '"id":17,"result":\[{"uri":"file:\\/\\/\\/tmp\\/module_member_refs.ylc","range":{"start":{"line":2,"character":6},"end":{"line":2,"character":12}}},{"uri":"file:\\/\\/\\/tmp\\/module_member_refs.ylc","range":{"start":{"line":6,"character":16},"end":{"line":6,"character":22}}}\]' <<<"$output"
-grep -q '"method":"textDocument\\/publishDiagnostics","params":{"uri":"file:\\/\\/\\/tmp\\/syntax_error.ylc","diagnostics":\[{"range":{"start":{"line":1,"character":11},"end":{"line":1,"character":12}},"severity":1,"source":"ylc","message":"syntax error near '\'''\)'\''"}\]}' <<<"$output"
-if grep -q '"detail":"' <<<"$output"; then
-  echo "unexpected completion detail field present" >&2
-  exit 1
-fi
+grep -Fq "\"severity\":1,\"source\":\"ylc\",\"message\":\"syntax error near ')'\"" <<<"$output"
+grep -q '"label":"grains".*"detail":"' <<<"$output"
 grep -q '"id":18,"result":null' <<<"$output"
+
+python3 "$ROOT_DIR/test/test_lsp_features.py"

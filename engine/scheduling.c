@@ -60,7 +60,10 @@ atomic_size_t audio_read_index = 0;
 // Global sample position counter (updated by audio thread)
 atomic_ullong global_sample_position = 0;
 
+enum TaskMute { TASK_AUDIBLE, TASK_MUTED };
+
 typedef struct SchedulerTask {
+  enum TaskMute mute;
   bool cancelled;
   bool audio_cancel_sent;
   bool completed;
@@ -167,6 +170,34 @@ static SchedulerTask *create_task(SchedulerCallback callback, void *userdata,
   task->parent = parent;
   scheduler_tasks[scheduler_tasks_size++] = task;
   return task;
+}
+
+static void set_task_mute(void *handle, enum TaskMute mute) {
+  pthread_mutex_lock(&scheduler_mutex);
+  SchedulerTask *task = find_task(handle);
+  if (task) {
+    task->mute = mute;
+  }
+  pthread_mutex_unlock(&scheduler_mutex);
+}
+
+void mute_task(void *handle) { set_task_mute(handle, TASK_MUTED); }
+void unmute_task(void *handle) { set_task_mute(handle, TASK_AUDIBLE); }
+
+int task_is_muted(void *handle) {
+  if (!handle) {
+    return 0;
+  }
+
+  // Parent gates remain live, including for children forked before muting.
+  pthread_mutex_lock(&scheduler_mutex);
+  SchedulerTask *task = find_task(handle);
+  while (task && task->mute != TASK_MUTED) {
+    task = task->parent;
+  }
+  int muted = task != NULL;
+  pthread_mutex_unlock(&scheduler_mutex);
+  return muted;
 }
 
 static void task_add_child(SchedulerTask *parent, SchedulerTask *child) {

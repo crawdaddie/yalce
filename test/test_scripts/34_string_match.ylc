@@ -1,0 +1,18 @@
+let classify = fn status ->
+  match status with
+  | "running" -> 1
+  | "" -> 2
+  | _ -> 0
+;;
+
+let pair = fn value ->
+  match value with | ("running", count) -> count | _ -> 0
+;;
+
+let test = module () ->
+  let test_match = fn () -> classify "running" == 1;;
+  let test_empty = fn () -> classify "" == 2;;
+  let test_fallback = fn () -> classify "failed" == 0;;
+  let test_prefix = fn () -> classify "running!" == 0;;
+  let test_tuple = fn () -> pair ("running", 7) == 7;;
+;

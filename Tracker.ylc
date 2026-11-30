@@ -97,8 +97,8 @@ type Atom =
   | JumpRel of (Int, Int)
   | JumpAbs of (Int, Int)
   ;
-
-type PlayerCtx = (bpm: Double, spl: Double, logical_time: Double);
+open Patterns;
+# type PlayerCtx = (bpm: Double, spl: Double, logical_time: Double);
 
 let atoms_to_arr_fill =
   fn evs
@@ -530,7 +530,7 @@ let pattern_cor_ref = fn counter arr_ref ->
 #   | x::rest -> scan_for_maybe rest
 # ;;
 
-let pattern_cor_ctx = fn ctx: (PlayerCtx) counter arr ->
+let pattern_cor_ctx = fn ctx: (PatternCtx) counter arr ->
   let (c, d, ev) = pat_line_iter counter arr;
   let next_time = ctx.logical_time + ((Double d) * ctx.spl * ctx.bpm / 60.);
   let next_ctx = (bpm: ctx.bpm, spl: ctx.spl, logical_time: next_time);
@@ -587,7 +587,7 @@ let handle_ev_ctx_note = fn note_cb ctx spl note_dur note instr plist ->
   | None -> note_cb ctx (note_dur * spl) note instr plist
 ;;
 
-let handle_ev_ctx_inner = fn note_cb: (PlayerCtx -> Double -> Int -> Int -> Params -> ())
+let handle_ev_ctx_inner = fn note_cb: (PatternCtx -> Double -> Int -> Int -> Params -> ())
   ctx ev ->
   match ev with
   | Note (note, instr, plist, note_dur, column) -> (
@@ -618,8 +618,7 @@ let handle_ev_ctx_inner = fn note_cb: (PlayerCtx -> Double -> Int -> Int -> Para
   ()
 ;;
 
-let handle_ev_ctx = fn note_cb
-  (d, ctx, ev) ->
+let handle_ev_ctx = fn note_cb (d, ctx, ev) ->
   handle_ev_ctx_inner note_cb ctx ev;
   d * ctx.spl
 ;;

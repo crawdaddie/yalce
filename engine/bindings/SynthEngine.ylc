@@ -56,6 +56,7 @@ let play_node_offset_w_kill = extern fn Uint64 -> Double -> Int -> Synth -> Synt
 
 
 let set_main_vol = extern fn Double -> ();
+let set_audio_offset = extern fn Int -> Int;
 let record_start = extern fn String -> Double -> Int;
 let record_stop = extern fn () -> ();
 let play_into = extern fn Synth -> Synth -> Synth;

@@ -416,6 +416,14 @@ assert_not_contains "$OUT" 'Segmentation fault|SIGSEGV|JIT session error|Error' 
 
 # ---------------------------------------------------------------------------
 
+section "audio definitions across inputs"
+
+if python3 "$SCRIPT_DIR/test_repl_audio.py"; then
+  pass "audio synth helpers survive separate REPL inputs"
+else
+  fail "audio synth helpers survive separate REPL inputs"
+fi
+
 echo
 if [ "$FAILS" -eq 0 ]; then
   echo "${GREEN}${BOLD}✓ $PASSES/$CHECKS REPL persistence checks passed${NC}"
