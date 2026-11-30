@@ -1,0 +1,94 @@
+# Import after libs/audio_jit/DSP to use the engine's sample rate.
+import libs/overwitch/Overwitch;
+
+# let compensation_samples = 1975;
+#   else if set_audio_offset compensation_samples != 0 then print "Invalid audio offset\n"
+let track_count = 16;
+let stereo_width = 2;
+let capture_channels = 42;
+
+# let status = fn () -> Overwitch.status device;;
+# let wait = fn () -> Overwitch.wait device;;
+
+let open_device = fn () ->
+  print "Initializing Digitone II via Overwitch (clock calibration)...\n";
+  let device = Overwitch.open_device "Digitone II";
+  if Overwitch.channels device == capture_channels then device
+  else (Overwitch.close device; Ptr 0)
+;;
+
+let device = open_device ();
+let available = Overwitch.channels device == capture_channels;
+# USB configuration invalidates earlier MIDI subscriptions; connect afterward.
+import libs/midi/dn2_midi;
+let digitone_midi = dn2_midi.device;
+
+# Hardware track 16 and default receive channel 16; use a short, dry sound.
+let calibration_track = 15;
+let calibration_channel = 15;
+let calibration_note = 60.;
+let calibration_preset = "B:173";
+let calibration_offset = [| -1 |];
+let calibrate = fn () ->
+  calibration_offset[0] := -1;
+  if dn2_midi.begin_calibration () < 0 then -1
+  else (
+    print `MIDI calibration expects preset {calibration_preset} on H16, hardware track 16.\n`;
+    let offset = Overwitch.calibrate device digitone_midi calibration_channel
+      ((calibration_track + 1) * stereo_width) stereo_width calibration_note;
+    let restored = dn2_midi.end_calibration ();
+    if restored < 0 then -1
+    else (calibration_offset[0] := offset; offset)
+  )
+;;
+let latency_samples = fn () -> calibration_offset[0];;
+let _ = if available && digitone_midi != 0 && latency_samples () < 0
+  then (calibrate (); ()) else ();
+
+let status = fn () -> Overwitch.status device;;
+let wait = fn () -> Overwitch.wait device;;
+
+# Main occupies the first pair; numbered tracks follow it.
+let track = fn index -> Overwitch.stereo device ((index + 1) * stereo_width);;
+let track0 = track 0;
+let track1 = track 1;
+let track2 = track 2;
+let track3 = track 3;
+let track4 = track 4;
+let track5 = track 5;
+let track6 = track 6;
+let track7 = track 7;
+let track8 = track 8;
+let track9 = track 9;
+let track10 = track 10;
+let track11 = track 11;
+let track12 = track 12;
+let track13 = track 13;
+let track14 = track 14;
+let track15 = track 15;
+
+let main_channel = 0;
+let delay_channel = 34;
+let reverb_channel = 36;
+let chorus_channel = 38;
+let inputs_channel = 40;
+let main = Overwitch.stereo device main_channel;
+let delay = Overwitch.stereo device delay_channel;
+let reverb = Overwitch.stereo device reverb_channel;
+let chorus = Overwitch.stereo device chorus_channel;
+let inputs = Overwitch.stereo device inputs_channel;
+
+let close = fn () -> Overwitch.close device;;
+
+# Preserve track0..15, main=16, delay=17, reverb=18, chorus=19, inputs=20.
+let level = fn pair ->
+  if pair < 0 || pair >= capture_channels / stereo_width then 0.
+  else (
+    let first = if pair < track_count then (pair + 1) * stereo_width
+      else if pair == track_count then main_channel else pair * stereo_width;
+    let left = Overwitch.level device first;
+    let right = Overwitch.level device (first + 1);
+    if left > right then left else right
+  )
+;;
+

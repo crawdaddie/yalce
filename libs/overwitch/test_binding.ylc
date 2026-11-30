@@ -1,0 +1,41 @@
+open test/fixtures/audio_jit/DSP_noinit;
+import libs/overwitch/DN2;
+import libs/overwitch/Overwitch;
+import libs/midi/dn2_midi;
+
+let unopened = Overwitch.open_device "Digitakt";
+
+let play_into = extern fn Ptr -> Ptr -> Ptr;
+let (~>) = fn n t -> play_into t n;;
+
+# Compile the requested routing syntax without opening audio or USB.
+let route = fn r -> DN2.track0 ~> r;;
+
+let test = module () ->
+  let test_shared_midi = fn () -> DN2.digitone_midi == dn2_midi.device;;
+  let test_latency_unset = fn () -> DN2.latency_samples () == -1;;
+  let test_generic_channels = fn () -> Overwitch.channels unopened == 0;;
+  let test_generic_status = fn () -> Overwitch.status unopened == "closed";;
+  let test_generic_wait = fn () -> Overwitch.wait unopened == "closed";;
+  let test_generic_channel = fn () ->
+    Overwitch.channel unopened 0;
+    Overwitch.channels unopened == 0
+  ;;
+  let test_generic_stereo = fn () ->
+    Overwitch.stereo unopened 0;
+    Overwitch.channels unopened == 0
+  ;;
+  let test_generic_level = fn () -> Overwitch.level unopened 0 == 0.;;
+  let test_generic_close = fn () ->
+    Overwitch.close unopened;
+    Overwitch.status unopened == "closed"
+  ;;
+  let test_unavailable = fn () -> DN2.available == false;;
+  let test_status_closed = fn () -> DN2.status () == "closed";;
+  let test_wait_closed = fn () -> DN2.wait () == "closed";;
+  let test_level_closed = fn () -> DN2.level 2 == 0.;;
+  let test_close_unopened = fn () ->
+    DN2.close ();
+    DN2.available == false
+  ;;
+;

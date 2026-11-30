@@ -1,0 +1,43 @@
+# Import after libs/audio_jit/DSP. Device and channel names come from Overwitch.
+let _ = dlopen "./liboverwitch_ylc.so";
+
+let ob_open = extern fn Ptr -> Ptr;
+let ob_stream_list = extern fn () -> Int;
+let list_devices = fn () -> ob_stream_list ();;
+# Blocks the control thread until capture is running, or returns Ptr 0 on failure.
+let open_device = fn name -> ob_open (cstr name);;
+let ob_channels = extern fn Ptr -> Int;
+let channels = fn device -> ob_channels device;;
+let ob_channel = extern fn Ptr -> Int -> Ptr;
+let channel = fn device index -> ob_channel device index;;
+let ob_stereo = extern fn Ptr -> Int -> Ptr;
+let stereo = fn device first -> ob_stereo device first;;
+let ob_list_channels = extern fn Ptr -> ();
+let list_channels = fn device -> ob_list_channels device;;
+let ob_level = extern fn Ptr -> Int -> Double;
+let level = fn device index -> ob_level device index;;
+let ob_close = extern fn Ptr -> ();
+let close = fn device -> ob_close device;;
+let ob_status = extern fn Ptr -> Int;
+let ob_wait = extern fn Ptr -> Int;
+
+let status_name = fn state ->
+  match state with
+  | 0 -> "closed"
+  | 1 -> "tuning"
+  | 2 -> "running"
+  | 3 -> "retuning"
+  | _ -> "failed"
+;;
+
+let status = fn device -> status_name (ob_status device);;
+# Optional after opening; also waits for recovery from retuning.
+let wait = fn device -> status_name (ob_wait device);;
+
+# Control-thread calibration: MIDI endpoint/channel, capture first/width, note.
+let ob_calibrate = extern fn Ptr -> Int -> Int -> Int -> Int -> Double -> Int;
+let calibrate = fn device midi channel first width note ->
+  ob_calibrate device midi channel first width note
+;;
+let ob_latency_samples = extern fn Ptr -> Int;
+let latency_samples = fn device -> ob_latency_samples device;;
