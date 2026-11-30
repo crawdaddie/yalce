@@ -1,7 +1,9 @@
 open libs/audio_jit/DSP;
-import std/Math;
-
+import libs/overwitch/DN2;
 import engine/bindings/MIDI;
+import std/Math;
+open std/Opt;
+
 
 # Set these to the port listing and the Digitone track receive channels.
 MIDI.list_destinations ();
@@ -15,14 +17,19 @@ let seconds_per_minute = 60.;
 let clocks_per_beat = 24.;
 let clock_interval = seconds_per_minute / (bpm * clocks_per_beat);
 
+let midi_status = fn message status ->
+  if status < 0 then (print message; None) else Some status
+;;
+
 # DN2: MIDI CONFIG > SYNC > CLOCK RECEIVE and TRANSPORT RECEIVE enabled.
 let clock = fn () ->
-  let status = MIDI.send_midi_clock_ts digitone (MIDI.get_tl_tick ());
-  if status < 0 then (
+  match MIDI.send_midi_clock_ts digitone (MIDI.get_tl_tick ())
+    |> midi_status "MIDI clock submission failed\n" with
+  | None -> (
     MIDI.send_midi_stop digitone;
-    print "MIDI clock submission failed\n";
     0.
-  ) else (
+  )
+  | Some status -> (
     yield clock_interval;
     yield clock ()
   )
@@ -30,8 +37,8 @@ let clock = fn () ->
 
 let send_note = fn channel nt duration ->
   print `[MIDI] {channel} {nt} {duration}\n`;
-  let status = MIDI.midi_note digitone channel nt velocity duration;
-  if status < 0 then print "MIDI note submission failed\n" else ()
+  MIDI.midi_note digitone channel nt velocity duration
+    |> midi_status "MIDI note submission failed\n"
 ;;
 
 let notes = [|
@@ -118,16 +125,31 @@ let start = fn () ->
   ()
 ;;
 
+let check_device = fn destination ->
+  if destination == 0 then (
+    print "Digitone II unavailable; check the MIDI port listing\n";
+    None
+  ) else Some destination
+;;
+
+let check_tempo = fn destination ->
+  if bpm > 0. then Some destination
+  else (print "BPM must be positive\n"; None)
+;;
+
+let start_midi = fn destination ->
+  MIDI.send_midi_start_ts destination (MIDI.get_tl_tick ())
+    |> midi_status "MIDI start submission failed\n"
+;;
+
 # Start, first clock and notes inherit this coroutine's logical tick.
 let run = fn () ->
-  if digitone == 0 then (print "Digitone II unavailable; check the MIDI port listing\n"; 0.)
-  else if bpm > 0. then (
-    let status = MIDI.send_midi_start_ts digitone (MIDI.get_tl_tick ());
-    if status < 0 then (print "MIDI start submission failed\n"; 0.) else (
-      start ();
-      yield clock ()
-    )
-  ) else (print "BPM must be positive\n"; 0.)
+  match Some digitone >>= check_device >>= check_tempo >>= start_midi with
+  | None -> 0.
+  | Some status -> (
+    start ();
+    yield clock ()
+  )
 ;;
 
 let performance = run () |> play_pattern 0.;

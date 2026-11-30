@@ -1,0 +1,168 @@
+open libs/audio_jit/DSP;
+import libs/overwitch/DN2;
+import engine/bindings/MIDI;
+import std/Math;
+
+type Result = | Ok of T | Error of String;
+
+# Stop the chain at the first error, preserving its message.
+let (>>=) = fn result f ->
+  match result with
+  | Ok value -> f value
+  | Error message -> Error message
+;;
+
+type Stereo = Double;
+
+# Separate stereo returns keep each voice available for its own effects.
+let strip = @Audio fn inp: (Stereo) -> inp * 1.;;
+let acid_return = strip 0. |> play_node;
+let piano_return = strip 0. |> play_node;
+let ret3 = strip 0. |> play_node;
+DN2.track0 ~> acid_return;
+DN2.track1 ~> piano_return;
+DN2.track2 ~> ret3;
+
+let digitone = DN2.digitone_midi;
+let compensation_samples = DN2.latency_samples ();
+let acid_channel = 0; # MIDI channel 1; API channels are zero-based.
+let piano_channel = 1; # MIDI channel 2.
+let velocity = 100;
+let repeat_gate = 0.05;
+let repeat_interval = 0.125;
+
+let midi_status = fn message status ->
+  if status < 0 then (print message; None) else Some status
+;;
+
+let send_note = fn channel nt duration ->
+  MIDI.midi_note digitone channel nt velocity duration
+    |> midi_status "MIDI note submission failed\n"
+;;
+
+let notes = [|
+  60., 63., 67., 65., 72., 68., 62., 63.,
+  58., 60., 65., 70., 68., 62., 58., 72.
+|];
+
+let durations = [|
+  0.5, 0.25, 0.75, 0.375, 0.625, 0.25, 0.5, 0.375,
+  0.75, 0.25, 0.5, 0.625, 0.375, 0.5, 0.25, 1.
+|];
+
+# Every row sums to 1. Columns are destination hidden states.
+let hidden_transitions = [|
+  [| .35, .3, .15, .1, .05, .05, 0., 0. |],
+  [| .15, .35, .25, .1, .05, .05, .05, 0. |],
+  [| .1, .2, .35, .15, .05, .05, .05, .05 |],
+  [| .05, .1, .2, .35, .1, .05, .1, .05 |],
+  [| .05, .05, .1, .2, .35, .1, .1, .05 |],
+  [| .05, .05, .05, .15, .2, .35, .1, .05 |],
+  [| .05, .05, .05, .1, .15, .2, .35, .1 |],
+  [| .1, .05, .05, .1, .1, .15, .2, .25 |]
+|];
+
+# Every row sums to 1. Columns are observable note states.
+let emissions = [|
+  [| .3, .15, .15, .05, .05, .1, .05, .05, .05, .05, 0., 0., 0., 0., 0., 0. |],
+  [| .05, .1, .2, .1, .05, .05, .05, .15, .05, .05, .1, .05, 0., 0., 0., 0. |],
+  [| .05, .05, .1, .15, .2, .1, .05, .05, .05, .05, .05, .05, .05, 0., 0., 0. |],
+  [| .05, .05, .05, .05, .05, .1, .15, .2, .05, .05, .05, .05, .05, .05, 0., 0. |],
+  [| 0., 0., .15, .15, .2, 0., .15, 0., .1, 0., 0., .1, .1, 0., .05, 0. |],
+  [| 0., 0., 0., .1, 0., .1, 0., .15, 0., .15, 0., 0., .2, .15, .1, .05 |],
+  [| .15, .1, .1, 0., 0., .1, 0., .05, 0., .1, 0., .1, .1, 0., .1, .1 |],
+  [| 0., 0., 0., 0., 0., 0., .05, .05, .05, .1, .1, .1, .1, .1, .15, .2 |]
+|];
+
+let pick_state = fn row i chance ->
+  if i >= array_size row - 1 then i else
+    let weight = row[i] in
+    if chance <= weight then i
+    else pick_state row (i + 1) (chance - weight)
+;;
+
+let play_note = fn nt ->
+  let pitch = nt + Math.array_choose [| -36., -24., -12., 0., 12.|];
+  send_note piano_channel pitch 0.05
+;;
+
+let play_note_acid = fn nt d ->
+  let pitch = nt + Math.array_choose [| -36., -24., -24., -24., -12., 0., 12.|];
+  send_note acid_channel pitch d
+;;
+
+let hmm = fn state ->
+  let note_state = pick_state (emissions[state]) 0 (Math.rand_double ());
+  let nt = notes[note_state];
+  let d = Math.array_choose durations;
+  let next_state = pick_state (hidden_transitions[state]) 0 (Math.rand_double ());
+  yield (d, nt);
+  yield hmm next_state
+;;
+
+let x = fn d nt n ->
+  match n with
+  | 0 -> play_note_acid nt (d * 0.5)
+  | _ -> play_note nt
+  ;
+  match n with
+  | 0 -> (yield repeat_interval)
+  | _ -> (
+    yield 0.125;
+    yield x d nt (n - 1)
+  )
+;;
+
+let performance = [| Ptr 0 |];
+
+let check_midi = fn destination ->
+  match destination with
+  | 0 -> Error "DN2 MIDI unavailable"
+  | _ -> Ok destination
+;;
+
+let check_capture = fn destination ->
+  match DN2.wait () with
+  | "running" -> Ok destination
+  | _ -> Error "DN2 capture unavailable"
+;;
+
+let check_latency = fn destination ->
+  match compensation_samples < 0 with 
+  | false -> Ok destination
+  | _ -> Error "DN2 MIDI latency calibration failed"
+;;
+
+let apply_offset = fn destination ->
+  match set_audio_offset compensation_samples with 
+  | 0 -> Ok destination
+  | _ -> Error "Invalid audio offset\n"
+;;
+
+let run = fn destination ->
+  cancel_task (performance[0]);
+  # Child repetitions inherit the HMM callback's sample timestamp.
+  performance[0] := hmm 0
+    |> cor_map (fn (d, nt) ->
+      x d nt (Math.array_choose [|0, 0, 0, 1, 2, 3, 4|]) |> play_pattern 0.;
+      d
+    )
+    |> play_pattern 0.;
+  Ok destination
+;;
+
+let start = fn () ->
+  Ok digitone >>= check_midi >>= check_capture >>= check_latency >>= apply_offset >>= run
+;;
+
+# Cancel the HMM and its children before silencing both voices.
+let stop = fn () ->
+  cancel_task (performance[0]);
+  if digitone == 0 then 0
+  else (
+    MIDI.midi_panic digitone acid_channel;
+    MIDI.midi_panic digitone piano_channel
+  )
+;;
+
+start ()
