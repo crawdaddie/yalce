@@ -1,0 +1,103 @@
+# Build: make -C libs/overwitch
+# Requires liboverwitch, JACK ring buffers, and libsamplerate development files.
+# Set the Digitone II to Overbridge USB mode; close other Overwitch clients.
+open libs/audio_jit/DSP;
+import std/Math;
+import libs/overwitch/DN2;
+import engine/bindings/MIDI;
+
+type Stereo = Double;
+
+let synth = @Audio fn inp: (Stereo) ->
+  inp * 1.
+  # Math.tanh (inp * 2.)
+;;
+
+let r = synth 0. |> play_node;
+DN2.track2 ~> r;
+
+let digitone = DN2.digitone_midi;
+let channel = 2; # DN2 track2 (hardware track 3) receives MIDI channel 3.
+let note = 60.;
+let velocity = 100;
+let gate = 0.1;
+let bpm = 120.;
+let seconds_per_minute = 60.;
+let beat = seconds_per_minute / bpm;
+# The routed capture keeps calibrating while this control thread waits.
+let capture_ready = DN2.wait () == "running" && digitone != 0;
+# Adapted from https://www.soundonsound.com/techniques/synthesizing-drums-snare-drum
+let Snare = module () ->
+  let snare_hit = @Audio fn dur vel ->
+    let trigger = trig 0;
+    let velocity = Math.max 0. (Math.min 1. vel);
+    let filter_q = 0.707;
+
+    # The two lowest head modes lose energy faster than the upper modes.
+    let head_hz = ~[180., 330.];
+    let head_gain = ~[0.65, 0.35];
+    let heads = sin_osc head_hz * head_gain
+      |> sum
+      |> (*) (array_env [|0., 0.001, 0., 1., 0.4, -1., 0.|] dur trigger);
+
+    # Additive approximation of the article's two shifted 111 Hz series.
+    let mode_hz = ~[286., 397., 508., 619., 335., 446., 557.];
+    let mode_gain = ~[0.18, 0.14, 0.10, 0.07, 0.16, 0.12, 0.08];
+    let modes = sin_osc mode_hz * mode_gain
+      |> sum
+      |> (*) (array_env [|0., 0.001, 0., 1., 0.8, -1., 0.|] dur trigger);
+
+    # Harder strikes excite brighter wires and mask the pitched drum modes.
+    let noise_hz = scale 2500. 11000. velocity;
+    let wires = white ()
+      |> Filter.hpf 700. filter_q
+      |> Filter.lpf noise_hz filter_q
+      |> Filter.notch 2200. 1.5
+      |> Filter.notch 4500. 2.;
+    let wire_env = array_env [|0., 0.001, 0., 1., 1., -1., 0.|] dur trigger
+      |> kill_on_end;
+    let wire_gain = scale 0.15 1.2 velocity;
+    let body_gain = scale 0.8 0.4 velocity;
+    (body_gain * (heads + modes) + wire_gain * wires * wire_env) * velocity
+  ;;
+
+  let defs = [| 0.3, 0.8 |];
+  let node = synth_default defs snare_hit;
+  let play = fn pl -> node pl |> play_node;;
+;
+
+# The MIDI helper queues the note-off on the same sample timeline.
+let hit = fn () ->
+  let status = MIDI.midi_note digitone channel (Math.array_choose [|48., 55., 56., 46.|]) velocity gate;
+  let status = MIDI.midi_note digitone 1 (Math.array_choose [|48., 55., 56., 46.|]) velocity gate;
+  Snare.play [];
+  if status < 0 then print "MIDI note submission failed\n" else ();
+  status
+;;
+
+let backbeat = fn () ->
+  hit ();
+  yield Math.array_choose [|0.25, 0.5, 0.75|];
+  yield backbeat ()
+  # yield beat;
+  # yield (2. * beat);
+  # hit ();
+  # yield beat;
+  # yield backbeat ()
+;;
+
+let run = fn () ->
+  if digitone == 0 then (print "Digitone MIDI port unavailable\n"; 0.)
+  else yield backbeat ()
+;;
+
+let performance =
+  if capture_ready then run () |> play_pattern 0.
+  else (print "DN2 audio or MIDI unavailable\n"; Ptr 0)
+;
+let stop = fn () -> cancel_task performance;;
+
+# track0..track15 correspond to the Digitone's tracks 1..16.
+# Route another track to its own processor, or sum several into r.
+DN2.track1 ~> r;
+# Call DN2.close () in the REPL to release USB and silence these nodes.

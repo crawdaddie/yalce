@@ -1,0 +1,19 @@
+# Build: make -C libs/overwitch
+# Device must be supported by the installed Overwitch and in Overbridge mode.
+open libs/audio_jit/DSP;
+import libs/overwitch/Overwitch;
+
+Overwitch.list_devices ();
+let device = Overwitch.open_device "Digitone II";
+Overwitch.list_channels device;
+
+# Raw channel indices follow the printed device layout, starting at zero.
+let effect = @Audio fn inp -> inp * 0.5;;
+let r = effect 0. |> play_node;
+(Overwitch.channel device 2) ~> r;
+
+let ready = Overwitch.wait device;
+print `Overwitch: {ready}\n`;
+
+# For a stereo return, use Overwitch.stereo device first_left_channel
+# and an effect with a Stereo input, as in examples/dn2_tracks.ylc.

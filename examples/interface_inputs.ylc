@@ -1,0 +1,12 @@
+# Select a device before opening DSP, or use the default input device.
+# import engine/bindings/Config;
+# Config.set_input_device "Your interface";
+open libs/audio_jit/DSP;
+import libs/audio_jit/HwIO;
+
+let effect = @Audio fn inp -> inp * 0.5;;
+let r = effect 0. |> play_node;
+HwIO.input 0 ~> r;
+
+# Every hardware channel is mono. No grouping or routing config is needed.
+# Unrequested channels are skipped; capture stays open after the first request.
