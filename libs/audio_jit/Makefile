@@ -70,6 +70,8 @@ OBJECTS += $(patsubst %.cpp,$(BUILD_DIR)/%.o,$(CPP_SOURCES))
 KERNEL_BITCODE = $(BUILD_DIR)/osc_kernels.bc
 LOCAL_HEADERS = $(wildcard *.h)
 ENGINE_HEADERS = $(wildcard ../../engine/*.h)
+# The plugin shares compiler structs, so header changes require recompilation.
+LANG_HEADERS = $(shell find ../../lang -name '*.h')
 ENGINE_LIB = ../../engine/build/libyalce_synth.so
 
 all: $(DYNAMIC_LIB)
@@ -80,10 +82,10 @@ $(DYNAMIC_LIB): $(OBJECTS) $(ENGINE_LIB) $(KERNEL_BITCODE)
 $(BUILD_DIR):
 	mkdir -p $(BUILD_DIR)
 
-$(BUILD_DIR)/%.o: %.c $(LOCAL_HEADERS) $(ENGINE_HEADERS) $(ENGINE_LIB) | $(BUILD_DIR)
+$(BUILD_DIR)/%.o: %.c $(LOCAL_HEADERS) $(ENGINE_HEADERS) $(LANG_HEADERS) $(ENGINE_LIB) | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(BUILD_DIR)/%.o: %.cpp $(LOCAL_HEADERS) $(ENGINE_HEADERS) $(ENGINE_LIB) | $(BUILD_DIR)
+$(BUILD_DIR)/%.o: %.cpp $(LOCAL_HEADERS) $(ENGINE_HEADERS) $(LANG_HEADERS) $(ENGINE_LIB) | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/%.bc: %.c $(LOCAL_HEADERS) $(ENGINE_HEADERS) | $(BUILD_DIR)

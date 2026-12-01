@@ -796,7 +796,7 @@ static MirFunction *audio_mir_build_bundle_fn(MirAudioSynthBuildCtx *ctx,
       ctx->program, name, type, ctx->app,
       ctx->arena ? ctx->arena : ctx->program->arena);
   if (fn) {
-    fn->skip_rc_markers = true;
+    fn->metadata.skip_rc_markers = true;
   }
   if (!fn ||
       !audio_mir_add_params(fn, params, names, origins, params_len, ctx->app)) {
@@ -836,7 +836,7 @@ static MirFunction *audio_mir_build_frame_fn(MirAudioSynthBuildCtx *ctx) {
       ctx->program, name, type, ctx->app,
       ctx->arena ? ctx->arena : ctx->program->arena);
   if (fn) {
-    fn->skip_rc_markers = true;
+    fn->metadata.skip_rc_markers = true;
   }
   if (!fn ||
       !audio_mir_add_params(fn, params, names, NULL, params_len, ctx->app)) {
