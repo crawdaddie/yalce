@@ -899,6 +899,7 @@ static MirFunction *mir_build_cor_loop_wrapper(MirBuilder *builder, Ast *app,
   if (!wrapper) {
     return NULL;
   }
+  wrapper->metadata.coro_op = MIR_CORO_OP_LOOP;
 
   MirValueId source = mir_function_add_param(wrapper, "source", coro_type, app);
   if (source == MIR_NO_VALUE) {
@@ -989,6 +990,7 @@ static MirFunction *mir_build_iter_array_loop_wrapper(MirBuilder *builder,
   if (!wrapper) {
     return NULL;
   }
+  wrapper->metadata.coro_op = MIR_CORO_OP_ITER_ARRAY_LOOP;
 
   MirValueId array = mir_function_add_param(wrapper, "array", array_type, app);
   if (array == MIR_NO_VALUE) {
@@ -1154,6 +1156,7 @@ static MirFunction *mir_build_cor_repeat_wrapper(MirBuilder *builder, Ast *app,
   if (!wrapper) {
     return NULL;
   }
+  wrapper->metadata.coro_op = MIR_CORO_OP_REPEAT;
 
   MirValueId count = mir_function_add_param(wrapper, "count", &t_int, app);
   MirValueId source = mir_function_add_param(wrapper, "source", coro_type, app);
@@ -1310,6 +1313,7 @@ static MirFunction *mir_build_cor_map_wrapper(MirBuilder *builder, Ast *app,
   if (!wrapper) {
     return NULL;
   }
+  wrapper->metadata.coro_op = MIR_CORO_OP_MAP;
 
   MirValueId mapper = mir_function_add_param(wrapper, "map", map_type, app);
   MirValueId source =
@@ -1440,6 +1444,7 @@ static MirFunction *mir_build_cor_map_opt_wrapper(MirBuilder *builder, Ast *app,
   if (!wrapper) {
     return NULL;
   }
+  wrapper->metadata.coro_op = MIR_CORO_OP_MAP_OPT;
 
   MirValueId mapper = mir_function_add_param(wrapper, "map", map_type, app);
   MirValueId source =
@@ -1585,6 +1590,7 @@ static MirFunction *mir_build_cor_zip_wrapper(MirBuilder *builder, Ast *app,
   if (!wrapper) {
     return NULL;
   }
+  wrapper->metadata.coro_op = MIR_CORO_OP_ZIP;
 
   MirValueId left =
       mir_function_add_param(wrapper, "left", left_coro_type, app);
@@ -1723,6 +1729,7 @@ static MirFunction *mir_build_iter_array_wrapper(MirBuilder *builder, Ast *app,
   if (!wrapper) {
     return NULL;
   }
+  wrapper->metadata.coro_op = MIR_CORO_OP_ITER_ARRAY;
 
   MirValueId array = mir_function_add_param(wrapper, "array", array_type, app);
   if (array == MIR_NO_VALUE) {
@@ -1807,6 +1814,7 @@ static MirFunction *mir_build_iter_list_wrapper(MirBuilder *builder, Ast *app,
   if (!wrapper) {
     return NULL;
   }
+  wrapper->metadata.coro_op = MIR_CORO_OP_ITER_LIST;
 
   MirValueId list = mir_function_add_param(wrapper, "list", list_type, app);
   if (list == MIR_NO_VALUE) {

@@ -3251,7 +3251,8 @@ static MirFunction *mir_materialize_call_specialization(MirBuilder *builder,
 static MirFunction *mir_clone_specialized_function(MirProgram *program,
                                                    MirFunction *source,
                                                    const char *name,
-                                                   Type *specialized_type);
+                                                   Type *specialized_type,
+                                                   Ast *origin);
 static void mir_call_apply_callee_summary(MirBuilder *builder, MirInstr *call);
 static Type *mir_call_type_from_operand_values(MirBuilder *builder,
                                                MirInstr *call,
@@ -3477,7 +3478,7 @@ static MirFunction *mir_specialize_fn_ref_instr(MirProgram *program,
         specialized_type);
     if (specialized_name) {
       specialized = mir_clone_specialized_function(
-          program, target, specialized_name, specialized_type);
+          program, target, specialized_name, specialized_type, fn_ref->origin);
     }
   }
 
@@ -3937,7 +3938,8 @@ static void mir_split_returned_calls(MirBuilder *builder, MirInstr *call) {
 static MirFunction *mir_clone_specialized_function(MirProgram *program,
                                                    MirFunction *source,
                                                    const char *name,
-                                                   Type *specialized_type) {
+                                                   Type *specialized_type,
+                                                   Ast *origin) {
   if (!program || !source || !name || !specialized_type) {
     return NULL;
   }
@@ -3951,6 +3953,17 @@ static MirFunction *mir_clone_specialized_function(MirProgram *program,
 
   MirTypeSubst *subst = NULL;
   if (!mir_collect_type_subst(program->arena, &subst, source->type, fn_type)) {
+    if (!program->had_error) {
+      MirBuilder diagnostic = {.program = program, .fn = source};
+      mir_builder_error_at(&diagnostic, origin ? origin : source->origin,
+                           "cannot specialize `%s` as `%s`: incompatible types",
+                           source->name, name);
+      fputs("  generic: ", stderr);
+      print_type_to_stream(source->type, stderr);
+      fputs("\n  requested: ", stderr);
+      print_type_to_stream(fn_type, stderr);
+      fputc('\n', stderr);
+    }
     return NULL;
   }
 
@@ -3960,7 +3973,7 @@ static MirFunction *mir_clone_specialized_function(MirProgram *program,
     return NULL;
   }
   fn->is_extern = source->is_extern;
-  fn->skip_rc_markers = source->skip_rc_markers;
+  fn->metadata = source->metadata;
   fn->specialization_of = source;
   fn->specialization_type = fn_type;
 
@@ -4095,7 +4108,9 @@ static MirFunction *mir_clone_specialized_function(MirProgram *program,
           clone.data.extract.kind == MIR_EXTRACT_FIELD) {
         mir_resolve_named_extract_field(fn, &clone);
         Type *record = mir_function_value_type(fn, clone.data.extract.value);
-        if (record && record->kind == T_CONS && record->data.T_CONS.args &&
+        // Array header fields retain their types, independent of element type.
+        if (record && record->kind == T_CONS && !is_array_type(record) &&
+            record->data.T_CONS.args &&
             clone.data.extract.index < (size_t)record->data.T_CONS.num_args) {
           clone.type = record->data.T_CONS.args[clone.data.extract.index];
         }
@@ -4358,7 +4373,7 @@ static MirFunction *mir_materialize_call_specialization(MirBuilder *builder,
 
   return mir_clone_specialized_function(builder->program, source,
                                         call->data.call.specialized_name,
-                                        call->data.call.callee_type);
+                                        call->data.call.callee_type, call->origin);
 }
 
 static Type *mir_application_expected_callee_type(MirArena *arena, Ast *ast,
@@ -9683,6 +9698,30 @@ static Type *mir_dump_function_return_type(const MirFunction *fn) {
   return type;
 }
 
+static const char *mir_coro_op_name(MirCoroOp op) {
+  switch (op) {
+  case MIR_CORO_OP_NONE:
+    return NULL;
+  case MIR_CORO_OP_ITER_LIST:
+    return "iter.list";
+  case MIR_CORO_OP_ITER_ARRAY:
+    return "iter.array";
+  case MIR_CORO_OP_ITER_ARRAY_LOOP:
+    return "iter.array_loop";
+  case MIR_CORO_OP_MAP:
+    return "map";
+  case MIR_CORO_OP_MAP_OPT:
+    return "map_opt";
+  case MIR_CORO_OP_LOOP:
+    return "loop";
+  case MIR_CORO_OP_REPEAT:
+    return "repeat";
+  case MIR_CORO_OP_ZIP:
+    return "zip";
+  }
+  return NULL;
+}
+
 void dump_function(FILE *stream, const MirFunction *fn) {
   if (!stream || !fn) {
     return;
@@ -9721,7 +9760,11 @@ void dump_function(FILE *stream, const MirFunction *fn) {
     dump_result_summary(stream, fn);
     fputs(STYLE_RESET_ALL, stream);
   }
-  if (fn->skip_rc_markers) {
+  const char *coro_op = mir_coro_op_name(fn->metadata.coro_op);
+  if (coro_op) {
+    fprintf(stream, " @coro(%s)", coro_op);
+  }
+  if (fn->metadata.skip_rc_markers) {
     fputs(STYLE_DIM " @skip_rc" STYLE_RESET_ALL, stream);
   }
   if (fn->is_extern) {
@@ -10205,7 +10248,10 @@ static bool mir_scan_param_consume_operand(MirInstr *instr, MirOperand operand,
     MirInstr *callee_def = mir_function_find_def_instr((MirFunction *)scan->fn,
                                                        instr->data.call.callee);
     if (callee_def && callee_def->kind == MIR_FN_REF &&
-        callee_def->data.fn_ref.fn == scan->fn) {
+        callee_def->data.fn_ref.fn == scan->fn &&
+        operand.index < scan->fn->params.len &&
+        scan->fn->params.items[operand.index].value == scan->param_value) {
+      // Only forwarding to the same parameter preserves its ownership role.
       return true;
     }
   }
@@ -10361,6 +10407,8 @@ void mir_run_passes(MirProgram *program) {
     return;
   }
   mir_resolve_named_extract_fields_program(program);
+  // Fusion discovery paused.
+  // mir_coro_fusion(program, ylc_config.dump_mir ? stderr : NULL);
   mir_infer_param_uses_program(program);
   mir_escape_analysis(program);
   if (ylc_config.perceus_rc) {

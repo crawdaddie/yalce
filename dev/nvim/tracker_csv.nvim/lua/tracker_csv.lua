@@ -449,33 +449,38 @@ function M.refresh()
     default = true,
   })
 
-  for row, line in ipairs(lines()) do
-    if not is_comment(line) and #line > 0 then
-      local start = 0
-      local column = 1
+  -- Restrict stripes to tracker rows so source keeps the editor background.
+  local buffer_lines = lines()
+  for _, range in ipairs(require('tracker_scope').ranges()) do
+    for row = range[1], range[2] do
+      local line = buffer_lines[row]
+      if not is_comment(line) and #line > 0 then
+        local start = 0
+        local column = 1
 
-      for _, delimiter in ipairs(delimiters(line)) do
+        for _, delimiter in ipairs(delimiters(line)) do
+          vim.api.nvim_buf_add_highlight(
+            0,
+            HIGHLIGHT_NS,
+            column % 2 == 1 and ODD_COLUMN or EVEN_COLUMN,
+            row - 1,
+            start,
+            delimiter
+          )
+
+          start = delimiter
+          column = column + 1
+        end
+
         vim.api.nvim_buf_add_highlight(
           0,
           HIGHLIGHT_NS,
           column % 2 == 1 and ODD_COLUMN or EVEN_COLUMN,
           row - 1,
           start,
-          delimiter
+          -1
         )
-
-        start = delimiter
-        column = column + 1
       end
-
-      vim.api.nvim_buf_add_highlight(
-        0,
-        HIGHLIGHT_NS,
-        column % 2 == 1 and ODD_COLUMN or EVEN_COLUMN,
-        row - 1,
-        start,
-        -1
-      )
     end
   end
 end

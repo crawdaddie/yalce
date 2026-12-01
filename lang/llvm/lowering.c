@@ -6419,7 +6419,7 @@ static LLVMValueRef lower_mir_rc_marker(MirFunction *fn, MirInstr *instr,
                                         LLVMBuilderRef builder,
                                         JITLangCtx *ctx) {
   LLVMContextRef llvm_ctx = LLVMGetModuleContext(module);
-  if (!instr || (fn && fn->skip_rc_markers)) {
+  if (!instr || (fn && fn->metadata.skip_rc_markers)) {
     return LLVMGetUndef(LLVMVoidTypeInContext(llvm_ctx));
   }
 
@@ -6495,7 +6495,7 @@ static LLVMValueRef lower_mir_rc_drop_reuse(MirFunction *fn, MirInstr *instr,
                                             LLVMBuilderRef builder,
                                             JITLangCtx *ctx) {
   LLVMContextRef llvm_ctx = LLVMGetModuleContext(module);
-  if (!instr || (fn && fn->skip_rc_markers)) {
+  if (!instr || (fn && fn->metadata.skip_rc_markers)) {
     return LLVMConstNull(lower_mir_generic_ptr_type(module));
   }
 

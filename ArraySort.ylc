@@ -1,0 +1,96 @@
+# Merge adjacent sorted ranges; take left on ties to preserve their order.
+let merge = fn cmp src dst i mid j end out ->
+  match out == end with
+  | true -> ()
+  | false -> (
+    match i == mid || (j < end && cmp (src[j]) (src[i])) with
+    | true -> (
+      dst[out] := src[j];
+      merge cmp src dst i mid (j + 1) end (out + 1)
+    )
+    | false -> (
+      dst[out] := src[i];
+      merge cmp src dst (i + 1) mid j end (out + 1)
+    )
+  )
+;;
+
+let merge_runs = fn cmp src dst start width n ->
+  match start >= n with
+  | true -> ()
+  | false -> (
+    let mid = match start + width < n with
+      | true -> start + width | false -> n;
+    let end = match mid + width < n with
+      | true -> mid + width | false -> n;
+    merge cmp src dst start mid mid end start;
+    merge_runs cmp src dst end width n
+  )
+;;
+
+# Swap buffers so each pass reads the previous pass's output.
+let passes = fn cmp src dst width n ->
+  match width >= n with
+  | true -> src
+  | false -> (
+    merge_runs cmp src dst 0 width n;
+    passes cmp dst src (width * 2) n
+  )
+;;
+
+let sort = fn cmp: (T -> T -> Bool) arr: (Array of T) ->
+  let n = array_size arr;
+  match n < 2 with
+  | true -> arr
+  | false -> (
+    # Copy the input so merging never changes the caller's array.
+    let src = array_fill_const n (arr[0]);
+    let dst = array_fill_const n (arr[0]);
+    for i = 0 .. n in (src[i] := arr[i]);
+    passes cmp src dst 1 n
+  )
+;;
+
+let test = module () ->
+  let values = [|('A', 3), ('B', 1), ('C', 4),
+            ('D', 6), ('E', 2), ('F', 5)|];
+
+  # shortcut: tuple-array equality is unsupported; replace when == supports it.
+  let equal_from = fn actual expected i ->
+    match i == array_size expected with
+    | true -> true
+    | false -> (
+      let (ac, av) = actual[i];
+      let (ec, ev) = expected[i];
+      ac == ec && av == ev && equal_from actual expected (i + 1)
+    )
+  ;;
+
+  let actual = sort (fn (_, av) (_, bv) -> av > bv) values;
+  let expected = [|('D', 6), ('F', 5), ('C', 4), ('A', 3), ('E', 2), ('B', 1)|];
+  let test_merge_sort =
+    array_size actual == array_size expected && equal_from actual expected 0;
+
+  let test_input_unchanged = equal_from values
+    [|('A', 3), ('B', 1), ('C', 4), ('D', 6), ('E', 2), ('F', 5)|] 0;
+  let test_odd = sort (<) [|3, 1, 5, 2, 4|] == [|1, 2, 3, 4, 5|];
+  let test_empty = sort (fn a: (Int) b: (Int) -> a < b) [| |] == [| |];
+  let test_singleton = sort (<) [|7|] == [|7|];
+  let test_sorted = sort (<) [|1, 2, 3, 4|] == [|1, 2, 3, 4|];
+  let test_reverse = sort (<) [|4, 3, 2, 1|] == [|1, 2, 3, 4|];
+  let test_stable = equal_from
+    (sort (fn (_, a) (_, b) -> a > b) [|('A', 2), ('B', 1), ('C', 2)|])
+    [|('A', 2), ('C', 2), ('B', 1)|] 0;
+
+  let test_large = (
+    let size = 1000;
+    let input = array_fill_const size 0;
+    let expected = array_fill_const size 0;
+    for i = 0 .. size in (
+      input[i] := size - i;
+      expected[i] := i + 1
+    );
+    sort (<) input == expected
+  );
+
+;

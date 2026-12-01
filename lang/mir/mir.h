@@ -2,6 +2,7 @@
 #define _LANG_MIR_H
 
 #include "ht.h"
+#include "mir_core.h"
 #include "parse.h"
 #include "types/type.h"
 #include <stdbool.h>
@@ -507,6 +508,12 @@ typedef struct {
   size_t cap;
 } MirBlockVec;
 
+typedef struct {
+  MirCoroOp coro_op;
+  // Function-local allocations are lifetime-managed outside Perceus lowering.
+  bool skip_rc_markers;
+} MirFnMetadata;
+
 typedef struct MirFunction {
   MirFunctionId id;
   MirArena *arena;
@@ -514,8 +521,7 @@ typedef struct MirFunction {
   Type *type;
   Ast *origin;
   bool is_extern;
-  // Function-local allocations are lifetime-managed outside Perceus lowering.
-  bool skip_rc_markers;
+  MirFnMetadata metadata;
   MirFunction *specialization_of;
   Type *specialization_type;
   MirFnSummary summary;
@@ -624,6 +630,7 @@ MirProgram *mir_build_program(MirArena *arena, Ast *prog, MirCtx *ctx);
 bool mir_program_had_error(MirProgram *program);
 void mir_program_destroy(MirProgram *program);
 void mir_run_passes(MirProgram *program);
+void mir_coro_fusion(MirProgram *program, FILE *stream);
 void mir_escape_analysis(MirProgram *program);
 void mir_escape_analysis_function(MirFunction *fn);
 EscapeMeta *mir_value_escape_meta(MirFunction *fn, MirValueId value);
@@ -838,7 +845,6 @@ MirBuiltinSymbol *mir_register_builtin(MirProgram *program, TypeEnv *entry,
                                        MirResultOwnership result);
 MirBuiltinSymbol *mir_program_lookup_builtin(MirProgram *program,
                                              const char *name);
-void mir_register_core_builtins(MirProgram *program);
 
 void dump_function(FILE *stream, const MirFunction *fn);
 

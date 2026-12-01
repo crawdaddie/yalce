@@ -83,4 +83,3 @@ let coroutine_duplicate_returned = fn () ->
   (x, x)
 ;;
 
-0

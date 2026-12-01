@@ -234,6 +234,16 @@ $(MIR_OPERAND_METADATA_TEST_TARGET): $(MIR_OPERAND_METADATA_TEST_OBJ) $(RANGE_SE
 test_mir_operand_metadata: $(MIR_OPERAND_METADATA_TEST_TARGET)
 	$(MIR_OPERAND_METADATA_TEST_TARGET)
 
+$(BUILD_DIR)/test_mir_function_metadata: $(BUILD_DIR)/test_mir_function_metadata.o $(RANGE_SERVER_LANG_OBJS) | $(BUILD_DIR)
+	$(LANG_CXX) -o $@ $^ $(LANG_LD_FLAGS)
+
+$(BUILD_DIR)/test_mir_function_metadata.o: test/test_mir_function_metadata.c $(LANG_HEADERS) | $(BUILD_DIR)
+	$(LANG_CC) -c $< -o $@
+
+.PHONY: test_mir_function_metadata
+test_mir_function_metadata: $(BUILD_DIR)/test_mir_function_metadata
+	$(BUILD_DIR)/test_mir_function_metadata
+
 .PHONY: test_rc_cache
 .PHONY: test_type_hash
 test_type_hash: | $(BUILD_DIR)

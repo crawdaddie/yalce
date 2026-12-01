@@ -746,8 +746,8 @@ Ast *parse_fstring_expr(Ast *list) {
     }
 
     chars[length] = '\0';
-    return ast_string((ObjString){chars, (int)length,
-                                  hash_string(chars, (int)length)});
+    return ast_string(
+        (ObjString){chars, (int)length, hash_string(chars, (int)length)});
   }
 
   list->tag = AST_FMT_STRING;
