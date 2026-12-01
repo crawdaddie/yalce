@@ -634,6 +634,49 @@ local function get_text_for_range(bufnr, start_row, start_col, end_row, end_col)
 	return table.concat(lines, "\n")
 end
 
+local function get_paren_block_range(bufnr)
+	local cursor = vim.api.nvim_win_get_cursor(0)
+	local depth, quote, start = 0, nil, nil
+
+	-- Find standalone outer groups even while LSP analysis is unavailable.
+	for row, line in ipairs(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)) do
+		local col = 1
+		while col <= #line do
+			local ch = line:sub(col, col)
+			if quote then
+				if ch == "\\" then
+					col = col + 1
+				elseif line:sub(col, col + #quote - 1) == quote then
+					col = col + #quote - 1
+					quote = nil
+				end
+			elseif ch == "#" then
+				break
+			elseif ch == '"' or ch == "'" or ch == "`" then
+				quote = line:sub(col, col + 2) == "```" and "```" or ch
+				col = col + #quote - 1
+			elseif ch == "(" or ch == "[" or ch == "{" then
+				if depth == 0 and ch == "(" and col == 1 then
+					start = { line = row - 1, character = col - 1 }
+				end
+				depth = depth + 1
+			elseif ch == ")" or ch == "]" or ch == "}" then
+				depth = math.max(0, depth - 1)
+				if depth == 0 and start then
+					local after_start = cursor[1] > start.line + 1
+						or (cursor[1] == start.line + 1 and cursor[2] >= start.character)
+					local before_end = cursor[1] < row or (cursor[1] == row and cursor[2] < col)
+					if after_start and before_end then
+						return { start = start, ["end"] = { line = row - 1, character = col } }
+					end
+					start = nil
+				end
+			end
+			col = col + 1
+		end
+	end
+end
+
 local function get_selection_range_from_lsp(bufnr)
 	local clients = vim.lsp.get_clients({ bufnr = bufnr })
 	if not clients or vim.tbl_isempty(clients) then
@@ -1084,6 +1127,14 @@ function M.send(text)
 	send_to_job(text)
 end
 
+function M.record_start()
+	M.send("import libs/audio_jit/Record; Record.main ();")
+end
+
+function M.record_stop()
+	M.send("import libs/audio_jit/Record; Record.stop ();")
+end
+
 function M.definition()
 	local bufnr = vim.api.nvim_get_current_buf()
 	ensure_lsp(bufnr)
@@ -1203,7 +1254,7 @@ function M.select_and_send_current_chunk()
 	end
 
 	-- Prefer a complete parenthesized block within a notebook cell.
-	local block = get_selection_range_from_lsp(bufnr)
+	local block = get_paren_block_range(bufnr) or get_selection_range_from_lsp(bufnr)
 	if block then
 		local code = get_text_for_range(bufnr, block.start.line, block.start.character,
 			block["end"].line, block["end"].character)
@@ -1262,11 +1313,20 @@ end
 function M.send_visual_selection()
 	local start_pos = vim.fn.getpos("'<")
 	local end_pos = vim.fn.getpos("'>")
+	local visual_mode = vim.fn.visualmode()
+	local mode = vim.fn.mode()
+
+	-- Saved marks update after visual mode ends; use live bounds while selecting.
+	if mode == "v" or mode == "V" or mode == "\22" then
+		start_pos = vim.fn.getpos("v")
+		end_pos = vim.fn.getpos(".")
+		visual_mode = mode
+	end
+
 	local start_row = start_pos[2]
 	local start_col = start_pos[3]
 	local end_row = end_pos[2]
 	local end_col = end_pos[3]
-	local visual_mode = vim.fn.visualmode()
 
 	if start_row == 0 or end_row == 0 then
 		notify("No visual selection available", vim.log.levels.WARN)
@@ -1294,8 +1354,8 @@ function M.send_visual_selection()
 		return
 	end
 
-	lines[1] = string.sub(lines[1], math.max(start_col, 1))
 	lines[#lines] = string.sub(lines[#lines], 1, math.max(end_col, 1))
+	lines[1] = string.sub(lines[1], math.max(start_col, 1))
 
 	M.send(table.concat(lines, "\n"))
 end

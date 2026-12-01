@@ -251,6 +251,21 @@ with tempfile.TemporaryDirectory(prefix="ylc-lsp-") as directory:
         "start": {"line": 0, "character": 0},
         "end": {"line": 6, "character": 0}}}], responses[5]
 
+    uri = (Path(directory) / "record_blocks.ylc").as_uri()
+    source = ('let record = extern fn String -> Int;\n#%%\n(\n'
+              '# record "take.wav"\nrecord "mix.wav"\n)\n\n(\nrecord "stop"\n)\n')
+    messages = [{"id": 1, "method": "initialize", "params": {}},
+                {"method": "textDocument/didOpen", "params": {
+                    "textDocument": {"uri": uri, "text": source}}},
+                {"id": 2, "method": "textDocument/selectionRange", "params": {
+                    "textDocument": {"uri": uri}, "positions": [
+                        {"line": row, "character": 0} for row in (2, 4, 5)]}},
+                {"id": 3, "method": "shutdown", "params": None}]
+    responses = run_requests(messages)
+    expected = {"range": {"start": {"line": 2, "character": 0},
+                          "end": {"line": 5, "character": 1}}}
+    assert responses[2]["result"] == [expected] * 3, responses[2]
+
     messages = [{"id": 1, "method": "initialize", "params": {}},
                 {"id": 2, "method": None, "params": {}},
                 {"id": 3, "method": "shutdown", "params": None}]

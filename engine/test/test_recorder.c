@@ -1,0 +1,341 @@
+#include <assert.h>
+#include <unistd.h>
+#include <stdbool.h>
+#include <pthread.h>
+#include <sndfile.h>
+
+static bool block_open;
+static bool opener_entered;
+static bool fail_write;
+static bool block_write;
+static bool writer_entered;
+static pthread_mutex_t disk_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t disk_ready = PTHREAD_COND_INITIALIZER;
+
+static sf_count_t test_disk_write(SNDFILE *file, const double *samples,
+                                   sf_count_t frames) {
+  pthread_mutex_lock(&disk_mutex);
+  writer_entered = true;
+  pthread_cond_signal(&disk_ready);
+  while (block_write) {
+    pthread_cond_wait(&disk_ready, &disk_mutex);
+  }
+  pthread_mutex_unlock(&disk_mutex);
+  return fail_write ? 0 : sf_writef_double(file, samples, frames);
+}
+static SNDFILE *test_open_fd(int fd, int mode, SF_INFO *info, int close_desc) {
+  pthread_mutex_lock(&disk_mutex);
+  opener_entered = true;
+  pthread_cond_signal(&disk_ready);
+  while (block_open) {
+    pthread_cond_wait(&disk_ready, &disk_mutex);
+  }
+  pthread_mutex_unlock(&disk_mutex);
+  return sf_open_fd(fd, mode, info, close_desc);
+}
+#define sf_open_fd test_open_fd
+#define sf_writef_double test_disk_write
+#include "../engine_core.c"
+#include "../ctx.c"
+#include "../audio_instructions.c"
+
+char *ylc_string_alloc(int32_t size) { return malloc(size); }
+
+static uint64_t sample_tick;
+uint64_t get_current_sample(void) { return sample_tick; }
+uint64_t get_tl_tick(void) { return sample_tick; }
+void *get_current_task_token(void) { return NULL; }
+bool task_is_muted(void *task) { return false; }
+
+static bool arm_take(_String filename, Node *node) {
+  return record_open(filename, 0., node, RECORD_PREPARED, RECORD_NAMED);
+}
+
+static _String path_string(const char *path) {
+  return (_String){.chars = path, .size = (int32_t)strlen(path)};
+}
+
+static void read_take(const char *path, int channels, int frames,
+                       const double *expected) {
+  SF_INFO info = {0};
+  SNDFILE *file = sf_open(path, SFM_READ, &info);
+  assert(file && info.channels == channels && info.frames == frames);
+  assert(info.samplerate == ctx.sample_rate);
+  double samples[BUF_SIZE * 3];
+  assert(sf_readf_double(file, samples, frames) == frames);
+  for (int i = 0; i < frames * channels; i++) {
+    assert(fabs(samples[i] - expected[i]) < 1e-6);
+  }
+  assert(sf_close(file) == 0);
+}
+
+static int rendered;
+static void source_frame(void *raw, void *state, void *inputs, int frame,
+                          double spf) {
+  Node *node = raw;
+  rendered++;
+  for (int ch = 0; ch < node->output.layout; ch++) {
+    node->output.buf[frame * node->output.layout + ch] = (frame + ch + 1) * 0.1;
+  }
+}
+
+static void tone_frame(void *raw, void *state, void *inputs, int frame,
+                         double spf) {
+  ((Node *)raw)->output.buf[frame] = 0.5;
+}
+
+int main(void) {
+  char path[] = "/tmp/ylc-recorder-XXXXXX";
+  int fd = mkstemp(path);
+  assert(fd >= 0 && close(fd) == 0);
+  _String filename = path_string(path);
+  init_ctx();
+  ctx.sample_rate = 48000;
+  ctx.spf = 1. / ctx.sample_rate;
+  assert(record_init());
+  double *capture_pool = recorder.samples;
+
+  // Zero duration records until explicitly stopped; main gain is included.
+  const double input[] = {1., -0.5, 0.5, -1.};
+  const double main_expected[] = {0.25, -0.125, 0.125, -0.25};
+  assert(record_history_on());
+  assert(record_start(filename, 0.) == 1);
+  assert(record_start(filename, 0.) == 0);
+  record_write(input, 2, 0.25);
+  assert(record_finish());
+  assert(recorder.samples == capture_pool);
+  read_take(path, LAYOUT, 2, main_expected);
+  assert(record_history_save());
+  record_write(input, 2, 1.);
+  assert(record_history_wait());
+  _String history_path = record_history_path();
+  read_take(history_path.chars, LAYOUT, 2, main_expected);
+  assert(unlink(history_path.chars) == 0);
+  free(history_path.chars);
+  assert(record_history_off());
+
+  double buffer[BUF_SIZE * 3] = {0};
+  Node source = {.frame_perform = source_frame,
+                 .output = {.layout = 3, .size = BUF_SIZE, .buf = buffer}};
+  const double node_expected[] = {0.1, 0.2, 0.3, 0.2, 0.3, 0.4};
+  assert(record_node_start(filename, &source));
+  audio_engine_render(&ctx, 2, ctx.spf);
+  assert(rendered == 2);
+  for (int i = 0; i < 2 * LAYOUT; i++) {
+    assert(ctx.output_buf[i] == 0.);
+  }
+  assert(record_finish());
+  read_take(path, 3, 2, node_expected);
+  audio_engine_render(&ctx, 2, ctx.spf);
+  assert(rendered == 2);
+
+  // A node already in the graph must be rendered only once.
+  audio_ctx_add(&source);
+  assert(record_node_start(filename, &source));
+  double offline_samples[2 * LAYOUT] = {0};
+  Ctx offline = {.output_buf = offline_samples};
+  audio_engine_render(&offline, 2, ctx.spf);
+  assert(rendered == 2);
+  free(offline.render_plan.ops);
+  audio_engine_render(&ctx, 2, ctx.spf);
+  assert(rendered == 4);
+  assert(record_finish());
+  read_take(path, 3, 2, node_expected);
+
+  // Preserve the legacy finite recorder's exact frame limit.
+  assert(record_start(filename, 1. / ctx.sample_rate) == 1);
+  record_write(input, 2, 0.25);
+  assert(record_finish());
+  read_take(path, LAYOUT, 1, main_expected);
+  assert(!record_node_start(filename, NULL));
+  assert(record_start(filename, NAN) == 0);
+  assert(record_start(filename, -1.) == 0);
+  assert(record_finish());
+  // RF64 is required for indefinite takes beyond ordinary WAV's size limit.
+  assert(record_start(filename, 0.) == 1);
+  record_write(input, 2, 1.);
+  assert(record_finish());
+  SF_INFO info = {0};
+  SNDFILE *file = sf_open(path, SFM_READ, &info);
+  assert(file && (info.format & SF_FORMAT_TYPEMASK) == SF_FORMAT_RF64);
+  assert(sf_close(file) == 0);
+
+  // Disk errors are reported by stop, rather than returning a successful take.
+  fail_write = true;
+  assert(record_start(filename, 0.) == 1);
+  record_write(input, 2, 1.);
+  assert(!record_finish());
+  fail_write = false;
+
+  // A stalled disk must not block capture; overflowing the queue fails the take.
+  block_write = true;
+  writer_entered = false;
+  assert(record_start(filename, 0.) == 1);
+  record_write(input, 2, 1.);
+  pthread_mutex_lock(&disk_mutex);
+  while (!writer_entered) {
+    pthread_cond_wait(&disk_ready, &disk_mutex);
+  }
+  pthread_mutex_unlock(&disk_mutex);
+  for (int i = 1; i <= RECORD_QUEUE_BLOCKS; i++) {
+    record_write(input, 2, 1.);
+  }
+  pthread_mutex_lock(&disk_mutex);
+  block_write = false;
+  pthread_cond_signal(&disk_ready);
+  pthread_mutex_unlock(&disk_mutex);
+  assert(!record_finish());
+
+  // Short constant buffers are padded, and finished nodes cannot repeat tails.
+  double constant[] = {0.5};
+  Node short_node = {.output = {.layout = 1, .size = 1, .buf = constant}};
+  assert(record_node_start(filename, &short_node));
+  audio_engine_render(&ctx, 2, ctx.spf);
+  short_node.trig_end = true;
+  audio_engine_render(&ctx, 2, ctx.spf);
+  assert(record_finish());
+  double ended[] = {0.5, 0., 0., 0.};
+  read_take(path, 1, 4, ended);
+  assert(!record_node_start(path_string("/not/a/directory/take.wav"), &source));
+  assert(record_finish());
+  char sliced_path[sizeof(path) + 1];
+  snprintf(sliced_path, sizeof(sliced_path), "~%s", path);
+  _String slice = {.chars = sliced_path, .offset = 1, .size = filename.size};
+  assert(record_start(slice, 0.) == 1);
+  record_write(input, 2, 0.25);
+  assert(record_finish());
+  read_take(path, LAYOUT, 2, main_expected);
+  // Scheduled boundaries can split blocks and span multiple callbacks.
+  sample_tick = 0;
+  assert(arm_take(filename, NULL));
+  assert(record_begin_at(9));
+  assert(record_end_at(22));
+  double block[8 * LAYOUT];
+  for (int offset = 0; offset < 24; offset += 8) {
+    sample_tick = offset;
+    for (int frame = 0; frame < 8; frame++) {
+      block[frame * LAYOUT] = (offset + frame) * 0.01;
+      block[frame * LAYOUT + 1] = -(offset + frame) * 0.01;
+    }
+    record_write(block, 8, 1.);
+  }
+  assert(record_wait());
+  double window[13 * LAYOUT];
+  for (int frame = 0; frame < 13; frame++) {
+    window[frame * LAYOUT] = (9 + frame) * 0.01;
+    window[frame * LAYOUT + 1] = -(9 + frame) * 0.01;
+  }
+  read_take(path, LAYOUT, 13, window);
+
+  // Recording deadlines use the same compensation as audio instructions.
+  sample_tick = 0;
+  assert(set_audio_offset(3) == 0);
+  assert(arm_take(filename, NULL));
+  assert(record_begin_at(1));
+  assert(record_end_at(3));
+  double compensated[] = {0.04, -0.04, 0.05, -0.05};
+  for (int frame = 0; frame < 8; frame++) {
+    block[frame * LAYOUT] = frame * 0.01;
+    block[frame * LAYOUT + 1] = -frame * 0.01;
+  }
+  record_write(block, 8, 1.);
+  assert(record_wait());
+  read_take(path, LAYOUT, 2, compensated);
+  assert(set_audio_offset(0) == 0);
+  assert(!record_begin_at(0));
+  // A note and capture start at the same sample, without leading block silence.
+  sample_tick = 0;
+  ctx.graph.head = NULL;
+  ctx.graph.tail = NULL;
+  audio_ctx_mark_dirty();
+  double tone_samples[BUF_SIZE] = {0};
+  Node tone = {.frame_perform = tone_frame,
+               .output = {.layout = 1, .size = BUF_SIZE, .buf = tone_samples}};
+  assert(arm_take(filename, NULL));
+  assert(record_begin_at(3));
+  assert(record_end_at(6));
+  push_msg(&ctx.msg_queue, (audio_instruction){
+      .type = NODE_ADD, .tick = 3, .payload.NODE_ADD = {.target = &tone}});
+  user_ctx_callback(&ctx, sample_tick, 8, ctx.spf);
+  record_write(ctx.output_buf, 8, 1.);
+  assert(record_wait());
+  double simultaneous[] = {0.5, 0.5, 0.5, 0.5, 0.5, 0.5};
+  read_take(path, LAYOUT, 3, simultaneous);
+
+  // An unplayed recorded node stays idle before its start and begins mid-block.
+  double private_samples[BUF_SIZE] = {0};
+  Node private_node = {.frame_perform = tone_frame,
+      .output = {.layout = 1, .size = BUF_SIZE, .buf = private_samples}};
+  assert(arm_take(filename, &private_node));
+  assert(record_begin_at(3));
+  assert(record_end_at(6));
+  audio_engine_render(&ctx, 2, ctx.spf);
+  assert(private_samples[0] == 0.);
+  sample_tick = 2;
+  audio_engine_render(&ctx, 6, ctx.spf);
+  assert(private_samples[0] == 0. && private_samples[1] == 0.5);
+  assert(record_wait());
+  read_take(path, 1, 3, simultaneous);
+
+  // A missed deadline fails explicitly instead of silently shifting the take.
+  sample_tick = 10;
+  assert(arm_take(filename, NULL));
+  assert(!record_begin_at(9));
+  assert(!record_wait());
+  sample_tick = 0;
+  assert(arm_take(filename, NULL));
+  assert(record_begin());
+  record_write(block, 8, 1.);
+  assert(!record_end_at(3));
+  assert(!record_wait());
+  // The scheduler can start capture while the worker is still opening /tmp.
+  sample_tick = 0;
+  block_open = true;
+  opener_entered = false;
+  assert(record_main());
+  assert(!record_main());
+  assert(record_init() && recorder.samples == capture_pool);
+  pthread_mutex_lock(&disk_mutex);
+  while (!opener_entered) {
+    pthread_cond_wait(&disk_ready, &disk_mutex);
+  }
+  pthread_mutex_unlock(&disk_mutex);
+  assert(record_end_at(2));
+  record_write(input, 2, 0.25);
+  assert(!record_main());
+  pthread_mutex_lock(&disk_mutex);
+  block_open = false;
+  pthread_cond_signal(&disk_ready);
+  pthread_mutex_unlock(&disk_mutex);
+  assert(record_wait());
+  char first_path[RECORD_PATH_CAP];
+  memcpy(first_path, recorder.path, sizeof(first_path));
+  assert(strncmp(first_path, "/tmp/ylc-recording-", strlen("/tmp/ylc-recording-")) == 0);
+  read_take(first_path, LAYOUT, 2, main_expected);
+
+  assert(record_node(&source));
+  assert(record_end_at(2));
+  audio_engine_render(&ctx, 2, ctx.spf);
+  assert(record_wait());
+  assert(strcmp(first_path, recorder.path) != 0);
+  read_take(recorder.path, 3, 2, node_expected);
+  assert(unlink(first_path) == 0);
+  assert(unlink(recorder.path) == 0);
+  // Wider nodes reuse the same pool, with fewer queued blocks.
+  enum { WIDE_CHANNELS = MAX_INPUTS * 2 };
+  double wide_samples[WIDE_CHANNELS];
+  for (int ch = 0; ch < WIDE_CHANNELS; ch++) {
+    wide_samples[ch] = 0.125;
+  }
+  Node wide = {.output = {.layout = WIDE_CHANNELS, .size = 1, .buf = wide_samples}};
+  assert(record_node(&wide));
+  assert(recorder.queue_slots == RECORD_QUEUE_BLOCKS / 2);
+  assert(record_end_at(1));
+  audio_engine_render(&ctx, 1, ctx.spf);
+  assert(record_wait());
+  read_take(recorder.path, WIDE_CHANNELS, 1, wide_samples);
+  assert(unlink(recorder.path) == 0);
+  assert(recorder.samples == capture_pool);
+  assert(unlink(path) == 0);
+  return 0;
+}

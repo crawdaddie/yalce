@@ -472,6 +472,20 @@ let moogff = extern fn Double -> Double -> Double -> Double -> Double;
 let limiter = extern fn Double -> Double -> Double -> Double;
 ;
 
+# Mono nonlinear comb. Delay seconds (clamped to one sample..50 ms), signed
+# feedback, input drive, damping cutoff Hz, input. Saturation bounds the loop.
+let nonlinear_comb = @Audio fn time feedback drive cutoff inp ->
+  let max_delay = 0.1;
+  let dt = Math.clamp spf max_delay time;
+  let damping = Math.clamp 20. (0.5 / spf) cutoff;
+  delay_proc (fn w buffer x ->
+    let fed = tabread_samp buffer (Double w - dt / spf)
+      |> Filter.lpf1p damping
+      |> Filter.hpf1p 20.;
+    Math.tanh ((drive * x) + (feedback * fed))
+  ) (delay_line max_delay) inp
+;;
+
 let white = @Audio fn () ->
   Math.rrand -1. 1.
 ;;

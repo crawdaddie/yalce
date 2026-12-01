@@ -1,0 +1,28 @@
+open test/fixtures/audio_jit/DSP_noinit;
+import libs/audio_jit/Record;
+let play_node = extern fn Ptr -> Ptr;
+let voice = @Audio fn () -> sin_osc 220. * 0.1;;
+let record_voice = fn () -> Record.node (voice () |> play_node);;
+let record_mix = fn () -> Record.main ();;
+let scheduled_take = fn () ->
+  Record.start ();
+  voice () |> play_node;
+  yield 0.4;
+  Record.stop ();
+  ()
+;;
+let schedule_take = fn () ->
+  scheduled_take () |> play_pattern 0.4
+;;
+let test = module () ->
+  let test_history_no_audio = fn () -> Record.history_on () == false;;
+  let test_history_disabled = fn () -> Record.history_save () == false;;
+  let test_history_off = fn () -> Record.history_off ();;
+  let test_history_idle = fn () -> Record.history_wait ();;
+  let test_history_path = fn () -> array_size (Record.history_path ()) == 0;;
+  let test_idle_stop = fn () -> Record.stop ();;
+  let test_idle_wait = fn () -> Record.wait ();;
+  let test_idle_path = fn () -> array_size (Record.path ()) == 0;;
+  let test_no_audio_start = fn () -> Record.start () == false;;
+  let test_no_audio_main = fn () -> Record.main () == false;;
+;

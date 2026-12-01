@@ -1,0 +1,46 @@
+open libs/audio_jit/DSP;
+import libs/audio_jit/SF;
+open std/Opt;
+import Sampler;
+
+import Tracker;
+import std/Math;
+import engine/bindings/MIDI;
+import Launchpad;
+import libs/overwitch/DN2;
+
+# let nasty = @Audio fn inp ->
+#   inp
+#   |> nonlinear_comb (~[0.03, 0.04]) (-1.99) 4. (lfnoise 10. 600. 12000.)
+#   |> sum
+#   |> gaindb (-12.)
+# ;;
+#
+
+
+let kick_samp = SF.load_ref "~/Sounds/renoise-3.5.4-samples/Kicks/Hard/kick_001.flac";
+let hh_samp = SF.load_ref "~/Sounds/renoise-3.5.4-samples/HiHats/Closed Hat/tecno.flac";
+
+# let nast = nasty 0. |> play_node;
+
+open Patterns;
+every [1.5, 1., 1., 1., 1.5]
+|> for_each (fn d -> Sampler.basic2 kick_samp 0.1 1. |> play_node)
+|> cor_map ((*) 0.5) |> play_pattern 0.;
+
+every [0.25,]
+|> for_each (fn d -> Sampler.basic2 hh_samp 0.1 1. |> play_node)
+|> cor_map ((*) 0.5) |> play_pattern 0.;
+
+#%%
+# import libs/audio_jit/Record;
+#
+# (
+# # Record.node "take.wav" fx_node
+# Record.main ()
+# );
+#
+# (
+# Record.stop ()
+# )
+

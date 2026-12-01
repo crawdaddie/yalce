@@ -163,6 +163,17 @@ static bool types_compatible_ignoring_closure_meta(Type *param_type,
     return false;
   }
 
+  if (is_array_type(param_type) && is_array_type(arg_type)) {
+    Type *param_elem = param_type->data.T_CONS.args[0];
+    Type *arg_elem = arg_type->data.T_CONS.args[0];
+    // Captured environments vary, but plain function pointers have another ABI.
+    if (param_elem->kind == T_FN && arg_elem->kind == T_FN &&
+        is_closure(param_elem) != is_closure(arg_elem)) {
+      return false;
+    }
+    return types_compatible_ignoring_closure_meta(param_elem, arg_elem);
+  }
+
   if (param_type->kind == T_FN && arg_type->kind == T_FN) {
     return types_compatible_ignoring_closure_meta(param_type->data.T_FN.from,
                                                  arg_type->data.T_FN.from) &&

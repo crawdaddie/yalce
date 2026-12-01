@@ -82,6 +82,7 @@ typedef struct {
 void push_msg(audio_instructions_queue *queue, audio_instruction msg);
 // Delay future audio messages in samples; negative values return -1 unchanged.
 int set_audio_offset(int samples);
+uint64_t audio_event_tick(uint64_t tick);
 audio_instruction pop_msg(audio_instructions_queue *queue);
 void cancel_audio_task(audio_instructions_queue *queue, void *task,
                        uint64_t tick);

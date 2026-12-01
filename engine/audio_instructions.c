@@ -35,6 +35,11 @@ int set_audio_offset(int samples) {
   return 0;
 }
 
+uint64_t audio_event_tick(uint64_t tick) {
+  uint64_t offset = atomic_load_explicit(&audio_offset, memory_order_relaxed);
+  return offset > UINT64_MAX - tick ? UINT64_MAX : tick + offset;
+}
+
 static int audio_event_before(AudioPending left, AudioPending right) {
   if (left.msg.tick != right.msg.tick) {
     return left.msg.tick < right.msg.tick;
@@ -425,8 +430,7 @@ void push_msg(audio_instructions_queue *queue, audio_instruction msg) {
 
   // Shift audio deadlines once; cancellation must still stop pending events.
   if (msg.type != AUDIO_CANCEL_TASK) {
-    uint64_t offset = atomic_load_explicit(&audio_offset, memory_order_relaxed);
-    msg.tick = offset > UINT64_MAX - msg.tick ? UINT64_MAX : msg.tick + offset;
+    msg.tick = audio_event_tick(msg.tick);
   }
 
   int write_ptr = atomic_load_explicit(&queue->write_ptr, memory_order_relaxed);

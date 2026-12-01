@@ -3,4 +3,4 @@ type Task = Ptr;
 let cancel_task = extern fn Task -> ();
 let mute_task = extern fn Task -> ();
 let unmute_task = extern fn Task -> ();
-let task_is_muted = extern fn Task -> Int;
+let task_is_muted = extern fn Task -> Bool;

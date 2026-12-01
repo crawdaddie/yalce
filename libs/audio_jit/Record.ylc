@@ -1,0 +1,36 @@
+# Import after DSP. One recorder. Files are created on the worker in /tmp/ylc-recording-*.wav.
+let record_init = extern fn () -> Bool;
+let _ = record_init ();
+let record_main = extern fn () -> Bool;
+let record_node = extern fn Ptr -> Bool;
+let record_end = extern fn () -> Bool;
+let record_wait = extern fn () -> Bool;
+let record_path = extern fn () -> String;
+
+# Starts at the current coroutine tick, including audio-offset compensation.
+let start = fn () -> record_main ();;
+let main = start;
+let node = fn source -> record_node source;;
+# Request a sample-accurate stop without waiting on disk I/O.
+let stop = fn () -> record_end ();;
+# Call outside scheduled coroutines after requesting stop; false reports errors.
+let wait = fn () -> record_wait ();;
+# Available once the worker creates the file; wait ensures it is finalized.
+let path = fn () -> record_path ();;
+
+# Optional 60-second stereo history after master volume, independent of recording.
+# Disabled by default; enabling allocates ~46 MB at 48 kHz.
+let record_history_on = extern fn () -> Bool;
+let record_history_off = extern fn () -> Bool;
+let record_history_save = extern fn () -> Bool;
+let record_history_wait = extern fn () -> Bool;
+let record_history_path = extern fn () -> String;
+# Enable outside scheduled coroutines.
+let history_on = fn () -> record_history_on ();;
+# Finishes any pending export and frees the history buffers; may wait on disk.
+let history_off = fn () -> record_history_off ();;
+# Freezes at the next audio block; false when empty, disabled, or already saving.
+let history_save = fn () -> record_history_save ();;
+# Wait outside scheduled coroutines, then retrieve the exported file path.
+let history_wait = fn () -> record_history_wait ();;
+let history_path = fn () -> record_history_path ();;

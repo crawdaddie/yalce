@@ -65,7 +65,19 @@ NodeRef play_into_idx(NodeRef target, int idx, NodeRef node);
 
 void set_main_vol(double vol);
 
+// A zero duration records until stop; one take may be active at a time.
 int record_start(_String filename, double seconds);
+bool record_node_start(_String filename, NodeRef node);
+bool record_finish(void);
+bool record_init(void);
+bool record_main(void);
+bool record_node(NodeRef node);
+_String record_path(void);
+bool record_begin_at(uint64_t tick);
+bool record_end_at(uint64_t tick);
+bool record_begin(void);
+bool record_end(void);
+bool record_wait(void);
 void record_stop(void);
 void record_write(const double *samples, int frames, double volume);
 

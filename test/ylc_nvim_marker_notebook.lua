@@ -104,4 +104,94 @@ vim.api.nvim_win_set_cursor(0, { 11, 0 })
 ylc.send_selection_or_current_chunk()
 assert(sent[#sent] == "( \\\nvoice (modulator ()) |> play_node \\\n)\n\n", vim.inspect(sent[#sent]))
 
+vim.cmd("normal! " .. string.char(27))
+vim.api.nvim_buf_set_lines(0, 0, -1, false, {
+	"let record = extern fn String -> Int;",
+	"#%%",
+	"(",
+	'# record "take.wav"',
+	'record "mix.wav"',
+	")",
+	"",
+	"(",
+	'record "stop"',
+	")",
+})
+
+for _, row in ipairs({ 3, 5, 6 }) do
+	vim.cmd("normal! " .. string.char(27))
+	vim.api.nvim_win_set_cursor(0, { row, 0 })
+	ylc.send_selection_or_current_chunk()
+	assert(sent[#sent] == '( \\\n# record "take.wav" \\\nrecord "mix.wav" \\\n)\n\n',
+		vim.inspect(sent[#sent]))
+end
+
 vim.lsp.get_client_by_id(client_id):stop(true)
+
+-- Block selection must survive an unavailable LSP.
+vim.lsp.get_clients = function() return {} end
+for _, row in ipairs({ 3, 4, 5, 6 }) do
+	vim.cmd("normal! " .. string.char(27))
+	vim.api.nvim_win_set_cursor(0, { row, 0 })
+	ylc.send_selection_or_current_chunk()
+	assert(sent[#sent] == '( \\\n# record "take.wav" \\\nrecord "mix.wav" \\\n)\n\n',
+		vim.inspect(sent[#sent]))
+end
+
+vim.cmd("normal! " .. string.char(27))
+local nested = {
+	"(",
+	'  let text = "ignore ) (";',
+	"  # Ignore )",
+	"  (record text)",
+	")",
+}
+local buffer = { "#%%" }
+vim.list_extend(buffer, nested)
+vim.list_extend(buffer, { "(", 'record "stop"', ")" })
+vim.api.nvim_buf_set_lines(0, 0, -1, false, buffer)
+vim.api.nvim_win_set_cursor(0, { 5, 4 })
+ylc.send_selection_or_current_chunk()
+assert(sent[#sent] == table.concat(nested, " \\\n") .. "\n\n", vim.inspect(sent[#sent]))
+
+vim.cmd("normal! " .. string.char(27))
+vim.api.nvim_buf_set_lines(0, 0, -1, false, {
+	"#%%",
+	"import libs/audio_jit/Record;",
+	"(",
+	"  Record.stop ()",
+	")",
+})
+
+-- Active visual bounds must replace the previous block's saved marks.
+for _, keys in ipairs({ "V", "v$" }) do
+	vim.cmd("normal! " .. string.char(27))
+	vim.fn.setpos("'<", { 0, 3, 1, 0 })
+	vim.fn.setpos("'>", { 0, 4, 16, 0 })
+	vim.api.nvim_win_set_cursor(0, { 2, 0 })
+	vim.cmd("normal! " .. keys)
+	ylc.send_selection_or_current_chunk()
+	assert(sent[#sent] == "import libs/audio_jit/Record;\n\n", vim.inspect(sent[#sent]))
+end
+
+vim.cmd("normal! " .. string.char(27))
+vim.api.nvim_buf_set_lines(0, 1, 2, false, { "xximportyy" })
+for _, keys in ipairs({ "0llv5l", "07lv5h" }) do
+	vim.cmd("normal! " .. string.char(27))
+	vim.api.nvim_win_set_cursor(0, { 2, 0 })
+	vim.cmd("normal! " .. keys)
+	ylc.send_selection_or_current_chunk()
+	assert(sent[#sent] == "import\n\n", vim.inspect(sent[#sent]))
+end
+
+-- Recording commands use the REPL without changing the source buffer.
+vim.cmd("normal! " .. string.char(27))
+dofile(root .. "/dev/nvim/ylc.nvim/plugin/ylc.lua")
+local before = vim.api.nvim_buf_get_lines(0, 0, -1, false)
+local count = #sent
+vim.cmd("YlcRecordStart")
+assert(sent[count + 1] == "import libs/audio_jit/Record; Record.main ();\n\n", vim.inspect(sent))
+vim.cmd("YlcRecordStop")
+assert(sent[count + 2] == "import libs/audio_jit/Record; Record.stop ();\n\n", vim.inspect(sent))
+assert(#sent == count + 2, vim.inspect(sent))
+assert(vim.deep_equal(before, vim.api.nvim_buf_get_lines(0, 0, -1, false)))

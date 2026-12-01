@@ -9,6 +9,8 @@ Neovim plugin for running `ylc <current-file> -i` in a side terminal and sending
 - `:YlcOpenKitty` starts YLC in an external Kitty window and sends snippets via Kitty remote control
 - `:YlcOpenDebug` starts `ylc` under `lldb`, runs it automatically, and uses the same input send path as normal mode
 - `:YlcReload` restarts the plugin-managed YLC job if one is open, otherwise starts one
+- `:YlcRecordStart` records the main output through `Record.main ()`
+- `:YlcRecordStop` calls `Record.stop ()`; the worker finishes the file asynchronously
 - `<C-CR>` / `<D-CR>` in normal mode prefers a parenthesized block, then the current notebook cell or LSP `selectionRange`
 - `<C-CR>` / `<D-CR>` in visual mode sends the current selection
 - `gd` runs deduped YLC go-to-definition
@@ -19,6 +21,9 @@ Neovim plugin for running `ylc <current-file> -i` in a side terminal and sending
 Use a standalone `#%%` to end the prelude: opening the file runs only the code
 above it. Ctrl+Enter selects and sends an enclosing top-level `(…)` block;
 otherwise it sends the current cell.
+
+Recording commands import `libs/audio_jit/Record` automatically. Files go to
+`/tmp/ylc-recording-*.wav`; `Record.path ()` returns the current file path.
 
 ## Install
 

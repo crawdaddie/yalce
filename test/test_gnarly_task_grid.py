@@ -10,11 +10,12 @@ task_pad = "let task_pad =" + script_source.split("let task_pad =", 1)[1].split(
 with tempfile.NamedTemporaryFile(mode="w", suffix=".ylc") as script:
     script.write("""open test/fixtures/audio_jit/DSP_noinit;
 import Launchpad;
+let muted_flag = fn task: (Task) -> if task_is_muted task then true else false;;
 let beat = fn () -> yield 1.;;
 let task_pad = fn task ->
   (fn () ->
-    if task_is_muted task == 0 then mute_task task else unmute_task task;
-    task_is_muted task == 0
+    if task_is_muted task then (unmute_task task; true)
+    else (mute_task task; false)
   )
 ;;
 let connect_grid = fn () ->
@@ -32,13 +33,27 @@ assert result.returncode == 0 and "task-grid-types-ok" in result.stdout, (
     result.stdout + result.stderr
 )
 
+# Bare pointers and closure records must not be mixed without an adapter.
+with tempfile.NamedTemporaryFile(mode="w", suffix=".ylc") as script:
+    script.write("""open test/fixtures/audio_jit/DSP_noinit;
+import Launchpad;
+let invalid_grid = fn () -> Launchpad.setup [|(fn () -> true)|];;
+""")
+    script.flush()
+    result = subprocess.run(
+        [root / "build/ylc", script.name], cwd=root,
+        capture_output=True, text=True, timeout=30,
+    )
+assert result.returncode != 0 and "Type Error" in result.stderr, (
+    result.stdout + result.stderr
+)
+
 source = (root / "Launchpad.ylc").read_text()
 grid = "\n".join(line for line in source.splitlines() if not (
     line.startswith(("import ", "open ")) or " = extern fn Ptr ->" in line
 ))
 grid += "\n" + task_pad + "\nsetup [|task_pad kick_snare_task, task_pad hihat_task|];\n"
 stub = '''
-import std/Arrays;
 let char_of_int = extern fn Int -> Char;
 let states = [|0, 0|];
 let leds = [|char_of_int 0, char_of_int 0, char_of_int 0|];
@@ -46,7 +61,7 @@ let kick_snare_task = 0;
 let hihat_task = 1;
 let mute_task = fn task -> states[task] := 1; ();;
 let unmute_task = fn task -> states[task] := 0; ();;
-let task_is_muted = fn task -> states[task];;
+let task_is_muted = fn task -> states[task] != 0;;
 let MIDI = module () ->
   let connect_input = fn name -> 0;;
   let midi_open = fn name -> 1;;
@@ -86,8 +101,7 @@ let test = module () ->
     array_size (callbacks[0]) == 2
   ;;
   let test_empty_grid = fn () ->
-    let handlers = [|task_pad kick_snare_task|];
-    setup (handlers[0 .. 0]);
+    setup [| |];
     let cleared = leds[0] == pad_off && leds[1] == pad_off;
     setup [|task_pad kick_snare_task, task_pad hihat_task|];
     cleared
@@ -105,10 +119,28 @@ let test = module () ->
     setup [|task_pad kick_snare_task, task_pad hihat_task|];
     first && second
   ;;
+  let test_plain_callback = fn () ->
+    setup [|callback (fn () -> false)|];
+    press_pad 0 1.;
+    let red = leds[0] == pad_red;
+    setup [|task_pad kick_snare_task, task_pad hihat_task|];
+    red
+  ;;
+  let test_mixed_environments = fn () ->
+    reset ();
+    let count = [|0|];
+    setup [|task_pad kick_snare_task, (fn () -> count[0] := count[0] + 1; false)|];
+    press_pad 0 1.;
+    press_pad 1 1.;
+    let correct = states[0] == 1 && count[0] == 1 && leds[1] == pad_red;
+    setup [|task_pad kick_snare_task, task_pad hihat_task|];
+    correct
+  ;;
   let test_ignore_other_pads = fn () ->
     reset ();
     press_pad (-1) 1.;
     press_pad 2 1.;
+    press_pad 8 1.;
     press_pad 16 1.;
     states[0] == 0 && states[1] == 0
   ;;
@@ -121,7 +153,7 @@ with tempfile.NamedTemporaryFile(mode="w", suffix=".ylc") as script:
         [root / "build/ylc", "--test", script.name], cwd=root,
         capture_output=True, text=True, timeout=30,
     )
-assert result.returncode == 0 and "8 / 8 passed" in result.stdout, (
+assert result.returncode == 0 and "10 / 10 passed" in result.stdout, (
     result.stdout + result.stderr
 )
 print("Launchpad task grid passed")

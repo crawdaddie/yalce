@@ -3,6 +3,8 @@
 #include "./audio_loop.h"
 #include "./scheduling.h"
 #include "sf_buffer.h"
+#include "record_history.h"
+#include <errno.h>
 #include <math.h>
 #include <pthread.h>
 #include <sndfile.h>
@@ -10,103 +12,480 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+enum { RECORD_QUEUE_BLOCKS = 64, RECORD_UNLIMITED = -1,
+       RECORD_PATH_CAP = 128, RECORD_WAV_SUFFIX = 4,
+       RECORD_POOL_SAMPLES = RECORD_QUEUE_BLOCKS * BUF_SIZE * MAX_INPUTS };
+typedef enum { RECORD_NODE_SILENT, RECORD_NODE_LIVE } RecordNodeState;
+typedef enum { RECORD_NOW, RECORD_PREPARED } RecordStart;
+typedef enum { RECORD_NAMED, RECORD_TEMP } RecordFile;
+static const uint64_t RECORD_NO_DEADLINE = UINT64_MAX;
 
 typedef struct {
   SNDFILE *file;
+  Node *node;
+  double *samples;
+  int channels;
+  int sample_rate;
+  RecordFile file_kind;
+  char path[RECORD_PATH_CAP];
+  int frames[RECORD_QUEUE_BLOCKS];
+  int read_slot;
+  int write_slot;
+  int queued;
+  int queue_slots;
   sf_count_t frames_left;
-  double samples[BUF_SIZE * LAYOUT];
+  atomic_uint_fast64_t start_tick;
+  atomic_uint_fast64_t stop_tick;
+  uint64_t captured_until;
+  bool captured;
+  bool stopping;
+  bool failed;
+  bool thread_started;
+  atomic_bool active;
+  atomic_bool worker_done;
+  pthread_t thread;
   pthread_mutex_t mutex;
+  pthread_mutex_t control;
+  pthread_cond_t ready;
 } AudioRecorder;
 
 static AudioRecorder recorder = {
-    .file = NULL,
-    .frames_left = 0,
+    .worker_done = true,
     .mutex = PTHREAD_MUTEX_INITIALIZER,
+    .control = PTHREAD_MUTEX_INITIALIZER,
+    .ready = PTHREAD_COND_INITIALIZER,
 };
+static _Atomic(Node *) recording_node;
+static char *sf_path(_String path);
 
-int record_start(_String filename, double seconds) {
-  if (!filename.chars || filename.chars[0] == '\0' || seconds <= 0.0) {
-    return 0;
+bool record_init(void) {
+  pthread_mutex_lock(&recorder.control);
+  if (recorder.samples) {
+    pthread_mutex_unlock(&recorder.control);
+    return true;
   }
-
-  int sample_rate = ctx_sample_rate();
-  if (sample_rate <= 0) {
-    return 0;
+  double *buffer = malloc((size_t)RECORD_POOL_SAMPLES * sizeof(double));
+  if (!buffer) {
+    fprintf(stderr, "record: cannot allocate capture buffer\n");
+    pthread_mutex_unlock(&recorder.control);
+    return false;
   }
-
-  SF_INFO info = {0};
-  info.samplerate = sample_rate;
-  info.channels = LAYOUT;
-  info.format = SF_FORMAT_WAV | SF_FORMAT_FLOAT;
-
-  fprintf(stderr, "record: opening `%s`\n", filename.chars);
-  SNDFILE *file = sf_open(filename.chars, SFM_WRITE, &info);
-  fprintf(stderr, "record: sf_open returned %p\n", (void *)file);
-  if (!file) {
-    fprintf(stderr, "record_start: %s\n", sf_strerror(NULL));
-    return 0;
+  // Touch every page now, so the first take does not pay for lazy allocation.
+  volatile double *touch = buffer;
+  for (size_t i = 0; i < RECORD_POOL_SAMPLES; i++) {
+    touch[i] = 0.;
   }
-
-  sf_count_t frames = (sf_count_t)ceil(seconds * (double)sample_rate);
-
-  pthread_mutex_lock(&recorder.mutex);
-  if (recorder.file) {
-    sf_close(recorder.file);
+  if (atexit(record_stop) != 0) {
+    free(buffer);
+    pthread_mutex_unlock(&recorder.control);
+    return false;
   }
-  recorder.file = file;
-  recorder.frames_left = frames;
-  pthread_mutex_unlock(&recorder.mutex);
-
-  return 1;
+  recorder.samples = buffer;
+  pthread_mutex_unlock(&recorder.control);
+  return true;
 }
 
-void record_stop(void) {
-  pthread_mutex_lock(&recorder.mutex);
-  if (recorder.file) {
-    sf_close(recorder.file);
-    recorder.file = NULL;
+static Node *record_source(int frames) {
+  if (!atomic_load(&recorder.active)) {
+    return NULL;
   }
-  recorder.frames_left = 0;
+  uint64_t tick = get_current_sample();
+  uint64_t start = atomic_load(&recorder.start_tick);
+  uint64_t stop = atomic_load(&recorder.stop_tick);
+  if (start == RECORD_NO_DEADLINE || tick >= stop ||
+      (tick < start && start - tick >= (uint64_t)frames)) {
+    return NULL;
+  }
+  return atomic_load(&recording_node);
+}
+
+static SNDFILE *record_temp_file(char *path) {
+  struct timespec now;
+  if (clock_gettime(CLOCK_REALTIME, &now) != 0) {
+    return NULL;
+  }
+  int length = snprintf(path, RECORD_PATH_CAP,
+      "/tmp/ylc-recording-%lld-%09ld-XXXXXX.wav", (long long)now.tv_sec, now.tv_nsec);
+  if (length < 0 || length >= RECORD_PATH_CAP) {
+    return NULL;
+  }
+  int fd = mkstemps(path, RECORD_WAV_SUFFIX);
+  if (fd < 0) {
+    fprintf(stderr, "record: cannot create temporary file: %s\n", strerror(errno));
+    return NULL;
+  }
+  SF_INFO info = {.samplerate = recorder.sample_rate, .channels = recorder.channels,
+                 .format = SF_FORMAT_RF64 | SF_FORMAT_FLOAT};
+  SNDFILE *file = sf_open_fd(fd, SFM_WRITE, &info, SF_TRUE);
+  if (!file) {
+    fprintf(stderr, "record: cannot open temporary recording: %s\n", sf_strerror(NULL));
+    close(fd);
+    unlink(path);
+  }
+  return file;
+}
+
+static void *record_worker(void *unused) {
+  if (recorder.file_kind == RECORD_TEMP) {
+    // Audio can queue samples while this thread creates the file.
+    char path[RECORD_PATH_CAP] = {0};
+    SNDFILE *file = record_temp_file(path);
+    pthread_mutex_lock(&recorder.mutex);
+    if (!file) {
+      recorder.failed = true;
+      recorder.stopping = true;
+      recorder.queued = 0;
+      atomic_store(&recorder.active, false);
+      atomic_store(&recording_node, NULL);
+      atomic_store(&recorder.worker_done, true);
+      pthread_mutex_unlock(&recorder.mutex);
+      return NULL;
+    }
+    recorder.file = file;
+    memcpy(recorder.path, path, sizeof(path));
+    pthread_mutex_unlock(&recorder.mutex);
+    fprintf(stderr, "record: %s\n", path);
+  }
+  pthread_mutex_lock(&recorder.mutex);
+  for (;;) {
+    while (!recorder.queued && !recorder.stopping) {
+      pthread_cond_wait(&recorder.ready, &recorder.mutex);
+    }
+    if (!recorder.queued) {
+      break;
+    }
+
+    int slot = recorder.read_slot;
+    int frames = recorder.frames[slot];
+    double *samples = recorder.samples +
+        (size_t)slot * BUF_SIZE * recorder.channels;
+    pthread_mutex_unlock(&recorder.mutex);
+
+    // Keep this slot reserved while disk I/O runs outside the audio lock.
+    sf_count_t written = sf_writef_double(recorder.file, samples, frames);
+    pthread_mutex_lock(&recorder.mutex);
+    recorder.read_slot = (slot + 1) % recorder.queue_slots;
+    recorder.queued--;
+    if (written != frames) {
+      fprintf(stderr, "record: write failed: %s\n", sf_strerror(recorder.file));
+      recorder.failed = true;
+      recorder.stopping = true;
+      recorder.queued = 0;
+      atomic_store(&recorder.active, false);
+    }
+  }
+  SNDFILE *file = recorder.file;
+  pthread_mutex_unlock(&recorder.mutex);
+  int result = sf_close(file);
+  pthread_mutex_lock(&recorder.mutex);
+  if (result) {
+    fprintf(stderr, "record: close failed: %s\n", sf_error_number(result));
+    recorder.failed = true;
+  }
+  recorder.file = NULL;
+  atomic_store(&recorder.active, false);
+  atomic_store(&recording_node, NULL);
+  atomic_store(&recorder.worker_done, true);
+  pthread_mutex_unlock(&recorder.mutex);
+  return NULL;
+}
+
+static bool record_join(void) {
+  if (recorder.thread_started) {
+    pthread_join(recorder.thread, NULL);
+    recorder.thread_started = false;
+  }
+  return !recorder.failed;
+}
+
+bool record_wait(void) {
+  pthread_mutex_lock(&recorder.control);
+  bool success = record_join();
+  pthread_mutex_unlock(&recorder.control);
+  return success;
+}
+
+bool record_finish(void) {
+  pthread_mutex_lock(&recorder.control);
+  pthread_mutex_lock(&recorder.mutex);
+  atomic_store(&recorder.active, false);
+  atomic_store(&recording_node, NULL);
+  recorder.stopping = true;
+  pthread_cond_signal(&recorder.ready);
+  pthread_mutex_unlock(&recorder.mutex);
+  bool success = record_join();
+  pthread_mutex_unlock(&recorder.control);
+  return success;
+}
+
+void record_stop(void) { (void)record_finish(); }
+
+static int record_open(_String filename, double seconds, Node *node,
+                         RecordStart start, RecordFile file_kind) {
+  if ((file_kind == RECORD_NAMED &&
+       (!filename.chars || filename.size <= 0 || filename.offset < 0 ||
+        memchr(filename.chars + filename.offset, '\0', (size_t)filename.size))) ||
+      !isfinite(seconds) || seconds < 0.) {
+    return 0;
+  }
+  int sample_rate = ctx_sample_rate();
+  int channels = node ? node->output.layout : LAYOUT;
+  long double frame_limit = ceill((long double)seconds * sample_rate);
+  if (sample_rate <= 0 || channels <= 0 || frame_limit > SF_COUNT_MAX ||
+      (node && (!node->output.buf || node->output.size <= 0))) {
+    return 0;
+  }
+
+  pthread_mutex_lock(&recorder.control);
+  if (atomic_load(&recorder.active) || !atomic_load(&recorder.worker_done) ||
+      !recorder.samples) {
+    pthread_mutex_unlock(&recorder.control);
+    return 0;
+  }
+  // Reap a completed finite take before reusing its storage.
+  if (recorder.thread_started) {
+    pthread_join(recorder.thread, NULL);
+    recorder.thread_started = false;
+  }
+
+  SF_INFO info = {.samplerate = sample_rate, .channels = channels,
+                 .format = (seconds == 0. ? SF_FORMAT_RF64 : SF_FORMAT_WAV) |
+                           SF_FORMAT_FLOAT};
+  if (!sf_format_check(&info)) {
+    pthread_mutex_unlock(&recorder.control);
+    return 0;
+  }
+  size_t slot_samples = (size_t)BUF_SIZE * channels;
+  size_t slots = RECORD_POOL_SAMPLES / slot_samples;
+  if (!slots) {
+    pthread_mutex_unlock(&recorder.control);
+    return 0;
+  }
+  if (slots > RECORD_QUEUE_BLOCKS) {
+    slots = RECORD_QUEUE_BLOCKS;
+  }
+  char *path = file_kind == RECORD_NAMED ? sf_path(filename) : NULL;
+  SNDFILE *file = recorder.samples && path ? sf_open(path, SFM_WRITE, &info) : NULL;
+  free(path);
+  if (!recorder.samples || (file_kind == RECORD_NAMED && !file)) {
+    fprintf(stderr, "record: cannot open output: %s\n", sf_strerror(NULL));
+    pthread_mutex_unlock(&recorder.control);
+    return 0;
+  }
+  pthread_mutex_lock(&recorder.mutex);
+  recorder.file = file;
+  recorder.node = node;
+  recorder.channels = channels;
+  recorder.sample_rate = sample_rate;
+  recorder.file_kind = file_kind;
+  recorder.path[0] = '\0';
+  recorder.read_slot = 0;
+  recorder.write_slot = 0;
+  recorder.queued = 0;
+  recorder.queue_slots = (int)slots;
+  recorder.frames_left = seconds == 0. ? RECORD_UNLIMITED : (sf_count_t)frame_limit;
+  atomic_store(&recorder.start_tick,
+               start == RECORD_PREPARED ? RECORD_NO_DEADLINE : get_current_sample());
+  atomic_store(&recorder.stop_tick, RECORD_NO_DEADLINE);
+  recorder.captured_until = 0;
+  recorder.captured = false;
+  recorder.stopping = false;
+  recorder.failed = false;
+  atomic_store(&recorder.worker_done, false);
+  int result = pthread_create(&recorder.thread, NULL, record_worker, NULL);
+  if (!result) {
+    recorder.thread_started = true;
+    atomic_store(&recording_node, node);
+    atomic_store(&recorder.active, true);
+  }
+  pthread_mutex_unlock(&recorder.mutex);
+  if (result) {
+    fprintf(stderr, "record: cannot start writer: %s\n", strerror(result));
+    if (file) {
+      sf_close(file);
+    }
+    recorder.file = NULL;
+    atomic_store(&recorder.worker_done, true);
+  }
+  pthread_mutex_unlock(&recorder.control);
+  return result == 0;
+}
+
+int record_start(_String filename, double seconds) {
+  return record_init() && record_open(filename, seconds, NULL, RECORD_NOW, RECORD_NAMED);
+}
+
+bool record_node_start(_String filename, NodeRef node) {
+  return node && record_init() && record_open(filename, 0., node, RECORD_NOW, RECORD_NAMED);
+}
+
+bool record_main(void) {
+  return record_open((_String){0}, 0., NULL, RECORD_PREPARED, RECORD_TEMP) &&
+         record_begin();
+}
+
+bool record_node(NodeRef node) {
+  return node && record_open((_String){0}, 0., node, RECORD_PREPARED, RECORD_TEMP) &&
+         record_begin();
+}
+
+_String record_path(void) {
+  pthread_mutex_lock(&recorder.mutex);
+  int32_t size = (int32_t)strlen(recorder.path);
+  char *copy = ylc_string_alloc(size + 1);
+  if (copy) {
+    memcpy(copy, recorder.path, (size_t)size + 1);
+  }
+  pthread_mutex_unlock(&recorder.mutex);
+  return (_String){.chars = copy, .size = copy ? size : 0};
+}
+
+static void record_halt(void) {
+  recorder.stopping = true;
+  atomic_store(&recorder.active, false);
+  pthread_cond_signal(&recorder.ready);
+}
+
+bool record_begin_at(uint64_t tick) {
+  tick = audio_event_tick(tick);
+  pthread_mutex_lock(&recorder.mutex);
+  if (!atomic_load(&recorder.active) ||
+      atomic_load(&recorder.start_tick) != RECORD_NO_DEADLINE) {
+    pthread_mutex_unlock(&recorder.mutex);
+    return false;
+  }
+  if (tick < get_current_sample() || tick == RECORD_NO_DEADLINE) {
+    fprintf(stderr, "record: missed start deadline\n");
+    recorder.failed = true;
+    record_halt();
+    pthread_mutex_unlock(&recorder.mutex);
+    return false;
+  }
+  atomic_store(&recorder.start_tick, tick);
+  pthread_mutex_unlock(&recorder.mutex);
+  return true;
+}
+
+bool record_end_at(uint64_t tick) {
+  tick = audio_event_tick(tick);
+  pthread_mutex_lock(&recorder.mutex);
+  if (!atomic_load(&recorder.active)) {
+    bool success = !recorder.failed;
+    pthread_mutex_unlock(&recorder.mutex);
+    return success;
+  }
+  if (recorder.captured && tick < recorder.captured_until) {
+    fprintf(stderr, "record: missed stop deadline\n");
+    recorder.failed = true;
+    record_halt();
+    pthread_mutex_unlock(&recorder.mutex);
+    return false;
+  }
+  uint64_t stop = atomic_load(&recorder.stop_tick);
+  if (tick < stop) {
+    atomic_store(&recorder.stop_tick, tick);
+  }
+  if (tick <= atomic_load(&recorder.start_tick)) {
+    record_halt();
+  }
+  pthread_mutex_unlock(&recorder.mutex);
+  return true;
+}
+
+bool record_begin(void) { return record_begin_at(get_tl_tick()); }
+bool record_end(void) { return record_end_at(get_tl_tick()); }
+
+static void record_push(Node *source, const double *samples, int frames,
+                         int available, double volume) {
+  if (!atomic_load(&recorder.active) || frames <= 0 || frames > BUF_SIZE) {
+    return;
+  }
+  pthread_mutex_lock(&recorder.mutex);
+  if (!atomic_load(&recorder.active)) {
+    pthread_mutex_unlock(&recorder.mutex);
+    return;
+  }
+  uint64_t tick = get_current_sample();
+  uint64_t start = atomic_load(&recorder.start_tick);
+  uint64_t stop = atomic_load(&recorder.stop_tick);
+  if (start == RECORD_NO_DEADLINE || (tick < start && start - tick >= (uint64_t)frames)) {
+    pthread_mutex_unlock(&recorder.mutex);
+    return;
+  }
+  if (tick >= stop) {
+    record_halt();
+    pthread_mutex_unlock(&recorder.mutex);
+    return;
+  }
+  if (recorder.node != source) {
+    pthread_mutex_unlock(&recorder.mutex);
+    return;
+  }
+  if (!recorder.captured && tick > start) {
+    fprintf(stderr, "record: missed first capture block\n");
+    recorder.failed = true;
+    record_halt();
+    pthread_mutex_unlock(&recorder.mutex);
+    return;
+  }
+  if (recorder.queued == recorder.queue_slots ||
+      (source && source->output.layout != recorder.channels)) {
+    fprintf(stderr, "record: capture overflow or channel layout changed\n");
+    recorder.failed = true;
+    recorder.stopping = true;
+    atomic_store(&recorder.active, false);
+    pthread_cond_signal(&recorder.ready);
+    pthread_mutex_unlock(&recorder.mutex);
+    return;
+  }
+
+  int first = tick < start ? (int)(start - tick) : 0;
+  int last = stop - tick < (uint64_t)frames ? (int)(stop - tick) : frames;
+  int count = last - first;
+  if (recorder.frames_left != RECORD_UNLIMITED && count > recorder.frames_left) {
+    count = (int)recorder.frames_left;
+  }
+  double *out = recorder.samples +
+      (size_t)recorder.write_slot * BUF_SIZE * recorder.channels;
+  for (int frame = 0; frame < count; frame++) {
+    for (int channel = 0; channel < recorder.channels; channel++) {
+      size_t index = (size_t)frame * recorder.channels + channel;
+      size_t input = (size_t)(first + frame) * recorder.channels + channel;
+      out[index] = samples && first + frame < available ? samples[input] * volume : 0.;
+    }
+  }
+  recorder.frames[recorder.write_slot] = count;
+  recorder.write_slot = (recorder.write_slot + 1) % recorder.queue_slots;
+  recorder.queued++;
+  recorder.captured = true;
+  recorder.captured_until = tick + first + count;
+  if (recorder.captured_until >= stop) {
+    record_halt();
+  }
+  if (recorder.frames_left != RECORD_UNLIMITED) {
+    recorder.frames_left -= count;
+    if (!recorder.frames_left) {
+      recorder.stopping = true;
+      atomic_store(&recorder.active, false);
+    }
+  }
+  pthread_cond_signal(&recorder.ready);
   pthread_mutex_unlock(&recorder.mutex);
 }
 
 void record_write(const double *samples, int frames, double volume) {
-  if (!samples || frames <= 0 || frames > BUF_SIZE) {
-    return;
+  record_history_write(samples, frames, volume);
+  if (samples) {
+    record_push(NULL, samples, frames, frames, volume);
   }
+}
 
-  pthread_mutex_lock(&recorder.mutex);
-  if (!recorder.file || recorder.frames_left <= 0) {
-    pthread_mutex_unlock(&recorder.mutex);
-    return;
-  }
-
-  sf_count_t write_frames = frames;
-  if (write_frames > recorder.frames_left) {
-    write_frames = recorder.frames_left;
-  }
-
-  for (sf_count_t i = 0; i < write_frames * LAYOUT; i++) {
-    recorder.samples[i] = samples[i] * volume;
-  }
-
-  sf_count_t written =
-      sf_writef_double(recorder.file, recorder.samples, write_frames);
-  if (written != write_frames) {
-    fprintf(stderr, "record_write: %s\n", sf_strerror(recorder.file));
-    sf_close(recorder.file);
-    recorder.file = NULL;
-    recorder.frames_left = 0;
-    pthread_mutex_unlock(&recorder.mutex);
-    return;
-  }
-
-  recorder.frames_left -= written;
-  if (recorder.frames_left == 0) {
-    sf_close(recorder.file);
-    recorder.file = NULL;
-  }
-  pthread_mutex_unlock(&recorder.mutex);
+static void record_node_write(Node *source, int frames, RecordNodeState state) {
+  int available = state == RECORD_NODE_LIVE ? source->output.size : 0;
+  record_push(source, source->output.buf, frames, available, 1.);
 }
 
 typedef enum {
@@ -267,7 +646,7 @@ static int render_plan_add_node(AudioRenderPlan *plan, Node *node) {
   return 1;
 }
 
-static void render_plan_build(Ctx *ctx) {
+static void render_plan_build(Ctx *ctx, Node *recorded, int record_offset) {
   AudioRenderPlan *plan = &ctx->render_plan;
   plan->len = 0;
 
@@ -277,6 +656,17 @@ static void render_plan_build(Ctx *ctx) {
     }
   }
 
+  if (recorded) {
+    int private_start = plan->len;
+    render_plan_add_node(plan, recorded);
+    // Start newly rendered private nodes at the capture offset, too.
+    for (int i = private_start; i < plan->len; i++) {
+      if (plan->ops[i].node->frame_offset < record_offset) {
+        plan->ops[i].node->frame_offset = record_offset;
+      }
+    }
+  }
+  plan->record_source = recorded;
   plan->built_generation = ctx->graph.generation;
 }
 
@@ -381,11 +771,21 @@ void audio_engine_render(Ctx *ctx, int frame_count, double spf) {
 
   zero_output(ctx->output_buf, frame_count, LAYOUT);
 
-  if (ctx->render_plan.built_generation != ctx->graph.generation) {
-    render_plan_build(ctx);
+  Node *recorded = ctx == get_audio_ctx() ? record_source(frame_count) : NULL;
+  RecordNodeState record_state = recorded && !recorded->trig_end
+      ? RECORD_NODE_LIVE : RECORD_NODE_SILENT;
+  if (ctx->render_plan.built_generation != ctx->graph.generation ||
+      ctx->render_plan.record_source != recorded) {
+    uint64_t start = atomic_load(&recorder.start_tick);
+    uint64_t tick = get_current_sample();
+    int offset = recorded && start > tick ? (int)(start - tick) : 0;
+    render_plan_build(ctx, recorded, offset);
   }
 
   render_plan_execute(ctx, frame_count, spf);
+  if (recorded) {
+    record_node_write(recorded, frame_count, record_state);
+  }
 }
 
 void user_ctx_callback(Ctx *ctx, uint64_t current_tick, int frame_count,
@@ -872,7 +1272,7 @@ static char *sf_path(_String path) {
     return NULL;
   }
 
-  if (path.chars[0] != '~') {
+  if (path.chars[path.offset] != '~') {
     return strndup(path.chars + path.offset, (size_t)path.size);
   }
 

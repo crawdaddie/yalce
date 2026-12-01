@@ -2,6 +2,7 @@
 #define _ENGINE_SCHEDULING_H
 
 #include <stdatomic.h>
+#include <stdbool.h>
 #include <stdint.h>
 
 enum { SCHEDULER_LOOKAHEAD_SUBBLOCKS = 32 };
@@ -19,7 +20,7 @@ void ylc_complete_current_task(void);
 void cancel_task(void *handle);
 void mute_task(void *handle);
 void unmute_task(void *handle);
-int task_is_muted(void *handle);
+bool task_is_muted(void *handle);
 
 int get_tl_frame_offset();
 extern atomic_ullong global_sample_position;

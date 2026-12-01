@@ -184,9 +184,9 @@ static void set_task_mute(void *handle, enum TaskMute mute) {
 void mute_task(void *handle) { set_task_mute(handle, TASK_MUTED); }
 void unmute_task(void *handle) { set_task_mute(handle, TASK_AUDIBLE); }
 
-int task_is_muted(void *handle) {
+bool task_is_muted(void *handle) {
   if (!handle) {
-    return 0;
+    return false;
   }
 
   // Parent gates remain live, including for children forked before muting.
@@ -195,7 +195,7 @@ int task_is_muted(void *handle) {
   while (task && task->mute != TASK_MUTED) {
     task = task->parent;
   }
-  int muted = task != NULL;
+  bool muted = task != NULL;
   pthread_mutex_unlock(&scheduler_mutex);
   return muted;
 }

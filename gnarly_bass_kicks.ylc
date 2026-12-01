@@ -1,0 +1,177 @@
+open libs/audio_jit/DSP;
+import libs/audio_jit/SF;
+open std/Opt;
+import Sampler;
+
+import Tracker;
+import std/Math;
+import engine/bindings/MIDI;
+import Launchpad;
+
+# Print incoming MIDI; call MIDI.toggle_midi_debug () again to silence it.
+# MIDI.toggle_midi_debug ();
+let controller = MIDI.connect_input "Midi Fighter Twister MIDI 1";
+if controller < 0 then print "Twister MIDI input unavailable\n" else ();
+
+
+let kick_samp = SF.load_ref "~/Sounds/renoise-3.5.4-samples/Kicks/Hard/kick_001.flac";
+let snare_samp = SF.load_ref "~/Sounds/renoise-3.5.4-samples/Snares/Bodied/reggae.flac";
+let hh = SF.load_ref "~/Sounds/renoise-3.5.4-samples/HiHats/Closed Hat/multiply.flac";
+let hh2 = SF.load_ref "~/Sounds/renoise-3.5.4-samples/HiHats/Closed Hat/chuff.flac";
+
+let rs = @Audio fn tr sc_time comb_time comb_fb distamt noise inp ->
+  let env = sweep (1. / (sc_time)) tr |> Math.min 1.;
+  let x = rand_trig 0.1 100. tr |> lag 0.1;
+  inp + (env * (
+    inp + (env * pink () * noise)
+    |> comb (
+    comb_time
+    |> lag 0.1 |> (*) (~[1., 1.01])) 1. (-1 * comb_fb)
+    |> Reverb.fdn4 (x * 0.1249) (x * 0.1873) (x * 0.2797) (x * 0.4177) 5.0
+    |> (*) (lfnoise 1. 10. 20. |> sin_osc)
+    |> (*) distamt |> Math.tanh
+    |> disperser 100. 1. 1.
+    )
+  )
+;;
+let r = rs 0. 1. 0.0625 0.9 2. 0.4 0. |> play_node;
+
+MIDI.register_cc_handler 2 0 (fn value ->
+  # print `0 val: {value}\n`;
+  set_input_scalar r 3 (value * 0.99);
+  ()
+);
+
+MIDI.register_cc_handler 2 1 (fn value ->
+  # print `1 val: {value}\n`;
+  set_input_scalar r 4 (value |> Math.unipolar_scale 2. 16.);
+  ()
+);
+
+
+MIDI.register_cc_handler 2 2 (fn value ->
+  # print `1 val: {value}\n`;
+  set_input_scalar r 5 value;
+  ()
+);
+
+MIDI.register_cc_handler 2 0 (fn value ->
+  # print `0 val: {value}\n`;
+  set_input_scalar r 1 (value |> Math.unipolar_scale 0.6 2.);
+  ()
+);
+
+
+let pat = `
+00  ;   ;02
+
+
+00  ;   ;02
+
+00  ;   ;02
+    ;01 ;02
+
+00  ;   ;02
+
+
+00  ;   ;02
+
+    ;01 ;02
+
+
+00  ;   ;02
+
+
+00  ;   ;02
+
+00  ;   ;02
+    ;01 ;02
+
+00  ;   ;02
+
+
+00  ;   ;02
+    ;01 ;02
+
+00  ;   ;02
+00  ;   ;02
+`;
+let bpm = 140.;
+let lines_per_beat = 2.;
+let spl = 60. / (bpm * lines_per_beat);
+print `SPL: {spl}\n`;
+
+let handle_pat_ev = fn ctx note_dur note instr plist ->
+  match instr with
+  | 0 -> (Sampler.basic kick_samp 0.1 ~> r; ())
+  | 1 -> (Sampler.basic snare_samp 0.1 ~> r; ())
+  | 2 -> (
+    set_input_trig r 0;
+    set_input_scalar r 2 (Math.array_choose [| 0.0625, 0.0125, spl / 2, spl, spl * 1.5, 0.0625, 0.0125, 0.01, 0.008 |]);
+    ()
+    )
+  | _ -> ()
+;;
+
+let kick_snare_task = pat |> Tracker.parse_pattern
+    |> Tracker.pattern_cor_ctx (bpm: bpm, spl: spl, logical_time: 0. ) 0
+    |> cor_map (Tracker.handle_ev_ctx handle_pat_ev)
+    |> cor_loop 
+    |> play_pattern 0.
+    ;
+
+
+
+
+# (let hhr = fn () ->
+#   Sampler.basic2 hh 0.1 0.5 |> play_node;
+#   yield 0.25;
+#   Math.chance 0.5 (\Sampler.basic2 hh2 0.1 0.3 |> play_node);
+#   Math.chance 0.1 (\Sampler.basic2 snare_samp 0.1 0.3 |> play_node);
+#   yield 0.25;
+#   yield hhr ()
+# ;;
+# hhr () 
+# |> cor_map (fn d -> d * 60. / bpm)
+# |> play_pattern 0.
+# )
+
+let hhr = fn () ->
+  yield 3.;
+  Sampler.basic2 hh 0.1 0.5 |> play_node;
+  yield 0.25;
+  Math.chance 0.7 (\Sampler.basic2 hh2 0.1 0.3 |> play_node);
+  yield 0.25;
+  Sampler.basic2 hh 0.1 0.5 |> play_node;
+  yield 0.5;
+  Sampler.basic2 hh 0.1 0.5 |> play_node;
+  yield 0.5;
+  Sampler.basic2 hh 0.1 0.5 |> play_node;
+  yield 0.25;
+  Math.chance 0.5 (\Sampler.basic2 hh2 0.1 0.3 |> play_node);
+  yield 0.25;
+  Sampler.basic2 hh 0.1 0.5 |> play_node;
+  yield 3.;
+
+
+  # Math.chance 0.5 (\Sampler.basic2 hh2 0.1 0.3 |> play_node);
+  # Math.chance 0.1 (\Sampler.basic2 snare_samp 0.1 0.3 |> play_node);
+  # yield 0.25;
+  yield hhr ()
+;;
+let hihat_task = hhr ()
+|> cor_map (fn d -> d * 60. / bpm)
+|> play_pattern 0.
+;
+
+
+# Each pad closure retains its task; Launchpad only handles callbacks and LEDs.
+let task_pad = fn task ->
+  (fn () ->
+    if task_is_muted task then (unmute_task task; true)
+    else (mute_task task; false)
+  )
+;;
+
+# Top-left pad: kick/snare. Next pad: hi-hats.
+Launchpad.setup [|task_pad kick_snare_task, task_pad hihat_task|];

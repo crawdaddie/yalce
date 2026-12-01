@@ -19,6 +19,7 @@ typedef struct {
 
 typedef struct {
   AudioRenderOp *ops;
+  Node *record_source;
   int len;
   int capacity;
   unsigned built_generation;
