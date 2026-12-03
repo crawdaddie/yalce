@@ -1,0 +1,42 @@
+open libs/audio_jit/DSP;
+open libs/audio_jit/Konsequent;
+
+let bpm = 160.;
+let beat = 60. / bpm;
+let note_length = beat * 4.;
+
+let bass = @Audio fn hz gate ->
+  let wobble = sin_osc (1. / (beat * 16.)) |> scale_bp 0. 1.;
+  let wave = Konsequent.saw + wobble * 0.12;
+  let first = Konsequent.drift hz 0.6;
+  let second = Konsequent.drift (hz * 1.006) 0.6;
+
+  # Opposing detune lets the saws beat slowly across the stereo field.
+  let source = Konsequent.osc (first * ~[0.99, 1.01]) wave
+    + Konsequent.osc (second * ~[1.01, 0.99]) (wave + 0.04) * 0.8;
+
+  let growl = source
+    |> Konsequent.filter (350. + wobble * wobble * 1800.)
+      0.45 1. Konsequent.db24
+    |> Filter.hpf 110. 0.707
+    # |> Filter.lpf (lfnoise 1 600 1000) 1. 
+    ;
+
+  let vowel = growl |> Filter.bpf (450. + wobble * 900.) 2.;
+
+  let body = growl * 0.9 + vowel * 0.35
+    |> Filter.notch (700. + wobble * 1400.) 1.5;
+
+  # Keep the sub centered and outside the driven, moving filters.
+  let sub = Konsequent.sub (hz * 2.) |> Filter.lpf 90. 0.707;
+  let envelope = adsr 0.06 0.4 0.9 0.3 gate;
+  (body * 0.55 + sub * 0.3) * envelope * 0.65
+;;
+
+let demo = @Audio fn () ->
+  let clock = trig (1. / note_length);
+  let hz = arr_seq [|55., 49., 65.4064, 41.2034|] clock |> lag 0.12;
+  let gate = rect (note_length * 0.95) clock;
+  bass hz gate
+;;
+demo () |> play_node;

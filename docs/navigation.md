@@ -36,3 +36,9 @@ Practical code examples and patterns.
 ### [Audio Engine](audio_engine.md)
 Real-time audio synthesis and processing.
 
+### [Audio2 Oversampling Design](audio2_oversampling.md)
+Fixed 2x synth compilation, nested rate boundaries and required checks.
+
+### [Lazy Synth Compilation Design](lazy_synth_compilation.md)
+Compile constructed synths and their dependencies on demand.
+

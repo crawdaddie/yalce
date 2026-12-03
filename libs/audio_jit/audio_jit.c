@@ -230,6 +230,7 @@ typedef struct MirAudioSynthBuildCtx {
   const char *name;
   int num_inputs; /* Source arity, including resources. */
   int signal_count;
+  int output_lanes;
   AudioParam *params;
   const char **param_names;
   Ast **capture_asts;
@@ -264,6 +265,7 @@ typedef struct MirAudioSynthSymbol {
   MirAudioSynthMetadata metadata;
   int num_inputs; /* Source arity, including resources. */
   int signal_count;
+  int output_lanes;
   AudioParam *params;
   const char **param_names; /* Ctor param names, num_inputs entries. */
   Ast **capture_asts;
@@ -3565,6 +3567,40 @@ static const AudioBuiltin audio_builtins[] = {
      .arg_order = NULL,
      .kernel_argc = 0},
 
+    {.name = "ks_osc",
+     .source_argc = 3,
+     .kernel_symbol = "ylc_audio_ks_osc_kernel",
+     .emit = audio_builtin_emit_num_state,
+     .state_size = sizeof(KsOscState),
+     .state_align = __alignof__(KsOscState),
+     .state_name = "ks_osc.state",
+     .lane_expand_mask = AUDIO_ARG_MASK(0) | AUDIO_ARG_MASK(1) | AUDIO_ARG_MASK(2),
+     .arg_order = NULL,
+     .kernel_argc = 3},
+
+    {.name = "ks_ladder",
+     .source_argc = 4,
+     .kernel_symbol = "ylc_audio_ks_ladder_kernel",
+     .emit = audio_builtin_emit_num_state,
+     .state_size = sizeof(KsLadderState),
+     .state_align = __alignof__(KsLadderState),
+     .state_name = "ks_ladder.state",
+     .lane_expand_mask = AUDIO_ARG_MASK(0) | AUDIO_ARG_MASK(1) |
+                         AUDIO_ARG_MASK(2) | AUDIO_ARG_MASK(3),
+     .arg_order = NULL,
+     .kernel_argc = 4},
+
+    {.name = "ks_sub",
+     .source_argc = 1,
+     .kernel_symbol = "ylc_audio_ks_sub_kernel",
+     .emit = audio_builtin_emit_num_state,
+     .state_size = sizeof(KsOscState),
+     .state_align = __alignof__(KsOscState),
+     .state_name = "ks_sub.state",
+     .lane_expand_mask = AUDIO_ARG_MASK(0),
+     .arg_order = NULL,
+     .kernel_argc = 1},
+
     {.name = "phasor_sinc",
      .source_argc = 2,
      .kernel_symbol = "ylc_audio_phasor_retrig_kernel",
@@ -6451,6 +6487,7 @@ audio_mir_make_synth_symbol(MirArena *arena, MirAudioSynthBuildCtx *ctx,
           },
       .num_inputs = ctx->num_inputs,
       .signal_count = ctx->signal_count,
+      .output_lanes = ctx->output_lanes,
       .params = ctx->params,
       .param_names = ctx->param_names,
       .capture_asts = ctx->capture_asts,
@@ -7908,6 +7945,7 @@ static void audio_mir_emit_kernel(AudioCompileCtx *audio) {
     AudioValue value =
         audio_mir_expr(audio, audio->lambda->data.AST_LAMBDA.body);
     kernel_value = value.value;
+    audio->bundle->output_lanes = audio_mir_value_lane_count(value);
     if (value.type) {
       audio_mir_set_fn_return_type(audio->arena, audio->kernel_fn, value.type);
     }
@@ -8496,6 +8534,35 @@ static MirValueId audio_mir_nested_synth_state(AudioCompileCtx *audio,
   return state;
 }
 
+/* Pass stereo inputs together; broadcast a mono value across their channels. */
+static MirValueId audio_mir_synth_arg(AudioCompileCtx *audio, Ast *origin,
+                                     AudioValue value, int lane, Type *formal) {
+  if (!audio_mir_is_tuple_type(formal)) {
+    return audio_mir_lane_as_formal(audio, origin, value, lane, formal);
+  }
+  if (types_equal(formal, value.type)) {
+    return value.value;
+  }
+
+  int channels = formal->data.T_CONS.num_args;
+  int lanes = audio_mir_value_lane_count(value);
+  if (lanes != 1 && lanes != channels) {
+    fprintf(stderr, "audio_jit: stereo input has incompatible channels\n");
+    return MIR_NO_VALUE;
+  }
+
+  MirValueIdVec values = {0};
+  for (int i = 0; i < channels; i++) {
+    MirValueId sample = audio_mir_lane_as_formal(
+        audio, origin, value, i, formal->data.T_CONS.args[i]);
+    if (sample == MIR_NO_VALUE) {
+      return MIR_NO_VALUE;
+    }
+    mir_value_id_vec_push(audio->arena, &values, sample);
+  }
+  return mir_tuple(audio->kernel_builder, formal, origin, values);
+}
+
 static AudioValue
 audio_mir_apply_audio_synth(AudioCompileCtx *audio, Ast *origin,
                             MirAudioSynthSymbol *synth, AudioValue *bound_args,
@@ -8552,10 +8619,16 @@ audio_mir_apply_audio_synth(AudioCompileCtx *audio, Ast *origin,
     call_values[capture_count + bound_arg_count + i] = args[i];
   }
 
-  int lanes =
-      call_value_count ? audio_mir_max_lanes(call_values, call_value_count) : 1;
-  if (lanes <= 0) {
-    return AUDIO_VALUE_NULL;
+  int lanes = 1;
+  for (size_t i = 0; i < call_value_count; i++) {
+    int count = audio_mir_value_lane_count(call_values[i]);
+    if (count <= 0) {
+      return AUDIO_VALUE_NULL;
+    }
+    Type *formal = synth->kernel_fn->params.items[i + 4].type;
+    if (!audio_mir_is_tuple_type(formal) && count > lanes) {
+      lanes = count;
+    }
   }
 
   MirValueId node =
@@ -8613,7 +8686,7 @@ audio_mir_apply_audio_synth(AudioCompileCtx *audio, Ast *origin,
                          ? synth->kernel_fn->params.items[i + 4].type
                          : audio_mir_value_lane_type(call_values[i], lane);
       args[i + 4] =
-          audio_mir_lane_as_formal(audio, origin, call_values[i], lane, formal);
+          audio_mir_synth_arg(audio, origin, call_values[i], lane, formal);
       if (args[i + 4] == MIR_NO_VALUE) {
         return AUDIO_VALUE_NULL;
       }
@@ -8628,6 +8701,23 @@ audio_mir_apply_audio_synth(AudioCompileCtx *audio, Ast *origin,
     if (lanes == 1) {
       if (origin->tag == AST_APPLICATION) {
         origin->type = result_type;
+      }
+      /* Restore channel lanes without splitting ordinary data tuples. */
+      if (synth->output_lanes > 1) {
+        int channels = synth->output_lanes;
+        MirValueId *values = audio_mir_alloc_lane_values(audio, channels);
+        if (!values) {
+          return AUDIO_VALUE_NULL;
+        }
+        for (int i = 0; i < channels; i++) {
+          values[i] = mir_tuple_get(builder, result_type->data.T_CONS.args[i],
+                                    origin, sample, (size_t)i);
+          if (values[i] == MIR_NO_VALUE) {
+            return AUDIO_VALUE_NULL;
+          }
+        }
+        return audio_mir_multi_value(audio, origin, result_type, values,
+                                      channels);
       }
       return audio_mir_wrap_mir_value(audio, origin, result_type, sample);
     }

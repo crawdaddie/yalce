@@ -6,6 +6,7 @@ type PatternCtx = (bpm: Double, spl: Double, logical_time: Double);
 # ;;
 
 let every = fn ds: (List of Double) ->
+# let every = fn ds ->
   ds |> iter |> cor_loop
 ;;
 

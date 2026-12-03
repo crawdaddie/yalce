@@ -1,0 +1,79 @@
+# SPDX-License-Identifier: MPL-2.0
+# Copyright (C) 2026 swtdr34mz (KONSEQUENT 73)
+# Adapted from dsp/konsequent.c, 70299fd51df7f97b08dc21bb4a40802d88d1f2c7.
+# https://github.com/swtdr34mz-afk/Konsequent-37
+
+open DSP;
+import std/Math;
+
+# VCOs/sub use internal 2x oversampling and the source's half-band decimator.
+# shortcut: host-rate filter/drive; add internal oversampling when higher filter quality is needed.
+# Core VCO/sub, ladder and MULTIDRIVE; no keyboard, envelopes or mixer feedback.
+# Hard sync retains the source's reset; its discontinuity has no extra BLEP.
+# Open with: open libs/audio_jit/Konsequent;
+# Konsequent.osc 110. 0.4 |> Konsequent.filter 800. 0.5 0.3 Konsequent.db24
+let Konsequent = module () ->
+  let triangle = 0.;
+  let saw = 1. / 3.;
+  let square = 2. / 3.;
+  let pulse = 1.;
+  let db6 = 0.;
+  let db12 = 1.;
+  let db18 = 2.;
+  let db24 = 3.;
+
+  let ks_osc = extern fn Double -> Double -> Double -> Double;
+  let ks_sub = extern fn Double -> Double;
+
+  # Wave 0..1: triangle -> saw -> square -> narrow pulse. Frequency in Hz.
+  let osc = @Audio fn hz wave -> ks_osc hz wave 0.;;
+  # Master Hz must match OSC 1 for a shared reset phase.
+  let sync_osc = @Audio fn master hz wave -> ks_osc hz wave master;;
+  let sub = @Audio fn hz -> ks_sub hz;;
+
+  # Two smoothing stages reproduce the source's slow pitch wander.
+  let drift = @Audio fn hz amount ->
+    let state = [|0., 0.|];
+    let coefficient = Math.min 1. (2. * Math.PI * 0.6 * spf);
+    let first = state[0] + (white () * 7. - state[0]) * coefficient;
+    let second = state[1] + (first - state[1]) * coefficient;
+    state[0] := first;
+    state[1] := second;
+    hz * Math.pow 2. (second * 0.02 * Math.clamp 0. 1. amount)
+  ;;
+
+  # Retain the source's rational saturator; Math.tanh has a different response.
+  let soft = fn input ->
+    let x = Math.clamp -3. 3. input;
+    let squared = x * x;
+    x * (27. + squared) / (27. + 9. * squared)
+  ;;
+
+  # Amount 0..1: asymmetric OTA, then the harder FET stage above 0.45.
+  let multidrive = @Audio fn amount input ->
+    let drive = Math.clamp 0. 1. amount;
+    if drive <= 0.0005 then input else (
+      let gain = 1. + drive * drive * 12.;
+      let ota = soft (input * gain + 0.2 * drive) - soft (0.2 * drive);
+      let fet = if drive <= 0.45 then ota else (
+        let blend = (drive - 0.45) / 0.55;
+        let y = ota * (1. + blend * 6.);
+        let squared = y * y;
+        let hard = y / Math.pow (1. + squared * squared) 0.25;
+        ota + (hard - ota) * blend
+      );
+      fet * Math.pow (0.6 / soft (0.6 * gain)) 1.4
+    )
+  ;;
+
+  # Cutoff Hz, resonance 0..1, slope db6/db12/db18/db24, input.
+  let ks_ladder = extern fn Double -> Double -> Double -> Double -> Double;
+  let lowpass = @Audio fn cutoff resonance slope input ->
+    ks_ladder cutoff resonance slope input
+  ;;
+
+  # Source signal chain after the mixer; drive follows the ladder.
+  let filter = @Audio fn cutoff resonance drive slope input ->
+    lowpass cutoff resonance slope input |> multidrive drive
+  ;;
+;

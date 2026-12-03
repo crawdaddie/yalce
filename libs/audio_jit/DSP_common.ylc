@@ -475,7 +475,7 @@ let limiter = extern fn Double -> Double -> Double -> Double;
 # Mono nonlinear comb. Delay seconds (clamped to one sample..50 ms), signed
 # feedback, input drive, damping cutoff Hz, input. Saturation bounds the loop.
 let nonlinear_comb = @Audio fn time feedback drive cutoff inp ->
-  let max_delay = 0.1;
+  let max_delay = 0.05;
   let dt = Math.clamp spf max_delay time;
   let damping = Math.clamp 20. (0.5 / spf) cutoff;
   delay_proc (fn w buffer x ->

@@ -39,6 +39,144 @@ static inline double audio_jit_clamp(double value, double lo, double hi) {
   return value;
 }
 
+/* SPDX-License-Identifier: MPL-2.0
+ * Copyright (C) 2026 swtdr34mz (KONSEQUENT 73)
+ * Adapted from dsp/konsequent.c, 70299fd51df7f97b08dc21bb4a40802d88d1f2c7.
+ * https://github.com/swtdr34mz-afk/Konsequent-37 */
+static double ks_blep(double t, double dt) {
+  if (t < dt) {
+    t /= dt;
+    return t + t - t * t - 1.;
+  }
+  if (t > 1. - dt) {
+    t = (t - 1.) / dt;
+    return t * t + t + t + 1.;
+  }
+  return 0.;
+}
+
+static double ks_blamp(double t, double dt) {
+  if (t < dt) {
+    t = t / dt - 1.;
+    return -t * t * t / 3.;
+  }
+  if (t > 1. - dt) {
+    t = (t - 1.) / dt + 1.;
+    return t * t * t / 3.;
+  }
+  return 0.;
+}
+
+static double ks_pulse(double phase, double dt, double width) {
+  double q = phase + 1. - width;
+  q -= floor(q);
+  return (phase < width ? 1. : -1.) + ks_blep(phase, dt) -
+         ks_blep(q, dt) - (2. * width - 1.);
+}
+
+static double ks_soft(double x) {
+  x = audio_jit_clamp(x, -3., 3.);
+  double squared = x * x;
+  return x * (27. + squared) / (27. + 9. * squared);
+}
+
+/* Host-rate ladder; all four stages run even when an earlier output is selected. */
+double ylc_audio_ks_ladder_kernel(KsLadderState *state, double spf,
+                                 double cutoff, double resonance,
+                                 double slope, double input) {
+  const int stages = KS_LADDER_STAGES;
+  double hz = audio_jit_clamp(cutoff, 8., 0.42 / spf);
+  double g = 1. - exp(-2. * M_PI * hz * spf);
+  double res = 1.45 * audio_jit_clamp(resonance, 0., 1.);
+  double feedback = 0.5 * (state->y[stages - 1] + state->feedback);
+  state->feedback = state->y[stages - 1];
+  double excitation = input * 0.36;
+  double stage = ks_soft(excitation * (1. + 1.2 * res) -
+                         4. * res * (feedback - 0.22 * excitation));
+  for (int i = 0; i < stages; i++) {
+    state->y[i] += g * (stage - state->ty[i]);
+    state->ty[i] = stage = ks_soft(state->y[i]);
+  }
+  int output = (int)audio_jit_clamp(slope, 0., stages - 1);
+  return state->y[output] * (1. + 0.55 * res) * (output == 0 ? 0.85 : 1.);
+}
+
+/* The source's 2x polyphase half-band decimator keeps aliases out of the graph. */
+static double ks_down(KsOscState *state, double in0, double in1) {
+  static const double coefficients[KS_HB_STAGES] = {
+    0.035572986325, 0.132792135946, 0.268223042129, 0.415490782908,
+    0.554392021337, 0.674172987728, 0.772192382352, 0.850958174092,
+    0.915586680728, 0.972370292771
+  };
+  double branch[KS_OVERSAMPLE] = {in1, in0};
+  for (int i = 0; i < KS_HB_STAGES; i++) {
+    int lane = i % KS_OVERSAMPLE;
+    double input = branch[lane];
+    double output = (input - state->hb_y[i]) * coefficients[i] + state->hb_x[i];
+    state->hb_x[i] = input;
+    state->hb_y[i] = output;
+    branch[lane] = output;
+  }
+  return 0.5 * (branch[0] + branch[1]);
+}
+
+/* Keep the source's morph, ramp curvature and 15 kHz edge rounding. */
+static double ks_osc_tick(KsOscState *state, double spf, double freq,
+                          double wave, double master) {
+  const double third = 1. / 3.;
+  const double max_step = 0.45;
+  const double edge_hz = 15000.;
+  double dt = audio_jit_clamp(freq * spf, 0., max_step);
+  wave = audio_jit_clamp(wave, 0., 1.);
+  double p = state->phase;
+  double width = wave < 2. * third ? 0.5 : 0.5 - 0.44 * (wave - 2. * third) * 3.;
+  double saw = 2. * p - 1. - ks_blep(p, dt);
+  saw += 0.07 * (saw * saw - 0.3333);
+  double square = ks_pulse(p, dt, width) * 0.85;
+  double h = p + 0.5;
+  h -= floor(h);
+  double tri = 1. - 4. * fabs(p - 0.5) +
+               4. * dt * (ks_blamp(p, dt) - ks_blamp(h, dt));
+  double sample = square;
+  if (wave < third) {
+    sample = audio_jit_lerp(tri, saw, wave * 3.);
+  } else if (wave < 2. * third) {
+    sample = audio_jit_lerp(saw, square, (wave - third) * 3.);
+  }
+  state->edge += (sample - state->edge) * (1. - exp(-2. * M_PI * edge_hz * spf));
+
+  state->phase += dt;
+  state->phase -= floor(state->phase);
+  double master_dt = audio_jit_clamp(master * spf, 0., max_step);
+  state->master += master_dt;
+  if (state->master >= 1.) {
+    state->master -= 1.;
+    state->phase = state->master / master_dt * dt;
+  }
+  return state->edge;
+}
+
+double ylc_audio_ks_osc_kernel(KsOscState *state, double spf, double freq,
+                              double wave, double master) {
+  double inner_spf = spf / KS_OVERSAMPLE;
+  double first = ks_osc_tick(state, inner_spf, freq, wave, master);
+  double second = ks_osc_tick(state, inner_spf, freq, wave, master);
+  return ks_down(state, first, second);
+}
+
+/* Input is the main oscillator's Hz; the sub runs one octave below it. */
+double ylc_audio_ks_sub_kernel(KsOscState *state, double spf, double freq) {
+  const double max_step = 0.45;
+  double dt = audio_jit_clamp(freq * spf / KS_OVERSAMPLE, 0., max_step) * 0.5;
+  double samples[KS_OVERSAMPLE];
+  for (int i = 0; i < KS_OVERSAMPLE; i++) {
+    samples[i] = ks_pulse(state->phase, dt, 0.5);
+    state->phase += dt;
+    state->phase -= floor(state->phase);
+  }
+  return ks_down(state, samples[0], samples[1]);
+}
+
 static inline double audio_jit_curve_interp(double t, double y0, double y1,
                                             double curve) {
   t = audio_jit_clamp(t, 0.0, 1.0);

@@ -288,6 +288,10 @@ DEC_INT         0|[1-9](_?[0-9])*
 
 .               { char err[64]; snprintf(err, sizeof(err), "Unknown character: %s", yytext); yyerror(err); }
 %%
+void lexer_reset(void) {
+    BEGIN(INITIAL);
+}
+
 int yywrap(void) {
     return 1;
 }

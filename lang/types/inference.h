@@ -70,6 +70,14 @@ TypeList *free_vars_env(TypeList *acc, TypeEnv *env);
 
 Type *extract_member_from_sum_type(Type *cons, Ast *id);
 Type *extract_member_from_sum_type_idx(Type *cons, Ast *id, int *idx);
+enum { TYPE_ERROR_MESSAGE_SIZE = 1024 };
+
+typedef struct {
+  Ast *site;
+  char message[TYPE_ERROR_MESSAGE_SIZE];
+} type_error_info;
+
+const type_error_info *type_last_error(void);
 void *type_error(Ast *ast, const char *fmt, ...);
 
 Constraint *merge_constraints(Constraint *list1, Constraint *list2);

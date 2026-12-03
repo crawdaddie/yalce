@@ -46,6 +46,11 @@ static bool occurs_in(int var_id, Type *type);
 static Type *infer_expr_inner(Ast *ast, TICtx *ctx);
 
 static FILE *err_stream;
+static type_error_info last_error;
+
+const type_error_info *type_last_error(void) {
+  return &last_error;
+}
 
 // Innermost expression currently being inferred; stamped onto every new
 // constraint so a solve failure can point at the culprit's source line.
@@ -623,6 +628,7 @@ Type *apply_solution(Type *raw, Solution *solved) {
 // 4. Apply substitution to the result type
 // 5. Finalize AST annotations
 Type *infer(Ast *ast, TICtx *ctx) {
+  last_error = (type_error_info){0};
   err_stream = stderr;
   Type *raw = infer_expr(ast, ctx);
   if (!raw) {
@@ -2321,6 +2327,25 @@ static int unify_types(Type *t1, Type *t2, Subst *subst, Subst **out) {
   return 1;
 }
 
+static Ast *call_error_site(Ast *ast) {
+  if (!ast || ast->tag != AST_APPLICATION) {
+    return ast;
+  }
+
+  Ast *fn = ast->data.AST_APPLICATION.function;
+  if (!fn->type || fn->type->kind != T_FN) {
+    return ast;
+  }
+
+  size_t arity = fn_type_args_len(fn->type);
+  if (ast->data.AST_APPLICATION.len <= arity) {
+    return ast;
+  }
+
+  // Argument order includes the value appended by |>.
+  return ast->data.AST_APPLICATION.args + arity;
+}
+
 Subst *solve_constraints(Constraint *constraints) {
   Subst *subst = subst_table_create(type_var_counter);
 
@@ -2331,16 +2356,31 @@ Subst *solve_constraints(Constraint *constraints) {
     Subst *new_subst = NULL;
     if (unify_types(c->data.EQUALITY.left, c->data.EQUALITY.right, subst,
                     &new_subst) != 0) {
+      Ast *site = call_error_site(c->site);
+      // Preserve the cause before enclosing bindings report cascading errors.
+      if (!last_error.message[0]) {
+        char *left = type_to_string_dynamic(
+            apply_subst_to_type(subst, c->data.EQUALITY.left));
+        char *right = type_to_string_dynamic(
+            apply_subst_to_type(subst, c->data.EQUALITY.right));
+        last_error.site = site;
+        snprintf(last_error.message, sizeof(last_error.message),
+                 "%scannot unify %s with %s",
+                 site != c->site ? "extra argument: " : "",
+                 left ? left : "?", right ? right : "?");
+        free(left);
+        free(right);
+      }
       // The pair is printed post-substitution so tvars show their inferred
       // types: e.g. `Type Error at f.ylc 3:7: <source> / cannot unify ...`.
       if (err_stream) {
-        loc_info *loc = c->site ? c->site->loc_info : NULL;
+        loc_info *loc = site ? site->loc_info : NULL;
         if (loc && loc->src_file && loc->src_content) {
           // Source next to the location; the caret pads past the header.
           int header_len =
               fprintf(err_stream, "Type Error at %s %d:%d: ", loc->src_file,
                       loc->line, loc->col);
-          print_source_caret(c->site, header_len);
+          print_source_caret(site, header_len);
         } else {
           fprintf(err_stream, "Type Error: ");
         }
@@ -2473,6 +2513,13 @@ Type *apply_subst_to_type(Subst *subst, Type *t) {
 
 void *type_error(Ast *ast, const char *fmt, ...) {
   va_list args;
+  if (!last_error.message[0]) {
+    last_error.site = ast;
+    va_start(args, fmt);
+    vsnprintf(last_error.message, sizeof(last_error.message), fmt, args);
+    va_end(args);
+  }
+
   va_start(args, fmt);
   fprintf(stderr, "Type Error: ");
   vfprintf(stderr, fmt, args);

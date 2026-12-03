@@ -26,6 +26,7 @@
 #define LSP_SYMBOL_KIND_NAMESPACE 3
 #define LSP_SYMBOL_KIND_OPERATOR 25
 
+#define LSP_DIAGNOSTIC_ERROR 1
 #define LSP_SYNC_FULL 1
 #define LSP_INVALID_REQUEST -32600
 #define LSP_INVALID_PARAMS -32602
@@ -42,6 +43,7 @@ typedef struct document {
   bool typecheck_ok;
   bool analysis_dirty;
   parse_error_info parse_error;
+  type_error_info type_error;
   struct document *next;
 } document;
 
@@ -2520,6 +2522,8 @@ static void analyze_doc(document *doc) {
   initialize_builtin_types();
   reset_type_var_counter();
   parse_doc(doc);
+  doc->type_error = (type_error_info){0};
+  doc->type_env = NULL;
   doc->analysis_dirty = false;
 
   if (!doc->root) {
@@ -2530,6 +2534,7 @@ static void analyze_doc(document *doc) {
 
   ctx.err_stream = stderr;
   if (!infer(doc->root, &ctx)) {
+    doc->type_error = *type_last_error();
     doc->typecheck_ok = false;
     return;
   }
@@ -2662,7 +2667,8 @@ static struct json_object *syntax_diagnostic_to_json(document *doc) {
 
   diagnostic = json_object_new_object();
   json_object_object_add(diagnostic, "range", range_to_json(&range));
-  json_object_object_add(diagnostic, "severity", json_object_new_int(1));
+  json_object_object_add(diagnostic, "severity",
+                         json_object_new_int(LSP_DIAGNOSTIC_ERROR));
   json_object_object_add(diagnostic, "source", json_object_new_string("ylc"));
 
   if (doc->parse_error.near_text[0] != '\0') {
@@ -2679,6 +2685,34 @@ static struct json_object *syntax_diagnostic_to_json(document *doc) {
   return diagnostic;
 }
 
+static struct json_object *type_diagnostic_to_json(document *doc) {
+  if (!doc->type_error.message[0]) {
+    return NULL;
+  }
+
+  loc_info *loc = doc->type_error.site ? doc->type_error.site->loc_info : NULL;
+  if (loc && loc->src_file && strcmp(loc->src_file, doc->path) != 0) {
+    return NULL;
+  }
+
+  int line = loc && loc->line > 0 ? loc->line : 1;
+  int col = loc && loc->col > 0 ? loc->col : 1;
+  source_range range = {
+      .start_line = line,
+      .start_col = col,
+      .end_line = line,
+      .end_col = loc && loc->col_end >= col ? loc->col_end + 1 : col + 1,
+  };
+  struct json_object *diagnostic = json_object_new_object();
+  json_object_object_add(diagnostic, "range", range_to_json(&range));
+  json_object_object_add(diagnostic, "severity",
+                         json_object_new_int(LSP_DIAGNOSTIC_ERROR));
+  json_object_object_add(diagnostic, "source", json_object_new_string("ylc"));
+  json_object_object_add(diagnostic, "message",
+                         json_object_new_string(doc->type_error.message));
+  return diagnostic;
+}
+
 static void publish_diagnostics(document *doc) {
   struct json_object *params = json_object_new_object();
   struct json_object *diagnostics = json_object_new_array();
@@ -2686,6 +2720,11 @@ static void publish_diagnostics(document *doc) {
 
   if (syntax_diagnostic) {
     json_object_array_add(diagnostics, syntax_diagnostic);
+  } else {
+    struct json_object *type_diagnostic = type_diagnostic_to_json(doc);
+    if (type_diagnostic) {
+      json_object_array_add(diagnostics, type_diagnostic);
+    }
   }
 
   json_object_object_add(params, "uri", json_object_new_string(doc->uri));
@@ -2844,6 +2883,13 @@ static void handle_did_close(lsp_server *server, struct json_object *params) {
     return;
   }
 
+  document *doc = find_doc(server, uri);
+  if (doc) {
+    // Clear queued diagnostics before a detached client shuts down.
+    doc->parse_error = (parse_error_info){0};
+    doc->type_error = (type_error_info){0};
+    publish_diagnostics(doc);
+  }
   remove_doc(server, uri);
 }
 

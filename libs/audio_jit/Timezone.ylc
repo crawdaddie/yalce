@@ -1,0 +1,771 @@
+# SPDX-License-Identifier: MPL-2.0
+# Copyright (C) 2026 swtdr34mz (TIMEZONE)
+# YLC adaptation of dsp/timezone.c, revision c50c3dc07f25bd7d2e68cc11b45b1e5b323f5e60.
+# https://github.com/swtdr34mz-afk/TIMEZONE
+
+open DSP;
+import std/Math;
+
+# Wet-only stereo output; *_stereo also accepts stereo input. Keep one node per bus.
+# Open with: open libs/audio_jit/Timezone;
+# let room = Timezone.cosmic 8. 0.5 0.6 0.3 0. 0. |> play_node;
+# note ~> room;
+# set_input_scalar room 4 1.; # Freeze; set 0. to release.
+# source |> Timezone.reverse_tail 3. 1. |> Timezone.glitch_tail 0.5 0.
+# Timezone.shimmer 8. 0.5 0.6 0.3 0.8 0. source
+# stereo_source |> Timezone.cosmic2_stereo 8. 0.5 0.6 0.3 0.
+# stereo_source |> Timezone.cosmic_moving_stereo 8. 0.5 0.6 1. 4. 8. 2. 10. 0.
+#
+# shortcut: host-rate processing; add an inner-rate graph wrapper for oversampling.
+# Unit room sizes and default KLAR density; no era converters or pedal controls.
+# Native allpasses/pitch shifter and RNG differ from TIMEZONE; not sample-identical.
+type Stereo = Double;
+
+let Timezone = module () ->
+  let plate_rate = 29761.;
+  let matrix_gain = 0.25; # 1/sqrt(16).
+  let density = 0.6; # KLAR's default X.
+  let cosmic_makeup = 4.; # Match hall's wet level, outside the feedback loop.
+  let cosmic_mod_limit = 0.02; # At most 40 ms excursion inside the 250 ms buffer.
+
+  # Positive sample indices need an integer-returning libc function.
+  let llround = extern fn Double -> Uint64;
+  let u64_to_int = extern fn Uint64 -> Int;
+  let sample_index = fn value -> llround value |> u64_to_int;;
+
+  # Hermite interpolation retains the source's moving-delay response.
+  let tap = fn buffer: (Array of Double) write: (Int) frames: (Double) ->
+    let capacity = array_size buffer;
+    let distance = Math.max 1. frames;
+    let whole = Math.floor distance;
+    let fraction = distance - whole;
+    let index = (write + capacity - sample_index whole) % capacity;
+    let xm1 = buffer[(index + 1) % capacity];
+    let x0 = buffer[index];
+    let x1 = buffer[(index + capacity - 1) % capacity];
+    let x2 = buffer[(index + capacity - 2) % capacity];
+    let c1 = 0.5 * (x1 - xm1);
+    let c2 = xm1 - 2.5 * x0 + 2. * x1 - 0.5 * x2;
+    let c3 = 0.5 * (x2 - xm1) + 1.5 * (x0 - x1);
+    ((c3 * fraction + c2) * fraction + c1) * fraction + x0
+  ;;
+
+  # Leave normal levels untouched; bound overloaded feedback loops.
+  let soft = fn x ->
+    let magnitude = if x < 0. then 0. - x else x;
+    if magnitude < 1.5 then x else (
+      let ceiling = 1.5 + 1.5 * Math.tanh ((magnitude - 1.5) / 1.5);
+      if x < 0. then 0. - ceiling else ceiling
+    )
+  ;;
+
+  let lp = @Audio fn hz x ->
+    let state = [| 0. |];
+    let coefficient = 1. - Math.exp (-2. * Math.PI * hz * spf);
+    let value = state[0] + coefficient * (x - state[0]);
+    state[0] := value;
+    value
+  ;;
+
+  let dc_block = @Audio fn x -> x - lp 4. x;;
+
+  # Three decay bands, split at 250 Hz and 3800 Hz as in TIMEZONE.
+  let bands = @Audio fn seconds rt low high hold x ->
+    let time = Math.clamp 0.2 60. rt;
+    let bass = 0.55 + 0.9 * Math.clamp 0. 1. low;
+    let treble = 0.12 + 0.88 * Math.min 1. (Math.clamp 0. 1. high * 1.3);
+    let exponent = -3. * seconds / time;
+    let mid_gain = Math.pow 10. exponent;
+    let low_gain = Math.pow 10. (exponent / bass);
+    let high_gain = Math.pow 10. (exponent / treble);
+    let value = mid_gain * x + (low_gain - mid_gain) * lp 250. x
+      + (high_gain - mid_gain) * (x - lp 3800. x);
+    value * (1. - hold) + x * hold
+  ;;
+
+  # A finite ramp reaches full freeze and rejects new excitation exactly.
+  let freeze_ramp = @Audio fn target ->
+    let state = [| 0. |];
+    let step = spf / 0.05;
+    let value = state[0] + Math.clamp (0. - step) step
+      (Math.clamp 0. 1. target - state[0]);
+    state[0] := value;
+    value
+  ;;
+
+  # The source's left/right input diffusion lengths, in seconds.
+  let diffuse = @Audio fn input ->
+    let gain = 0.35 + 0.4 * density;
+    input |> dl_allpass (~[0.00471, 0.00513]) 0.02 gain
+      |> dl_allpass (~[0.00359, 0.00317]) 0.02 gain
+      |> dl_allpass (~[0.01273, 0.01187]) 0.02 (gain * 0.85)
+      |> dl_allpass (~[0.00931, 0.00863]) 0.02 (gain * 0.85)
+  ;;
+
+  # Args: decay seconds, low/high 0..1, modulation 0..1, freeze 0..1, input.
+  let plate_tank = @Audio fn rt low high movement freeze input ->
+    let hold = freeze_ramp freeze;
+    let excursion = (2. + 16. * Math.clamp 0. 1. movement) / plate_rate;
+    let excitation = input * (1. - hold)
+      |> dl_allpass (142. / plate_rate) 0.02 (0.75 * (0.6 + 0.4 * density))
+      |> dl_allpass (107. / plate_rate) 0.02 (0.75 * (0.6 + 0.4 * density))
+      |> dl_allpass (379. / plate_rate) 0.02 (0.625 * (0.6 + 0.4 * density))
+      |> dl_allpass (277. / plate_rate) 0.02 (0.625 * (0.6 + 0.4 * density));
+    let feedback = [| 0., 0. |];
+    let previous_l = feedback[0];
+    let previous_r = feedback[1];
+    let counter = [| 0 |];
+    let write = counter[0];
+    let d1l = delay_line 0.2;
+    let d2l = delay_line 0.2;
+    let d1r = delay_line 0.2;
+    let d2r = delay_line 0.2;
+    let a2l = delay_line 0.2;
+    let a2r = delay_line 0.2;
+    let capacity = array_size d1l;
+    let next = (write + 1) % capacity;
+    let phase = phasor 0.9 * (2. * Math.PI);
+    let half_time = (672. + 4453. + 1800. + 3720.) / plate_rate;
+
+    let left = excitation + previous_r
+      |> dl_allpass (672. / plate_rate + excursion * (1. + Math.sin phase)) 0.04 -0.7;
+    d1l[write] := left;
+    let damp_l = tap d1l next (4453. / (plate_rate * spf))
+      |> bands half_time rt low high hold;
+    let ap_l = tap a2l write (Math.floor (1800. / (plate_rate * spf)));
+    let internal_l = damp_l + 0.5 * ap_l;
+    a2l[write] := internal_l;
+    d2l[write] := ap_l - 0.5 * internal_l;
+    feedback[0] := tap d2l next (3720. / (plate_rate * spf)) |> dc_block |> soft;
+
+    let right = excitation + previous_l
+      |> dl_allpass (908. / plate_rate + excursion * (1. + Math.cos (phase * 1.13))) 0.04 -0.7;
+    d1r[write] := right;
+    let damp_r = tap d1r next (4217. / (plate_rate * spf))
+      |> bands half_time rt low high hold;
+    let ap_r = tap a2r write (Math.floor (2656. / (plate_rate * spf)));
+    let internal_r = damp_r + 0.5 * ap_r;
+    a2r[write] := internal_r;
+    d2r[write] := ap_r - 0.5 * internal_r;
+    feedback[1] := tap d2r next (3163. / (plate_rate * spf)) |> dc_block |> soft;
+    counter[0] := next;
+
+    let left_out = tap d1r next (266. / (plate_rate * spf))
+      + tap d1r next (2974. / (plate_rate * spf))
+      - tap a2r next (1. + Math.floor (1913. / (plate_rate * spf)))
+      + tap d2r next (1996. / (plate_rate * spf))
+      - tap d1l next (1990. / (plate_rate * spf))
+      - tap a2l next (1. + Math.floor (187. / (plate_rate * spf)))
+      - tap d2l next (1066. / (plate_rate * spf));
+    let right_out = tap d1l next (353. / (plate_rate * spf))
+      + tap d1l next (3627. / (plate_rate * spf))
+      - tap a2l next (1. + Math.floor (1228. / (plate_rate * spf)))
+      + tap d2l next (2673. / (plate_rate * spf))
+      - tap d1r next (2111. / (plate_rate * spf))
+      - tap a2r next (1. + Math.floor (335. / (plate_rate * spf)))
+      - tap d2r next (121. / (plate_rate * spf));
+    ~[left_out, right_out] * (0.6 * 0.9)
+  ;;
+
+  # Strongest image sources in a 26 x 17 x 10 m room; microphones 1.2 m apart.
+  let early = @Audio fn input ->
+    let buffer = delay_line 0.15;
+    let counter = [| 0 |];
+    let write = counter[0];
+    let capacity = array_size buffer;
+    buffer[write] := input;
+    let taps_0 = [|
+      (0.025354041175452754, 0.4155036019618159),
+      (0.030698835065520895, -0.37636593889160758),
+      (0.028912096540043997, 0.31088191489988659),
+      (0.049431885382563767, -0.28295220737117777),
+      (0.052867346912784233, 0.27063367869241256),
+      (0.026297924514604349, -0.26765509213443917),
+      (0.031555199236639797, 0.24322529280242114),
+      (0.061215258217403062, -0.20068902423257051),
+      (0.061477868116977141, 0.20008685544126284),
+      (0.044550906522355098, -0.19845031065590932),
+      (0.064457208700449534, 0.19349990439595907),
+      (0.064719803370210521, -0.192940077088951),
+      (0.048532346534695764, 0.1878555540955556),
+      (0.067596052196263259, -0.18701372628582583),
+      (0.050077795082603994, 0.18404165065891337),
+      (0.053485359878587227, -0.17615608460545784),
+      (0.063613633514063794, 0.15625641306204802),
+      (0.066524259257282364, -0.15134323819599302),
+      (0.089688813018591176, 0.15131382242532082),
+      (0.10480103498033488, -0.13383751200133379),
+      (0.061774543333492103, 0.13081355485519042),
+      (0.062035485734070563, -0.13042600932017234),
+      (0.086350379000138977, 0.12776278625496471),
+      (0.064996579874828375, -0.1261839033891918),
+    |];
+    let out_0 = dsp_iter.array_fold (fn acc (seconds, gain) ->
+      acc + gain * tap buffer write (Math.floor (seconds / spf))
+    ) taps_0 0.;
+    let taps_1 = [|
+      (0.023953433683728129, 0.44913249715423625),
+      (0.029154702542839073, -0.40896855182508784),
+      (0.027412958731159884, 0.33727482787213869),
+      (0.046467483640828242, -0.31515865467827681),
+      (0.049902945171048707, 0.30143799505846114),
+      (0.024869928184746981, -0.28961911236304699),
+      (0.029990455201047643, 0.26448298074346827),
+      (0.058513466375241616, -0.22286132617779539),
+      (0.059181027852601015, 0.22117434766621052),
+      (0.042733065930687028, -0.21750590047622584),
+      (0.061492806958714001, 0.21552462911097806),
+      (0.061755401628474996, -0.2149010806235214),
+      (0.064631650454527734, 0.20830017524936981),
+      (0.046654196791124147, -0.20623389344403056),
+      (0.047113393340868469, 0.20498980928727964),
+      (0.050520958136851701, -0.19620668505625488),
+      (0.060649231772328269, 0.17404197473139929),
+      (0.063559857515546839, -0.16856956794096989),
+      (0.087427337388820747, 0.16751934196096424),
+      (0.098360502778308739, -0.15313971775178545),
+      (0.059071083992335037, 0.14527147893382703),
+      (0.059734450930947959, -0.1441855512578806),
+      (0.083385977258403451, 0.14230512003478529),
+      (0.06203217813309285, -0.14054652410618448),
+    |];
+    let out_1 = dsp_iter.array_fold (fn acc (seconds, gain) ->
+      acc + gain * tap buffer write (Math.floor (seconds / spf))
+    ) taps_1 0.;
+    counter[0] := (write + 1) % capacity;
+    ~[out_0, out_1]
+  ;;
+
+  let far = @Audio fn input ->
+    let buffer = delay_line 0.45;
+    let counter = [| 0 |];
+    let write = counter[0];
+    buffer[write] := input;
+    let taps_0 = [|
+      (0.077195882415616326, -0.55000000000000004),
+      (0.13550924358066133, 0.49000000000000005),
+      (0.22131759848860455, 0.43000000000000005),
+      (0.28269814344811411, -0.37000000000000005),
+      (0.35215923621734652, 0.31000000000000005),
+    |];
+    let out_0 = dsp_iter.array_fold (fn acc (seconds, gain) ->
+      acc + gain * tap buffer write (Math.floor (seconds / spf))
+    ) taps_0 0.;
+    let taps_1 = [|
+      (0.10561175748098983, -0.52000000000000002),
+      (0.18009560545552286, 0.46000000000000008),
+      (0.24069960236420063, -0.40000000000000002),
+      (0.32646337927248081, 0.34000000000000008),
+      (0.40371381389265737, 0.28000000000000003),
+    |];
+    let out_1 = dsp_iter.array_fold (fn acc (seconds, gain) ->
+      acc + gain * tap buffer write (Math.floor (seconds / spf))
+    ) taps_1 0.;
+    counter[0] := (write + 1) % array_size buffer;
+    ~[out_0, out_1]
+  ;;
+
+  # Args: room coordinate (0 hall, 1 cosmic), decay, low, high, mod, hold, stereo input.
+  let tank = @Audio fn room rt low high movement hold left_in right_in ->
+    let modulation = Math.clamp 0. 1. movement;
+    let depth = (0.0009 + room * 0.0019) * modulation;
+    let spinrate = (0.6 + 0.8 * modulation) * (1. - room)
+      + (0.35 + 0.5 * modulation) * room;
+    let wander = 0.35 + 0.2 * room;
+    let diffusion = (0.12 + 0.3 * density) * (1. - room) + (0.42 + 0.2 * density) * room;
+    let lines = [|
+      (delay_line 0.25, 0.0231300, 0.0473000, 0.0013100, 0.0071300),
+      (delay_line 0.25, 0.0264100, 0.0539000, 0.0017300, 0.0093700),
+      (delay_line 0.25, 0.0297100, 0.0611000, 0.0021100, 0.0117100),
+      (delay_line 0.25, 0.0330700, 0.0679000, 0.0025300, 0.0139300),
+      (delay_line 0.25, 0.0371300, 0.0737000, 0.0028700, 0.0160700),
+      (delay_line 0.25, 0.0411100, 0.0833000, 0.0031900, 0.0188900),
+      (delay_line 0.25, 0.0437300, 0.0911000, 0.0036100, 0.0211300),
+      (delay_line 0.25, 0.0479300, 0.1019000, 0.0040700, 0.0237100),
+      (delay_line 0.25, 0.0532900, 0.1093000, 0.0014900, 0.0082900),
+      (delay_line 0.25, 0.0599100, 0.1217000, 0.0019700, 0.0104300),
+      (delay_line 0.25, 0.0633700, 0.1319000, 0.0022900, 0.0129700),
+      (delay_line 0.25, 0.0671300, 0.1433000, 0.0027100, 0.0151100),
+      (delay_line 0.25, 0.0718300, 0.1571000, 0.0030700, 0.0175300),
+      (delay_line 0.25, 0.0790700, 0.1679000, 0.0034300, 0.0197900),
+      (delay_line 0.25, 0.0879100, 0.1817000, 0.0038900, 0.0223700),
+      (delay_line 0.25, 0.0973100, 0.1993000, 0.0043100, 0.0259100),
+    |];
+    let counter = [| 0 |];
+    let write = counter[0];
+    let first, _, _, _, _ = lines[0];
+    let capacity = array_size first;
+    # Fill persistent scratch arrays; map results would allocate on each sample.
+    let taps = array_fill_const 16 0.;
+    let scattered = array_fill_const 16 0.;
+    dsp_iter.array_foldi (fn i acc (buffer, hall, cosmic, _, _) ->
+      let seconds = hall + room * (cosmic - hall);
+      # shortcut: fixed independent LFO seeds; add source RNG state for identical modulation.
+      let spin = fm_op ((0.13 + 1.1 * (1. + hasher (Double i + 1.))) * spinrate) (Double i / 16.);
+      let drift = lfnoise (0.3 + 0.5 * (1. + hasher (Double i + 17.))) -1. 1.;
+      let motion = (1. - wander) * spin + wander * drift;
+      taps[i] := tap buffer write ((seconds + depth * (1. + motion)) / spf);
+      acc
+    ) lines 0.;
+    dsp_iter.array_foldi (fn i acc (_, hall, cosmic, hd, cd) ->
+      let seconds = hall + room * (cosmic - hall);
+      let diffuser_time = hd + room * (cd - hd);
+      scattered[i] := taps[i] |> bands (seconds + diffuser_time) rt low high hold
+        |> dl_allpass diffuser_time 0.03 diffusion;
+      acc
+    ) lines 0.;
+
+    # Rotate pairs, then apply the four Hadamard butterfly stages in place.
+    dsp_iter.int_fold (fn pair acc ->
+      let angle = 0.35 * fm_op (0.021 + 0.05 * (1. + hasher (Double pair + 33.))) (Double pair / 8.);
+      let cosine = Math.cos angle;
+      let sine = Math.sin angle;
+      let p = scattered[pair * 2];
+      let q = scattered[pair * 2 + 1];
+      scattered[pair * 2] := cosine * p - sine * q;
+      scattered[pair * 2 + 1] := sine * p + cosine * q;
+      acc
+    ) 8 0.;
+    dsp_iter.list_fold (fn acc stride ->
+      dsp_iter.int_fold (fn pair acc ->
+        let offset = pair % stride;
+        let base = (pair - offset) * 2 + offset;
+        let a = scattered[base];
+        let b = scattered[base + stride];
+        scattered[base] := a + b;
+        scattered[base + stride] := a - b;
+        acc
+      ) 8 acc
+    ) [1, 2, 4, 8] 0.;
+    dsp_iter.array_foldi (fn i acc (buffer, _, _, _, _) ->
+      let polarity = if i % 4 < 2 then 0.35 else -0.35;
+      let weight = if i % 8 < 4 then 1. else 0.8;
+      let excitation = if i % 2 == 0 then left_in else right_in;
+      buffer[write] := scattered[i] * matrix_gain + excitation * polarity * weight * (1. - hold)
+        |> dc_block |> soft;
+      acc
+    ) lines 0.;
+    counter[0] := (write + 1) % capacity;
+
+    let left = taps[0] - taps[1] + taps[2] + taps[3] - taps[4] + taps[5] - taps[6] - taps[7]
+      + taps[8] + taps[9] - taps[10] + taps[11] + taps[12] - taps[13] - taps[14] + taps[15];
+    let right = taps[0] + taps[1] - taps[2] + taps[3] + taps[4] - taps[5] - taps[6] + taps[7]
+      - taps[8] + taps[9] + taps[10] - taps[11] + taps[12] + taps[13] - taps[14] - taps[15];
+    ~[left, right] * matrix_gain
+  ;;
+
+  let hall = @Audio fn rt low high movement freeze input ->
+    let hold = freeze_ramp freeze;
+    let reflections = early input;
+    let excitation = diffuse input + reflections * 0.45;
+    let left_in = excitation * (~[1., 0.]) |> sum;
+    let right_in = excitation * (~[0., 1.]) |> sum;
+    (tank 0. rt low high movement hold left_in right_in + reflections * (0.55 * (1. - hold))) * 0.85
+  ;;
+
+  let cosmic_feed = @Audio fn rt input ->
+    let time = Math.clamp 0. 1. ((rt - 0.8) / 3.2);
+    let bloom = time * time * (3. - 2. * time);
+    let gain = 0.25 + 0.37 * bloom;
+    let dif = diffuse input;
+    let spread = dif
+      |> dl_allpass (~[0.0473, 0.0517]) 0.14 gain
+      |> dl_allpass (~[0.0719, 0.0673]) 0.14 gain
+      |> dl_allpass (~[0.0971, 0.1039]) 0.14 gain
+      |> dl_allpass (~[0.1273, 0.1311]) 0.14 gain;
+    spread * 0.55 + dif * 0.25 + far input * (0.35 * (0.3 + 0.7 * bloom))
+  ;;
+
+  let cosmic = @Audio fn rt low high movement freeze input ->
+    let hold = freeze_ramp freeze;
+    let excitation = cosmic_feed rt input;
+    let left_in = excitation * (~[1., 0.]) |> sum;
+    let right_in = excitation * (~[0., 1.]) |> sum;
+    tank 1. rt low high movement hold left_in right_in * (0.8 * cosmic_makeup)
+  ;;
+
+  # One delay line owns its buffer and damping; return raw and damped taps.
+  # shortcut: moving feedback adds one sample; use cosmic2's ordering for parity.
+  let cosmic_line = @Audio fn index seconds diffuser_time rt low high movement depth_scale speed_scale hold feedback input ->
+    let modulation = Math.clamp 0. 1. movement;
+    let depth = Math.min cosmic_mod_limit (0.0028 * modulation * Math.max 0. depth_scale);
+    let speed = Math.max 0. speed_scale;
+    let spinrate = (0.35 + 0.5 * modulation) * speed;
+    let values = [|0., 0.|];
+    delay_proc (fn write buffer x ->
+      let spin = fm_op ((0.13 + 1.1 * (1. + hasher (index + 1.))) * spinrate) (index / 16.);
+      # Changing noise speed mid-ramp can overshoot; keep reads inside the buffer.
+      let drift = lfnoise ((0.3 + 0.5 * (1. + hasher (index + 17.))) * speed) -1. 1.
+        |> Math.clamp -1. 1.;
+      let motion = 0.45 * spin + 0.55 * drift;
+      let value = tap buffer write ((seconds + depth * (1. + motion)) / spf);
+      values[0] := value;
+      values[1] := value |> bands (seconds + diffuser_time + spf) rt low high hold
+        |> dl_allpass diffuser_time 0.03 (0.42 + 0.2 * density);
+      feedback * matrix_gain + x * (1. - hold) |> dc_block |> soft
+    ) (delay_line 0.25) input;
+    ~[values[0], values[1]]
+  ;;
+
+  # Fixed Hadamard scattering; normalize at the delay writes.
+  let cosmic_hadamard = [|
+    1., 1., 1., 1., 1., 1., 1., 1., 1., 1., 1., 1., 1., 1., 1., 1.,
+    1., -1., 1., -1., 1., -1., 1., -1., 1., -1., 1., -1., 1., -1., 1., -1.,
+    1., 1., -1., -1., 1., 1., -1., -1., 1., 1., -1., -1., 1., 1., -1., -1.,
+    1., -1., -1., 1., 1., -1., -1., 1., 1., -1., -1., 1., 1., -1., -1., 1.,
+    1., 1., 1., 1., -1., -1., -1., -1., 1., 1., 1., 1., -1., -1., -1., -1.,
+    1., -1., 1., -1., -1., 1., -1., 1., 1., -1., 1., -1., -1., 1., -1., 1.,
+    1., 1., -1., -1., -1., -1., 1., 1., 1., 1., -1., -1., -1., -1., 1., 1.,
+    1., -1., -1., 1., -1., 1., 1., -1., 1., -1., -1., 1., -1., 1., 1., -1.,
+    1., 1., 1., 1., 1., 1., 1., 1., -1., -1., -1., -1., -1., -1., -1., -1.,
+    1., -1., 1., -1., 1., -1., 1., -1., -1., 1., -1., 1., -1., 1., -1., 1.,
+    1., 1., -1., -1., 1., 1., -1., -1., -1., -1., 1., 1., -1., -1., 1., 1.,
+    1., -1., -1., 1., 1., -1., -1., 1., -1., 1., 1., -1., -1., 1., 1., -1.,
+    1., 1., 1., 1., -1., -1., -1., -1., -1., -1., -1., -1., 1., 1., 1., 1.,
+    1., -1., 1., -1., -1., 1., -1., 1., -1., 1., -1., 1., 1., -1., 1., -1.,
+    1., 1., -1., -1., -1., -1., 1., 1., -1., -1., 1., 1., 1., 1., -1., -1.,
+    1., -1., -1., 1., -1., 1., 1., -1., -1., 1., 1., -1., 1., -1., -1., 1.,
+  |];
+
+  let cosmic_matrix = fn damped feedback ->
+    Reverb.matrix_vec_mul_double 16 16 cosmic_hadamard damped feedback
+  ;;
+
+  let cosmic_left = [|1., -1., 1., 1., -1., 1., -1., -1., 1., 1., -1., 1., 1., -1., -1., 1. |];
+  let cosmic_right = [|1., 1., -1., 1., 1., -1., -1., 1., -1., 1., 1., -1., 1., 1., -1., -1. |];
+
+  let cosmic_output = fn taps ->
+    let left = Reverb.vec_dot_double cosmic_left taps;
+    let right = Reverb.vec_dot_double cosmic_right taps;
+    (left, right)
+  ;;
+
+  # Same processing as cosmic, using Reverb's matrix and dot-product helpers.
+  let cosmic2_tank = @Audio fn rt low high movement hold left_in right_in ->
+    let room = 1.;
+    let modulation = Math.clamp 0. 1. movement;
+    let depth = (0.0009 + room * 0.0019) * modulation;
+    let spinrate = (0.6 + 0.8 * modulation) * (1. - room)
+      + (0.35 + 0.5 * modulation) * room;
+    let wander = 0.35 + 0.2 * room;
+    let diffusion = (0.12 + 0.3 * density) * (1. - room) + (0.42 + 0.2 * density) * room;
+    let lines = [|
+      (delay_line 0.25, 0.0231300, 0.0473000, 0.0013100, 0.0071300),
+      (delay_line 0.25, 0.0264100, 0.0539000, 0.0017300, 0.0093700),
+      (delay_line 0.25, 0.0297100, 0.0611000, 0.0021100, 0.0117100),
+      (delay_line 0.25, 0.0330700, 0.0679000, 0.0025300, 0.0139300),
+      (delay_line 0.25, 0.0371300, 0.0737000, 0.0028700, 0.0160700),
+      (delay_line 0.25, 0.0411100, 0.0833000, 0.0031900, 0.0188900),
+      (delay_line 0.25, 0.0437300, 0.0911000, 0.0036100, 0.0211300),
+      (delay_line 0.25, 0.0479300, 0.1019000, 0.0040700, 0.0237100),
+      (delay_line 0.25, 0.0532900, 0.1093000, 0.0014900, 0.0082900),
+      (delay_line 0.25, 0.0599100, 0.1217000, 0.0019700, 0.0104300),
+      (delay_line 0.25, 0.0633700, 0.1319000, 0.0022900, 0.0129700),
+      (delay_line 0.25, 0.0671300, 0.1433000, 0.0027100, 0.0151100),
+      (delay_line 0.25, 0.0718300, 0.1571000, 0.0030700, 0.0175300),
+      (delay_line 0.25, 0.0790700, 0.1679000, 0.0034300, 0.0197900),
+      (delay_line 0.25, 0.0879100, 0.1817000, 0.0038900, 0.0223700),
+      (delay_line 0.25, 0.0973100, 0.1993000, 0.0043100, 0.0259100),
+    |];
+    let counter = [| 0 |];
+    let write = counter[0];
+    let first, _, _, _, _ = lines[0];
+    let capacity = array_size first;
+    # Fill persistent scratch arrays; map results would allocate on each sample.
+    let taps = array_fill_const 16 0.;
+    let scattered = array_fill_const 16 0.;
+    let mixed = array_fill_const 16 0.;
+    dsp_iter.array_foldi (fn i acc (buffer, hall, cosmic, _, _) ->
+      let seconds = hall + room * (cosmic - hall);
+      # shortcut: fixed independent LFO seeds; add source RNG state for identical modulation.
+      let spin = fm_op ((0.13 + 1.1 * (1. + hasher (Double i + 1.))) * spinrate) (Double i / 16.);
+      let drift = lfnoise (0.3 + 0.5 * (1. + hasher (Double i + 17.))) -1. 1.;
+      let motion = (1. - wander) * spin + wander * drift;
+      taps[i] := tap buffer write ((seconds + depth * (1. + motion)) / spf);
+      acc
+    ) lines 0.;
+    dsp_iter.array_foldi (fn i acc (_, hall, cosmic, hd, cd) ->
+      let seconds = hall + room * (cosmic - hall);
+      let diffuser_time = hd + room * (cd - hd);
+      scattered[i] := taps[i] |> bands (seconds + diffuser_time) rt low high hold
+        |> dl_allpass diffuser_time 0.03 diffusion;
+      acc
+    ) lines 0.;
+
+    # Keep cosmic's rotations; use Reverb's matrix multiplication for scattering.
+    dsp_iter.int_fold (fn pair acc ->
+      let angle = 0.35 * fm_op (0.021 + 0.05 * (1. + hasher (Double pair + 33.))) (Double pair / 8.);
+      let cosine = Math.cos angle;
+      let sine = Math.sin angle;
+      let p = scattered[pair * 2];
+      let q = scattered[pair * 2 + 1];
+      scattered[pair * 2] := cosine * p - sine * q;
+      scattered[pair * 2 + 1] := sine * p + cosine * q;
+      acc
+    ) 8 0.;
+    cosmic_matrix scattered mixed;
+    dsp_iter.array_foldi (fn i acc (buffer, _, _, _, _) ->
+      let polarity = if i % 4 < 2 then 0.35 else -0.35;
+      let weight = if i % 8 < 4 then 1. else 0.8;
+      let excitation = if i % 2 == 0 then left_in else right_in;
+      buffer[write] := mixed[i] * matrix_gain + excitation * polarity * weight * (1. - hold)
+        |> dc_block |> soft;
+      acc
+    ) lines 0.;
+    counter[0] := (write + 1) % capacity;
+
+    let left, right = cosmic_output taps;
+    ~[left, right] * matrix_gain
+  ;;
+
+  let cosmic2 = @Audio fn rt low high movement freeze input ->
+    let hold = freeze_ramp freeze;
+    let excitation = cosmic_feed rt input;
+    let left_in = excitation * (~[1., 0.]) |> sum;
+    let right_in = excitation * (~[0., 1.]) |> sum;
+    cosmic2_tank rt low high movement hold left_in right_in * (0.8 * cosmic_makeup)
+  ;;
+
+  let cosmic_moving_tank = @Audio fn rt low high movement delay_depth delay_speed rotation_depth rotation_speed hold left_in right_in ->
+    let rotate_depth = Math.max 0. rotation_depth;
+    let rotate_speed = Math.max 0. rotation_speed;
+    let lines = [|
+      (0.0473000, 0.0071300),
+      (0.0539000, 0.0093700),
+      (0.0611000, 0.0117100),
+      (0.0679000, 0.0139300),
+      (0.0737000, 0.0160700),
+      (0.0833000, 0.0188900),
+      (0.0911000, 0.0211300),
+      (0.1019000, 0.0237100),
+      (0.1093000, 0.0082900),
+      (0.1217000, 0.0104300),
+      (0.1319000, 0.0129700),
+      (0.1433000, 0.0151100),
+      (0.1571000, 0.0175300),
+      (0.1679000, 0.0197900),
+      (0.1817000, 0.0223700),
+      (0.1993000, 0.0259100),
+    |];
+    let taps = array_fill_const 16 0.;
+    let damped = array_fill_const 16 0.;
+    let feedback = array_fill_const 16 0.;
+    dsp_iter.array_foldi (fn i acc (seconds, diffuser_time) ->
+      let polarity = if i % 4 < 2 then 0.35 else -0.35;
+      let weight = if i % 8 < 4 then 1. else 0.8;
+      let input = (if i % 2 == 0 then left_in else right_in) * polarity * weight;
+      let values = cosmic_line (Double i) seconds diffuser_time rt low high movement delay_depth delay_speed hold (feedback[i]) input;
+      taps[i] := values * (~[1., 0.]) |> sum;
+      damped[i] := values * (~[0., 1.]) |> sum;
+      acc
+    ) lines 0.;
+
+    dsp_iter.int_fold (fn pair acc ->
+      let rate = (0.021 + 0.05 * (1. + hasher (Double pair + 33.))) * rotate_speed;
+      let angle = 0.35 * rotate_depth * fm_op rate (Double pair / 8.);
+      let cosine = Math.cos angle;
+      let sine = Math.sin angle;
+      let p = damped[pair * 2];
+      let q = damped[pair * 2 + 1];
+      damped[pair * 2] := cosine * p - sine * q;
+      damped[pair * 2 + 1] := sine * p + cosine * q;
+      acc
+    ) 8 0.;
+    cosmic_matrix damped feedback;
+
+    # Rotate across eight-line groups without changing feedback energy.
+    dsp_iter.int_fold (fn pair acc ->
+      let rate = (0.037 + 0.011 * Double pair) * rotate_speed;
+      let angle = Math.PI * rotate_depth * fm_op rate (Double pair / 8.);
+      let cosine = Math.cos angle;
+      let sine = Math.sin angle;
+      let p = feedback[pair];
+      let q = feedback[pair + 8];
+      feedback[pair] := cosine * p - sine * q;
+      feedback[pair + 8] := sine * p + cosine * q;
+      acc
+    ) 8 0.;
+
+    let left, right = cosmic_output taps;
+    ~[left, right] * (matrix_gain * 0.8 * cosmic_makeup)
+  ;;
+
+  # Extra multipliers: delay depth/speed, rotation depth/speed; 1 preserves the sound.
+  # Example: input |> Timezone.cosmic_moving 5. 0.5 0.65 1. 4. 8. 2. 10. 0.
+  let cosmic_moving = @Audio fn rt low high movement delay_depth delay_speed rotation_depth rotation_speed freeze input ->
+    let hold = freeze_ramp freeze;
+    let excitation = cosmic_feed rt input;
+    let left_in = excitation * (~[1., 0.]) |> sum;
+    let right_in = excitation * (~[0., 1.]) |> sum;
+    cosmic_moving_tank rt low high movement delay_depth delay_speed rotation_depth rotation_speed hold left_in right_in
+  ;;
+
+  # Feed each channel through its corresponding diffusion path; preserve the image.
+  let cosmic_feed_stereo = @Audio fn rt left right ->
+    let left_feed = cosmic_feed rt left;
+    let right_feed = cosmic_feed rt right;
+    left_feed * (~[1., 0.]) + right_feed * (~[0., 1.])
+  ;;
+
+  # Stereo input/output; identical channels reproduce the mono-input version.
+  let cosmic2_stereo = @Audio fn rt low high movement freeze input: (Stereo) ->
+    let hold = freeze_ramp freeze;
+    let left = input * (~[1., 0.]) |> sum;
+    let right = input * (~[0., 1.]) |> sum;
+    let excitation = cosmic_feed_stereo rt left right;
+    let left_in = excitation * (~[1., 0.]) |> sum;
+    let right_in = excitation * (~[0., 1.]) |> sum;
+    cosmic2_tank rt low high movement hold left_in right_in * (0.8 * cosmic_makeup)
+  ;;
+
+  let cosmic_moving_stereo = @Audio fn rt low high movement delay_depth delay_speed rotation_depth rotation_speed freeze input: (Stereo) ->
+    let hold = freeze_ramp freeze;
+    let left = input * (~[1., 0.]) |> sum;
+    let right = input * (~[0., 1.]) |> sum;
+    let excitation = cosmic_feed_stereo rt left right;
+    let left_in = excitation * (~[1., 0.]) |> sum;
+    let right_in = excitation * (~[0., 1.]) |> sum;
+    cosmic_moving_tank rt low high movement delay_depth delay_speed rotation_depth rotation_speed hold left_in right_in
+  ;;
+
+  # All tanks stay alive while morph moves plate (0) -> hall (0.5) -> cosmic (1).
+  let morph = @Audio fn position rt low high movement freeze input ->
+    let coordinate = Math.clamp 0. 1. position;
+    let p = Math.clamp 0. 1. (coordinate * 2.);
+    let c = Math.clamp 0. 1. (coordinate * 2. - 1.);
+    let wp = 1. - p * p * (3. - 2. * p);
+    let wc = c * c * (3. - 2. * c);
+    plate_tank rt low high movement freeze input * Math.sqrt wp
+      + hall rt low high movement freeze input * Math.sqrt (1. - wp - wc)
+      + cosmic rt low high movement freeze input * Math.sqrt wc
+  ;;
+
+  # KONFETTI: two reverse heads, half a window apart, with sin-squared fades.
+  # Args: decay seconds (sets window), amount 0..1, wet input.
+  let reverse_tail = @Audio fn rt amount input ->
+    let buffer = delay_line 3.2;
+    let counter = [| 0 |];
+    let phase = [| 0. |];
+    let write = counter[0];
+    let window = Math.clamp 0.25 1.4 (rt * 0.45);
+    let next_phase = phase[0] + spf / window;
+    let p0 = next_phase - Math.floor next_phase;
+    let shifted = p0 + 0.5;
+    let p1 = shifted - Math.floor shifted;
+    let w0 = Math.sin (Math.PI * p0);
+    let w1 = Math.sin (Math.PI * p1);
+    buffer[write] := input;
+    let next = (write + 1) % array_size buffer;
+    let reversed = tap buffer next (2. + 2. * p0 * window / spf) * w0 * w0
+      + tap buffer next (2. + 2. * p1 * window / spf) * w1 * w1;
+    counter[0] := next;
+    phase[0] := p0;
+    let mix = Math.clamp 0. 1. amount;
+    input * (1. - mix) + reversed * (1.1 * mix)
+  ;;
+
+  # NEON: detect the dry source, hold, then close the wet tail smoothly.
+  # Args: amount 0..1, freeze 0..1, dry sidechain, wet input.
+  let gate_tail = @Audio fn amount freeze dry input ->
+    let state = [| 0., 0., 1. |]; # Envelope, hold seconds, gain.
+    let magnitude = if dry < 0. then 0. - dry else dry;
+    let hz = if magnitude > state[0] then 300. else 30.;
+    let envelope = state[0] + (1. - Math.exp (-2. * Math.PI * hz * spf)) * (magnitude - state[0]);
+    let mix = Math.clamp 0. 1. amount;
+    let threshold = Math.pow 10. (-42. / 20.);
+    let remaining = if envelope > threshold then 0.06 + 0.8 * mix
+      else Math.max 0. (state[1] - spf);
+    let bypass = mix < 0.02 || freeze > 0.02;
+    let target = if bypass || remaining > 0. then 1. else 0.;
+    let coefficient = if bypass then 0.01 else if target > state[2] then 0.02 else 0.004;
+    let gain = state[2] + coefficient * (target - state[2]);
+    state[0] := envelope;
+    state[1] := remaining;
+    state[2] := gain;
+    input * gain
+  ;;
+
+  # CHROM: capture and repeat, drop, crush, or reverse a slice of the wet tail.
+  # Args: amount 0..1, freeze 0..1, wet input.
+  let glitch_tail = @Audio fn amount freeze input ->
+    let idle = 0.;
+    let repeat_slice = 1.;
+    let drop_slice = 2.;
+    let crush_slice = 3.;
+    let reverse_slice = 4.;
+    # Mode, frames left, position, slice size, decay, decimator phase, held sample.
+    let state = [| 0., 0., 0., 1., 0., 0., 0. |];
+    let counter = [| 0 |];
+    let buffer = delay_line 2.2;
+    let write = counter[0];
+    let next = (write + 1) % array_size buffer;
+    buffer[write] := input;
+    let mix = Math.clamp 0. 1. amount;
+    let frozen = Math.clamp 0. 1. freeze;
+    let was_idle = state[0] == idle;
+    let start = was_idle && mix > 0. && Math.rand_double () < mix * (1.2 + 5. * frozen) * spf;
+    let slices = [| 0.023, 0.041, 0.062, 0.093, 0.125, 0.187 |];
+    let slice_index = Math.floor (Math.rand_double () * 6.) |> sample_index;
+    let caught_frames = Math.floor (slices[slice_index] / spf);
+    let repeats = 2. + Math.floor (Math.rand_double () * (3. + 5. * mix));
+    let caught_mode = repeat_slice + Math.floor (Math.rand_double () * 4.);
+    let mode = if mix <= 0. then idle else if start then caught_mode else state[0];
+    let frames = if start then caught_frames else state[3];
+    let position = if start then 0. else state[2];
+    let remaining = if start then frames * repeats else state[1];
+    let repetition = Math.floor (position / frames);
+    let phase = position - repetition * frames;
+    let fade = if mode == idle then 0. else Math.min 1.
+      (Math.min phase (frames - phase) * spf / 0.003);
+    let offset = if mode == reverse_slice then phase + 1. else frames - phase;
+    let sample = tap buffer next (frames + position - offset + 1.);
+    let crush_phase = state[5] + 0.12;
+    let crush_tick = mode == crush_slice && crush_phase >= 1.;
+    let held = if crush_tick then sample else state[6];
+    let crush_step = 1. / 64.;
+    let crushed = Math.floor (held / crush_step + 0.5) * crush_step;
+    let caught = if mode == drop_slice then 0. else if mode == crush_slice then crushed else sample;
+    let wet = input * (1. - fade) + caught * fade * Math.pow 0.85 repetition;
+
+    # Compute transitions before storing: audio conditionals select values eagerly.
+    let loss = if start && frozen > 0.5 then Math.min 1. (state[4] + 0.07) else state[4];
+    let decay = if mix <= 0. then 0. else if was_idle && frozen < 0.5 then loss * 0.99999 else loss;
+    let step = Math.pow 2. (0. - (16. - 12. * decay));
+    let phase_after_crush = if mode != crush_slice then state[5]
+      else if crush_tick then crush_phase - 1. else crush_phase;
+    let decay_phase = phase_after_crush + 1. - 0.9 * decay;
+    let decay_tick = decay > 0.01 && decay_phase >= 1.;
+    let final_held = if decay_tick then Math.floor (wet / step + 0.5) * step else held;
+    let final_phase = if decay <= 0.01 then phase_after_crush
+      else if decay_tick then decay_phase - 1. else decay_phase;
+    state[0] := if mode != idle && remaining <= 1. then idle else mode;
+    state[1] := if mode == idle then remaining else remaining - 1.;
+    state[2] := if mode == idle then position else position + 1.;
+    state[3] := frames;
+    state[4] := decay;
+    state[5] := final_phase;
+    state[6] := final_held;
+    counter[0] := next;
+    if decay > 0.01 then wet * (1. - decay) + final_held * decay * (1. - 0.4 * decay) else wet
+  ;;
+
+  # STERNSTAUB: feed octave-up wet audio back into the cosmic tank.
+  # Args: decay, low, high, mod, shimmer amount 0..1, freeze, input.
+  let shimmer = @Audio fn rt low high movement amount freeze input ->
+    let previous = [| 0. |];
+    let mix = Math.clamp 0. 1. amount;
+    let hold = freeze_ramp freeze;
+    let extra_octave = Math.clamp 0. 1. ((mix - 0.6) / 0.4);
+    # Seed octaves from input so the initial shimmer is audible.
+    let pitch_input = input * (1. - hold) + previous[0];
+    let octave = pitchshift 0.085 2. 0. 0.00034 pitch_input;
+    let double_octave = pitchshift 0.07 4. 0. 0.00028 pitch_input;
+    let returned = octave + double_octave * (0.35 * extra_octave)
+      |> Filter.hpf 280. 0.707
+      |> Filter.lpf (Math.min 9000. (0.2 / spf)) 0.707;
+    let wet = cosmic rt low high movement freeze (input + returned * (0.9 * mix * (1. - hold)));
+    # Collapse the stereo return before excitation; the tank produces stereo again.
+    previous[0] := (wet |> sum) * (0.5 / cosmic_makeup);
+    wet
+  ;;
+;

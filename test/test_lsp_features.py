@@ -11,7 +11,7 @@ INVALID_PARAMS = -32602
 INVALID_REQUEST = -32600
 
 
-def run_requests(messages):
+def run_requests(messages, notifications=None):
     payload = bytearray()
     for message in messages:
         body = json.dumps({"jsonrpc": "2.0", **message}).encode()
@@ -32,6 +32,8 @@ def run_requests(messages):
         output = output[size:]
         if "id" in message:
             responses[message["id"]] = message
+        elif notifications is not None:
+            notifications.append(message)
     return responses
 
 
@@ -300,5 +302,59 @@ with tempfile.TemporaryDirectory(prefix="ylc-lsp-") as directory:
     responses = run_requests(messages)
     assert set(responses) == set(range(1, 8)), responses
     assert "ok : Int" in responses[6]["result"]["contents"]["value"], responses[6]
+
+
+# A piped value must not silently become an extra function argument.
+with tempfile.TemporaryDirectory(prefix="ylc-lsp-types-") as directory:
+    uri = (Path(directory) / "fold.ylc").as_uri()
+    source = ("import std/Lists;\nlet lines = [1, 2];\n"
+              "let result = lines\n  |> Lists.fold (fn acc x -> acc) [|0|] lines;\n")
+    fixed = source.replace("[|0|] lines", "[|0|]")
+    messages = [
+        {"id": 1, "method": "initialize", "params": {}},
+        {"method": "textDocument/didOpen", "params": {"textDocument": {
+            "uri": uri, "languageId": "ylc", "version": 1, "text": source}}},
+    ]
+    for version, text in enumerate((fixed, source, fixed), start=2):
+        messages.append({"method": "textDocument/didChange", "params": {
+            "textDocument": {"uri": uri, "version": version},
+            "contentChanges": [{"text": text}]}})
+    messages.append({"id": 2, "method": "shutdown", "params": None})
+    notifications = []
+    run_requests(messages, notifications)
+    diagnostics = [message["params"]["diagnostics"] for message in notifications
+                   if message["method"] == "textDocument/publishDiagnostics"]
+    assert len(diagnostics) == 4, diagnostics
+    for errors in (diagnostics[0], diagnostics[2]):
+        assert len(errors) == 1, errors
+        error = errors[0]
+        assert error["severity"] == 1 and error["source"] == "ylc", error
+        assert error["message"].startswith("extra argument: cannot unify"), error
+        assert "Array" in error["message"], error
+        extra = source.splitlines()[2].index("lines")
+        assert error["range"] == {
+            "start": {"line": 2, "character": extra},
+            "end": {"line": 2, "character": extra + len("lines")}}, error
+    assert diagnostics[1] == diagnostics[3] == [], diagnostics
+
+# Abandoned string edits must not poison later document analyses.
+for broken in ("print `unfinished", "print `value: {1 + }`;"):
+    uri = "file:///tmp/ylc-lsp-string-recovery.ylc"
+    fixed = "import std/Lists;\nlet xs = [1, 2];\nlet sum = xs |> Lists.fold (+) 0;\nprint `sum: {sum}`;\n"
+    messages = [
+        {"id": 1, "method": "initialize", "params": {}},
+        {"method": "textDocument/didOpen", "params": {"textDocument": {
+            "uri": uri, "languageId": "ylc", "version": 1, "text": broken}}},
+        {"method": "textDocument/didChange", "params": {
+            "textDocument": {"uri": uri, "version": 2},
+            "contentChanges": [{"text": fixed}]}},
+        {"id": 2, "method": "shutdown", "params": None},
+    ]
+    notifications = []
+    run_requests(messages, notifications)
+    diagnostics = [message["params"]["diagnostics"] for message in notifications
+                   if message["method"] == "textDocument/publishDiagnostics"]
+    assert diagnostics[0], diagnostics
+    assert diagnostics[1] == [], diagnostics
 
 print("LSP feature and crash checks passed")

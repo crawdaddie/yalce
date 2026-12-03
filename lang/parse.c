@@ -442,6 +442,8 @@ Ast *parse_input(char *input, const char *dirname) {
 }
 
 static void reset_parser_position(void) {
+  // Each document starts outside strings, including after an aborted parse.
+  lexer_reset();
   yylineno = 1;
   yycolumn = 1;
   yyabsoluteoffset = 0;

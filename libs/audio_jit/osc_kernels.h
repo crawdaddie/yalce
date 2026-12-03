@@ -53,6 +53,22 @@ typedef struct {
   double phase;
 } FmOpState;
 
+enum { KS_HB_STAGES = 10, KS_OVERSAMPLE = 2, KS_LADDER_STAGES = 4 };
+
+typedef struct {
+  double phase;
+  double master;
+  double edge;
+  double hb_x[KS_HB_STAGES];
+  double hb_y[KS_HB_STAGES];
+} KsOscState;
+
+typedef struct {
+  double y[KS_LADDER_STAGES];
+  double ty[KS_LADDER_STAGES];
+  double feedback;
+} KsLadderState;
+
 typedef struct {
   double previous;
   double frequency;

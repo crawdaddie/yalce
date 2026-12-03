@@ -1,0 +1,66 @@
+open libs/audio_jit/DSP;
+open libs/audio_jit/Timezone;
+import libs/audio_jit/SF;
+import Sampler;
+import std/Arrays;
+
+let kick_samp = SF.load_ref "~/Sounds/renoise-3.5.4-samples/Basic/Perfect/perfect sine_c1.flac";
+# let hh_samp = SF.load_ref "~/Sounds/renoise-3.5.4-samples/HiHats/Closed Hat/tecno.flac";
+let hhs = [|
+# "~/Sounds/renoise-3.5.4-samples/Noise/Colors/grey_mono.flac",
+# "~/Sounds/renoise-3.5.4-samples/Noise/Colors/brown_mono.flac",
+# "~/Sounds/renoise-3.5.4-samples/Noise/Sampled/crunch_2.flac",
+# "~/Sounds/renoise-3.5.4-samples/Noise/Sampled/texture_1.flac",
+# "~/Sounds/renoise-3.5.4-samples/Noise/Sampled/texture_2.flac",
+"~/Sounds/renoise-3.5.4-samples/Noise/Sampled/aerosol_mono.flac",
+|] |> Arrays.map (SF.load_ref)
+;
+
+# One shared bus keeps tails ringing between hits. Filter only the wet send.
+let cosmic_space = @Audio fn seconds input ->
+  let wet = input
+  |> Filter.hpf 150. 0.707
+  # |> Timezone.cosmic_moving 10. 0.5 0.65 1. 1. 1. 1. 1. (Double (lfnoise 10. -1. 1. > 0.));
+  |> Timezone.cosmic_moving 10. 0.5 0.65 1. 1. 5. 1. 1. (Double (lfnoise 10. -1. 1. > 0.));
+  (input |> pan 2 0.5) * 0.7 + wet * 0.5
+;;
+
+let shimmer_space = @Audio fn seconds amount input ->
+  let wet = input |> Filter.hpf 150. 0.707
+    |> Timezone.shimmer seconds 0.5 0.65 0.3 amount 0.;
+  (input |> pan 2 0.5) * 0.7 + wet * 0.5
+;;
+
+# For cosmic, replace this line with: let room = cosmic_space 10. 0. |> play_node;
+
+# let room = shimmer_space 10. 1. 0. |> play_node;
+let room = cosmic_space 5. 0. |> play_node;
+
+# For cosmic, replace this line with:
+# set_input_scalar room 1 0.8; # Shimmer amount, 0..1.
+
+import std/Math;
+open Patterns;
+every [8.,]
+|> cor_map (fn d ->
+  Sampler.pitched kick_samp 0.1 32. ~> room;
+  d * 0.7
+) |> play_pattern 0.;
+
+
+# let hhs = @Audio fn () ->
+#   Sampler.spr (Math.array_choose hhs) samp_dur 1. 0. re |> play_node;
+# ;;
+# every [0.125,]
+# |> cor_map (fn d ->
+#   let re = Math.array_choose [|0., 0., 0., 0., 0., 0., 0., 0., 16., 16.|];
+#   let samp_dur =  if re > 0. then (d * 0.7) else (0.01);
+#   Sampler.spr (Math.array_choose hhs) samp_dur 1. (Math.rrand 0. 1.) re |> play_node;
+#   d * 0.7
+# ) |> play_pattern 0.;
+
+# hat_steps () |> cor_loop
+# |> cor_map (fn d: (Double) ->
+#   play_into room (Sampler.basic2 hh_samp 0.1 0.25);
+#   d * 0.5
+# ) |> play_pattern 0.;

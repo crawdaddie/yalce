@@ -64,6 +64,7 @@ void parse_record_error(const char *message, int line, int col,
 const parse_error_info *parse_last_error(void);
 
 int yylex(void);
+void lexer_reset(void);
 
 typedef struct loc_info {
   const char *src_file;
