@@ -50,7 +50,7 @@ let kick = @Audio fn freq duration ->
   # let pitch = freq
   #   |> (*) (decay 0.05 trigger |> scale 1. 8.);
 
-  let pitch = trigger |> decay 0.02 |> scale freq 4000;
+  let pitch = trigger |> decay 0.02 |> scale freq 2000;
 
   let body = sin_osc pitch;
 
@@ -558,11 +558,20 @@ let bitcrush = @Audio fn bits inp ->
   let levels = Math.pow 2. (bits - 1.) in
   Math.floor (inp * levels + 0.5) / levels
 ;;
+open libs/audio_jit/Timezone;
 type Stereo = Double;
 let fx = @Audio fn sel trigger subdiv beat_length rate inppp: (Stereo) ->
   let inpp = inppp;
 
-  let inp = inpp + (inpp * (Double (sel == 5.)) |> Filter.hpf 800. 1. |> Reverb.concert);
+  # Downmix only the send; cosmic takes mono and returns stereo.
+  let send = inpp * (Double (sel == 5.)) |> sum |> (*) 0.5
+    |> Filter.hpf 800. 1.;
+  # let inp = inpp + Timezone.cosmic_moving 10. 0.5 0.65 1. 1. 5. 1. 1. (Double (lfnoise 10. -1. 1. > 0.)) send;
+  # let inp = inpp + Timezone.cosmic_moving (rand_trig 1. 5. trigger) 0.5 0.65 4. 2. 5. (rand_trig 1. 8. trigger) 1. 0. send;
+  let inp = inpp + Timezone.cosmic2 (rand_trig 1. 5. trigger) 0.5 0.65 1. 0. send;
+  # 5. 0.5 0.65 2. 1. 1. 1. 1. 0. send;
+
+  # |> Timezone.cosmic_moving 10. 0.5 0.65 1. 1. 5. 1. 1. (Double (lfnoise 10. -1. 1. > 0.));
 
   let comb_short = inp
   |> comb (lfnoise 1. 0.01 0.025) 0.1 0.5
