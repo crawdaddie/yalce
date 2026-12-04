@@ -13,7 +13,7 @@ syn match ylcStructKey "\v([a-zA-Z_][a-zA-Z0-9_]*)\ze\s*\:" contained containedi
 
 " Keywords
 " Keywords
-syn keyword ylcKeyword fn let in and extern true false match with import open type of if await yield
+syn keyword ylcKeyword fn module let in and extern true false match with import open type of if await yield
 syn match ylcKeywordMatch "\<\(fn\|let\|in\|and\|extern\|true\|false\|match\|with\|import\|type\|of\|if\|include\)\>" contains=ylcKeyword
 
 " Types
@@ -59,18 +59,23 @@ syn match ylcComment "#.*$"
 hi def link ylcKeyword Keyword
 hi def link ylcType Type
 hi def link ylcOperator Operator
-hi def link ylcIdentifier Identifier
-hi def link ylcMetaIdentifier PreProc
+hi def link ylcIdentifier Normal
+hi def link ylcMetaIdentifier Keyword
 hi def link ylcNumber Number
 hi def link ylcFloat Float
 hi def link ylcHex Number
-hi def link ylcString String
-hi def link ylcFString String
-hi def link ylcTripleFString String
+" Match C/Tree-sitter strings in Neovim without requiring an LSP connection.
+if has('nvim')
+  hi def link ylcString @string
+else
+  hi def link ylcString String
+endif
+hi def link ylcFString ylcString
+hi def link ylcTripleFString ylcString
 hi def link ylcFStringInterp Special
 hi def link ylcChar Character
 hi def link ylcComment Comment
 hi def link ylcEscape Special
-hi def link ylcStructKey Structure
+hi def link ylcStructKey Normal
 setlocal commentstring=#\ %s
 let b:current_syntax = "ylc"

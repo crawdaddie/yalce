@@ -9,6 +9,8 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 INVALID_PARAMS = -32602
 INVALID_REQUEST = -32600
+SEMANTIC_TOKEN_WIDTH = 5
+UTF16_UNIT_BYTES = 2
 
 
 def run_requests(messages, notifications=None):
@@ -356,5 +358,146 @@ for broken in ("print `unfinished", "print `value: {1 + }`;"):
                    if message["method"] == "textDocument/publishDiagnostics"]
     assert diagnostics[0], diagnostics
     assert diagnostics[1] == [], diagnostics
+
+# Semantic colors follow inferred values, including aliases and shadowing.
+with tempfile.TemporaryDirectory(prefix="ylc-semantic-") as directory:
+    (Path(directory) / "Colors.ylc").write_text("let inc = fn x -> x + 1;;\n")
+    uri = (Path(directory) / "colors.ylc").as_uri()
+    source = ("import Colors;\n"
+              "type Pair = (Int, Int);\n"
+              "let add = fn left: (Int) right: (Int) -> left + right;;\n"
+              "let alias = add;\n"
+              "let answer = alias 1 2;\n"
+              "let shadow = fn add: (Int) -> add;;\n"
+              "let result = Colors.inc answer;\n"
+              'let text = "😀"; add answer 1; # add Int\n'
+              "let foreign = extern fn Int -> Int;\n"
+              "let apply = fn f: (Int -> Int) value: (Int) -> f value;;\n"
+              "answer |> Colors.inc;\n"
+              "let values = (first: answer, second: 2);\n"
+              "let wrapped = (alias);\n"
+              "type Box T = (T, Int);\n"
+              "let decorate = fn f -> f;;\n"
+              "let decorated = @decorate fn x -> x + 1;;\n"
+              "(fn x y -> x + y) 1 2;\n"
+              "let choose = fn x -> (fn y -> x + y);;\n"
+              "(choose answer) 2;\n"
+              "let x = module () -> let value = 1;;\n"
+              "let module_alias = x;\n"
+              "x.value;\n")
+    responses = run_requests([
+        {"id": 1, "method": "initialize", "params": {}},
+        {"method": "textDocument/didOpen", "params": {"textDocument": {
+            "uri": uri, "languageId": "ylc", "version": 1, "text": source}}},
+        {"id": 2, "method": "textDocument/semanticTokens/full", "params": {
+            "textDocument": {"uri": uri}}},
+        {"method": "textDocument/didChange", "params": {
+            "textDocument": {"uri": uri, "version": 2},
+            "contentChanges": [{"text": "let add = 1; add;"}]}},
+        {"id": 3, "method": "textDocument/semanticTokens/full", "params": {
+            "textDocument": {"uri": uri}}},
+        {"id": 4, "method": "textDocument/semanticTokens/full", "params": {}},
+        {"id": 5, "method": "shutdown", "params": None},
+    ])
+    provider = responses[1]["result"]["capabilities"].get("semanticTokensProvider")
+    assert provider and provider["full"], provider
+    legend = provider["legend"]["tokenTypes"]
+
+    def decode_tokens(response, source):
+        data = response["result"]["data"]
+        assert len(data) % SEMANTIC_TOKEN_WIDTH == 0, data
+        line = column = 0
+        tokens = []
+        for offset in range(0, len(data), SEMANTIC_TOKEN_WIDTH):
+            delta, start, length, kind, modifiers = data[offset:offset + SEMANTIC_TOKEN_WIDTH]
+            assert delta >= 0 and start >= 0 and length > 0, data
+            line += delta
+            column = start if delta else column + start
+            encoded = source.splitlines()[line].encode("utf-16-le")
+            word = encoded[column * UTF16_UNIT_BYTES:(column + length) * UTF16_UNIT_BYTES].decode("utf-16-le")
+            tokens.append((line, word, legend[kind]))
+        return tokens
+
+    tokens = decode_tokens(responses[2], source)
+    for expected in [
+        (1, "Pair", "type"), (1, "Int", "type"),
+        (2, "add", "function"), (2, "left", "variable"),
+        (2, "right", "variable"), (2, "Int", "type"),
+        (3, "alias", "function"), (3, "add", "function"),
+        (4, "answer", "variable"), (4, "alias", "function"),
+        (5, "shadow", "function"), (5, "add", "variable"),
+        (6, "inc", "function"), (6, "answer", "variable"),
+        (7, "add", "function"), (7, "answer", "variable"),
+        (8, "foreign", "function"), (8, "Int", "type"),
+        (9, "apply", "function"), (9, "f", "function"),
+        (9, "value", "variable"), (9, "Int", "type"),
+        (10, "answer", "variable"), (10, "inc", "function"),
+        (11, "first", "variable"), (11, "second", "variable"),
+        (12, "wrapped", "function"), (12, "alias", "function"),
+        (13, "Box", "type"), (13, "T", "type"), (13, "Int", "type"),
+        (15, "decorated", "function"),
+        (15, "x", "variable"), (16, "x", "variable"), (16, "y", "variable"),
+        (18, "choose", "function"), (18, "answer", "variable"),
+        (19, "x", "function"), (19, "value", "variable"),
+        (20, "module_alias", "function"), (20, "x", "function"),
+        (21, "x", "function"), (21, "value", "variable"),
+    ]:
+        assert expected in tokens, (expected, tokens)
+    assert (15, "decorate", "function") not in tokens, tokens
+    assert tokens.count((5, "add", "variable")) == 2, tokens
+    assert tokens.count((7, "add", "function")) == 1, tokens
+    assert (7, "Int", "type") not in tokens, tokens
+    assert decode_tokens(responses[3], "let add = 1; add;") == [
+        (0, "add", "variable"), (0, "add", "variable")]
+    assert responses[4]["error"]["code"] == INVALID_PARAMS, responses[4]
+
+# Editor analysis must retain test modules and their captured bindings.
+for path, source, uses in [
+    (ROOT / "ArraySort.ylc", (ROOT / "ArraySort.ylc").read_text(), [
+        ("let actual = sort", "sort", "let sort =", "function"),
+        ("let test_input_unchanged = equal_from", "equal_from", "let equal_from =", "function"),
+        ("let test_input_unchanged = equal_from values", "values", "let values =", "variable"),
+    ]),
+    (ROOT / "build/tools/test_module_lsp.ylc",
+     "let captured = 3;\n"
+     "let test = module () ->\n"
+     "  let helper = fn arg -> captured + arg;;\n"
+     "  let test_capture = fn () -> helper captured == 6;;\n"
+     "  test_capture ();\n;\n", [
+         ("let helper = fn arg -> captured", "captured", "let captured =", "variable"),
+         ("let test_capture = fn () -> helper", "helper", "let helper =", "function"),
+         ("test_capture ()", "test_capture", "let test_capture =", "function"),
+     ]),
+]:
+    uri = path.as_uri()
+    lines = source.splitlines()
+    messages = [
+        {"id": 1, "method": "initialize", "params": {}},
+        {"method": "textDocument/didOpen", "params": {"textDocument": {
+            "uri": uri, "languageId": "ylc", "version": 1, "text": source}}},
+        {"id": 2, "method": "textDocument/semanticTokens/full", "params": {
+            "textDocument": {"uri": uri}}},
+    ]
+    uses = [("let test = module", "test", "let test = module", "function")] + uses
+    expected_definitions = []
+    for request_id, (use, name, declaration, kind) in enumerate(uses, start=3):
+        line = next(i for i, text in enumerate(lines) if use in text)
+        column = lines[line].index(name, lines[line].index(use))
+        target = next(i for i, text in enumerate(lines) if declaration in text)
+        expected_definitions.append((request_id, line, name, kind, target, lines[target].index(name)))
+        messages.append({"id": request_id, "method": "textDocument/definition", "params": {
+            "textDocument": {"uri": uri}, "position": {"line": line, "character": column}}})
+    messages.append({"id": len(uses) + 3, "method": "shutdown", "params": None})
+    notifications = []
+    responses = run_requests(messages, notifications)
+    for message in notifications:
+        if message["method"] == "textDocument/publishDiagnostics":
+            assert message["params"]["diagnostics"] == [], message
+    tokens = decode_tokens(responses[2], source)
+    for request_id, line, name, kind, target, column in expected_definitions:
+        assert (line, name, kind) in tokens, (path, line, name, tokens)
+        assert responses[request_id]["result"] == [{"uri": uri, "range": {
+            "start": {"line": target, "character": column},
+            "end": {"line": target, "character": column + len(name)}}}], responses[request_id]
 
 print("LSP feature and crash checks passed")

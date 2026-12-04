@@ -1,0 +1,9 @@
+let keep = fn arr n -> let _ = n + 1; arr;;
+let sized = fn arr -> keep arr (array_size arr);;
+
+let test = module () ->
+  # Specializing array_size must keep its Int result for non-Int elements.
+  let tuples = sized [|('A', 3), ('B', 1)|];
+  let test_tuple_size = array_size tuples == 2;
+  let test_double_size = array_size (sized [|1., 2.|]) == 2;
+;

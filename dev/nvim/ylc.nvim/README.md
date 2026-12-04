@@ -44,7 +44,9 @@ Example with `lazy.nvim`:
 - The plugin starts `ylc_lsp_server` automatically for `ylc` buffers and prefers the local binary at `build/tools/ylc_lsp_server`
 - `.ylc` and `.ylcnb` buffers are both detected as `ylc` filetype
 - Set `vim.g.ylc_disable_default_keymaps = 1` before loading the plugin if you want to define your own mappings
-- The plugin does not ship a syntax file; it assumes your existing YLC syntax/filetype setup
+- LSP semantic highlighting links functions to `Function`, types to `Type`, and other identifiers to `Normal` (green, yellow, and white in Everforest). Restart Neovim after rebuilding `make lsp_server`.
+- Decorators such as `@Audio` use one keyword color, including `@`.
+- Keep `dev/ylc.vim` installed as your syntax file for keywords, literals, and comments. Syntax highlighting also provides the fallback while code has parse errors.
 - Configure a custom command or process environment with `require("ylc").setup({ cmd = {...}, env = {...} })`
 - Configure debugger launch with `require("ylc").setup({ debugger_cmd = { "lldb" } })`
 - Set `close_term_on_successful_exit = false` if you never want the terminal to close automatically

@@ -10,3 +10,6 @@ YLC_REPO_ROOT="$ROOT_DIR" nvim --headless -u NONE -n \
 
 YLC_REPO_ROOT="$ROOT_DIR" nvim --headless -u NONE -i NONE -n \
   -l "$ROOT_DIR/test/ylc_nvim_lsp.lua" >/dev/null
+
+YLC_REPO_ROOT="$ROOT_DIR" nvim --headless -u NONE -i NONE -n \
+  -l "$ROOT_DIR/test/ylc_nvim_semantic.lua" >/dev/null

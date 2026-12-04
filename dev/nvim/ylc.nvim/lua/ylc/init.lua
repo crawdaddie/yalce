@@ -1360,8 +1360,20 @@ function M.send_visual_selection()
 	M.send(table.concat(lines, "\n"))
 end
 
+-- Filetype-specific links keep semantic colors consistent with the theme.
+local function semantic_colors()
+	for token, group in pairs({ variable = "Normal", ["function"] = "Function", type = "Type" }) do
+		vim.api.nvim_set_hl(0, "@lsp.type." .. token .. ".ylc", { link = group })
+	end
+end
+
 function M.setup(opts)
 	config = vim.tbl_deep_extend("force", config, opts or {})
+	semantic_colors()
+	vim.api.nvim_create_autocmd("ColorScheme", {
+		group = autocmd_group,
+		callback = semantic_colors,
+	})
 
 	vim.api.nvim_create_autocmd({ "FileType" }, {
 		group = autocmd_group,

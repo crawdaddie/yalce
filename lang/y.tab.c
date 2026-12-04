@@ -90,6 +90,10 @@ extern char *yytext;
   ast_set_loc((ast), (loc).first_line, (loc).first_column, (loc).last_line,  \
               (loc).last_column)
 
+/* Keep identifier spans even when their enclosing node spans a declaration. */
+#define AST_ID_LOC(value, loc)                                              \
+  ({ Ast *id = ast_identifier(value); SET_AST_LOC(id, loc); id; })
+
 #define SET_AST_PARENS(ast, loc)                                             \
   ast_set_parens((ast), (loc).first_line, (loc).first_column, (loc).last_line, \
                  (loc).last_column)
@@ -102,7 +106,7 @@ extern char *yytext;
     })
 
 
-#line 106 "lang/y.tab.c"
+#line 110 "lang/y.tab.c"
 
 # ifndef YY_CAST
 #  ifdef __cplusplus
@@ -632,23 +636,23 @@ static const yytype_int8 yytranslate[] =
 /* YYRLINE[YYN] -- Source line where rule number YYN was defined.  */
 static const yytype_int16 yyrline[] =
 {
-       0,   144,   144,   145,   146,   151,   152,   153,   154,   155,
-     156,   157,   158,   159,   160,   161,   162,   163,   164,   165,
-     166,   167,   168,   169,   170,   171,   172,   173,   174,   175,
-     176,   177,   178,   184,   185,   186,   187,   191,   192,   199,
-     209,   210,   211,   212,   213,   214,   215,   216,   217,   218,
-     219,   220,   221,   222,   223,   224,   225,   226,   227,   229,
-     231,   232,   233,   234,   235,   236,   237,   238,   239,   240,
-     241,   242,   243,   244,   245,   246,   247,   252,   253,   257,
-     258,   259,   262,   264,   266,   275,   276,   282,   284,   292,
-     303,   304,   305,   306,   307,   308,   309,   310,   311,   317,
-     318,   319,   320,   327,   328,   329,   330,   331,   332,   336,
-     337,   338,   339,   344,   345,   346,   350,   351,   352,   357,
-     358,   359,   363,   367,   371,   372,   376,   377,   381,   382,
-     383,   387,   388,   391,   392,   393,   396,   400,   401,   405,
-     406,   410,   417,   424,   440,   459,   460,   463,   464,   468,
-     469,   473,   474,   478,   479,   480,   481,   482,   486,   487,
-     488,   489,   490,   491,   492,   493,   494
+       0,   148,   148,   149,   150,   155,   156,   157,   158,   159,
+     160,   161,   162,   163,   164,   165,   166,   167,   168,   169,
+     170,   171,   172,   173,   174,   175,   176,   177,   178,   179,
+     180,   181,   182,   188,   189,   190,   191,   195,   196,   203,
+     213,   214,   215,   216,   217,   218,   219,   220,   221,   222,
+     223,   224,   225,   226,   227,   228,   229,   230,   231,   233,
+     235,   236,   237,   238,   239,   240,   241,   242,   243,   244,
+     245,   246,   247,   248,   249,   250,   251,   256,   257,   261,
+     269,   270,   273,   275,   277,   286,   287,   293,   295,   303,
+     314,   315,   316,   317,   318,   319,   320,   321,   322,   328,
+     329,   330,   331,   338,   339,   340,   341,   342,   343,   347,
+     348,   349,   350,   355,   356,   357,   361,   362,   363,   368,
+     369,   370,   374,   378,   382,   383,   387,   388,   392,   393,
+     394,   398,   399,   402,   403,   404,   407,   411,   412,   416,
+     417,   421,   428,   435,   451,   470,   471,   474,   475,   479,
+     480,   484,   485,   489,   490,   491,   492,   493,   497,   498,
+     499,   500,   501,   502,   503,   504,   505
 };
 #endif
 
@@ -1939,221 +1943,221 @@ yyreduce:
   switch (yyn)
     {
   case 2: /* program: expr_sequence ';'  */
-#line 144 "lang/parser.y"
+#line 148 "lang/parser.y"
                       { pctx.ast_root = parse_stmt_list(pctx.ast_root, (yyvsp[-1].ast_node_ptr)); }
-#line 1945 "lang/y.tab.c"
+#line 1949 "lang/y.tab.c"
     break;
 
   case 3: /* program: expr_sequence  */
-#line 145 "lang/parser.y"
+#line 149 "lang/parser.y"
                       { pctx.ast_root = parse_stmt_list(pctx.ast_root, (yyvsp[0].ast_node_ptr)); }
-#line 1951 "lang/y.tab.c"
+#line 1955 "lang/y.tab.c"
     break;
 
   case 6: /* expr: YIELD expr  */
-#line 152 "lang/parser.y"
+#line 156 "lang/parser.y"
                                     { (yyval.ast_node_ptr) = ast_yield((yyvsp[0].ast_node_ptr)); }
-#line 1957 "lang/y.tab.c"
+#line 1961 "lang/y.tab.c"
     break;
 
   case 7: /* expr: expr DOUBLE_AT expr  */
-#line 153 "lang/parser.y"
+#line 157 "lang/parser.y"
                                       { (yyval.ast_node_ptr) = ast_application((yyvsp[-2].ast_node_ptr), (yyvsp[0].ast_node_ptr)); }
-#line 1963 "lang/y.tab.c"
+#line 1967 "lang/y.tab.c"
     break;
 
   case 8: /* expr: expr atom_expr  */
-#line 154 "lang/parser.y"
+#line 158 "lang/parser.y"
                                       { (yyval.ast_node_ptr) = ast_application((yyvsp[-1].ast_node_ptr), (yyvsp[0].ast_node_ptr)); }
-#line 1969 "lang/y.tab.c"
+#line 1973 "lang/y.tab.c"
     break;
 
   case 9: /* expr: expr '+' expr  */
-#line 155 "lang/parser.y"
+#line 159 "lang/parser.y"
                                       { (yyval.ast_node_ptr) = ast_binop(TOKEN_PLUS, (yyvsp[-2].ast_node_ptr), (yyvsp[0].ast_node_ptr)); }
-#line 1975 "lang/y.tab.c"
+#line 1979 "lang/y.tab.c"
     break;
 
   case 10: /* expr: expr '-' expr  */
-#line 156 "lang/parser.y"
+#line 160 "lang/parser.y"
                                       { (yyval.ast_node_ptr) = ast_binop(TOKEN_MINUS, (yyvsp[-2].ast_node_ptr), (yyvsp[0].ast_node_ptr)); }
-#line 1981 "lang/y.tab.c"
+#line 1985 "lang/y.tab.c"
     break;
 
   case 11: /* expr: expr '*' expr  */
-#line 157 "lang/parser.y"
+#line 161 "lang/parser.y"
                                       { (yyval.ast_node_ptr) = ast_binop(TOKEN_STAR, (yyvsp[-2].ast_node_ptr), (yyvsp[0].ast_node_ptr)); }
-#line 1987 "lang/y.tab.c"
+#line 1991 "lang/y.tab.c"
     break;
 
   case 12: /* expr: expr '/' expr  */
-#line 158 "lang/parser.y"
+#line 162 "lang/parser.y"
                                       { (yyval.ast_node_ptr) = ast_binop(TOKEN_SLASH, (yyvsp[-2].ast_node_ptr), (yyvsp[0].ast_node_ptr)); }
-#line 1993 "lang/y.tab.c"
+#line 1997 "lang/y.tab.c"
     break;
 
   case 13: /* expr: expr MODULO expr  */
-#line 159 "lang/parser.y"
+#line 163 "lang/parser.y"
                                       { (yyval.ast_node_ptr) = ast_binop(TOKEN_MODULO, (yyvsp[-2].ast_node_ptr), (yyvsp[0].ast_node_ptr)); }
-#line 1999 "lang/y.tab.c"
+#line 2003 "lang/y.tab.c"
     break;
 
   case 14: /* expr: expr '<' expr  */
-#line 160 "lang/parser.y"
+#line 164 "lang/parser.y"
                                       { (yyval.ast_node_ptr) = ast_binop(TOKEN_LT, (yyvsp[-2].ast_node_ptr), (yyvsp[0].ast_node_ptr)); }
-#line 2005 "lang/y.tab.c"
+#line 2009 "lang/y.tab.c"
     break;
 
   case 15: /* expr: expr '>' expr  */
-#line 161 "lang/parser.y"
+#line 165 "lang/parser.y"
                                       { (yyval.ast_node_ptr) = ast_binop(TOKEN_GT, (yyvsp[-2].ast_node_ptr), (yyvsp[0].ast_node_ptr)); }
-#line 2011 "lang/y.tab.c"
+#line 2015 "lang/y.tab.c"
     break;
 
   case 16: /* expr: expr DOUBLE_AMP expr  */
-#line 162 "lang/parser.y"
+#line 166 "lang/parser.y"
                                       { (yyval.ast_node_ptr) = ast_binop(TOKEN_DOUBLE_AMP, (yyvsp[-2].ast_node_ptr), (yyvsp[0].ast_node_ptr)); }
-#line 2017 "lang/y.tab.c"
+#line 2021 "lang/y.tab.c"
     break;
 
   case 17: /* expr: expr DOUBLE_PIPE expr  */
-#line 163 "lang/parser.y"
+#line 167 "lang/parser.y"
                                       { (yyval.ast_node_ptr) = ast_binop(TOKEN_DOUBLE_PIPE, (yyvsp[-2].ast_node_ptr), (yyvsp[0].ast_node_ptr)); }
-#line 2023 "lang/y.tab.c"
+#line 2027 "lang/y.tab.c"
     break;
 
   case 18: /* expr: expr GE expr  */
-#line 164 "lang/parser.y"
+#line 168 "lang/parser.y"
                                       { (yyval.ast_node_ptr) = ast_binop(TOKEN_GTE, (yyvsp[-2].ast_node_ptr), (yyvsp[0].ast_node_ptr)); }
-#line 2029 "lang/y.tab.c"
+#line 2033 "lang/y.tab.c"
     break;
 
   case 19: /* expr: expr LE expr  */
-#line 165 "lang/parser.y"
+#line 169 "lang/parser.y"
                                       { (yyval.ast_node_ptr) = ast_binop(TOKEN_LTE, (yyvsp[-2].ast_node_ptr), (yyvsp[0].ast_node_ptr)); }
-#line 2035 "lang/y.tab.c"
+#line 2039 "lang/y.tab.c"
     break;
 
   case 20: /* expr: expr NE expr  */
-#line 166 "lang/parser.y"
+#line 170 "lang/parser.y"
                                       { (yyval.ast_node_ptr) = ast_binop(TOKEN_NOT_EQUAL, (yyvsp[-2].ast_node_ptr), (yyvsp[0].ast_node_ptr)); }
-#line 2041 "lang/y.tab.c"
+#line 2045 "lang/y.tab.c"
     break;
 
   case 21: /* expr: expr EQ expr  */
-#line 167 "lang/parser.y"
+#line 171 "lang/parser.y"
                                       { (yyval.ast_node_ptr) = ast_binop(TOKEN_EQUALITY, (yyvsp[-2].ast_node_ptr), (yyvsp[0].ast_node_ptr)); }
-#line 2047 "lang/y.tab.c"
+#line 2051 "lang/y.tab.c"
     break;
 
   case 22: /* expr: expr PIPE expr  */
-#line 168 "lang/parser.y"
+#line 172 "lang/parser.y"
                                       { (yyval.ast_node_ptr) = ast_application((yyvsp[0].ast_node_ptr), (yyvsp[-2].ast_node_ptr)); }
-#line 2053 "lang/y.tab.c"
+#line 2057 "lang/y.tab.c"
     break;
 
   case 23: /* expr: expr ':' expr  */
-#line 169 "lang/parser.y"
+#line 173 "lang/parser.y"
                                       { (yyval.ast_node_ptr) = ast_assoc((yyvsp[-2].ast_node_ptr), (yyvsp[0].ast_node_ptr)); }
-#line 2059 "lang/y.tab.c"
+#line 2063 "lang/y.tab.c"
     break;
 
   case 24: /* expr: expr DOUBLE_DOT expr  */
-#line 170 "lang/parser.y"
+#line 174 "lang/parser.y"
                                       { (yyval.ast_node_ptr) = ast_range_expression((yyvsp[-2].ast_node_ptr), (yyvsp[0].ast_node_ptr)); }
-#line 2065 "lang/y.tab.c"
+#line 2069 "lang/y.tab.c"
     break;
 
   case 25: /* expr: expr DOUBLE_COLON expr  */
-#line 171 "lang/parser.y"
+#line 175 "lang/parser.y"
                                       { (yyval.ast_node_ptr) = ast_list_prepend((yyvsp[-2].ast_node_ptr), (yyvsp[0].ast_node_ptr)); }
-#line 2071 "lang/y.tab.c"
+#line 2075 "lang/y.tab.c"
     break;
 
   case 26: /* expr: let_binding  */
-#line 172 "lang/parser.y"
+#line 176 "lang/parser.y"
                                       { (yyval.ast_node_ptr) = (yyvsp[0].ast_node_ptr); }
-#line 2077 "lang/y.tab.c"
+#line 2081 "lang/y.tab.c"
     break;
 
   case 27: /* expr: match_expr  */
-#line 173 "lang/parser.y"
+#line 177 "lang/parser.y"
                                       { (yyval.ast_node_ptr) = (yyvsp[0].ast_node_ptr); }
-#line 2083 "lang/y.tab.c"
+#line 2087 "lang/y.tab.c"
     break;
 
   case 28: /* expr: type_decl  */
-#line 174 "lang/parser.y"
+#line 178 "lang/parser.y"
                                       { (yyval.ast_node_ptr) = (yyvsp[0].ast_node_ptr); }
-#line 2089 "lang/y.tab.c"
+#line 2093 "lang/y.tab.c"
     break;
 
   case 29: /* expr: THUNK expr  */
-#line 175 "lang/parser.y"
+#line 179 "lang/parser.y"
                                       { (yyval.ast_node_ptr) = ast_thunk_expr((yyvsp[0].ast_node_ptr)); }
-#line 2095 "lang/y.tab.c"
+#line 2099 "lang/y.tab.c"
     break;
 
   case 30: /* expr: BANG expr  */
-#line 176 "lang/parser.y"
+#line 180 "lang/parser.y"
                                        { (yyval.ast_node_ptr) = ast_application(ast_identifier((ObjString){"!", 1}), (yyvsp[0].ast_node_ptr)); }
-#line 2101 "lang/y.tab.c"
+#line 2105 "lang/y.tab.c"
     break;
 
   case 31: /* expr: IDENTIFIER_LIST  */
-#line 177 "lang/parser.y"
+#line 181 "lang/parser.y"
                                       { (yyval.ast_node_ptr) = ast_typed_empty_list((yyvsp[0].vident)); }
-#line 2107 "lang/y.tab.c"
+#line 2111 "lang/y.tab.c"
     break;
 
   case 32: /* expr: FOR IDENTIFIER '=' expr IN expr  */
-#line 178 "lang/parser.y"
+#line 182 "lang/parser.y"
                                       {
-                                          Ast *let = ast_let(ast_identifier((yyvsp[-4].vident)), (yyvsp[-2].ast_node_ptr), (yyvsp[0].ast_node_ptr));
+                                          Ast *let = ast_let(AST_ID_LOC((yyvsp[-4].vident), (yylsp[-4])), (yyvsp[-2].ast_node_ptr), (yyvsp[0].ast_node_ptr));
                                           let->tag = AST_LOOP;
                                           (yyval.ast_node_ptr) = let;
 
                                       }
-#line 2118 "lang/y.tab.c"
+#line 2122 "lang/y.tab.c"
     break;
 
   case 33: /* expr: expr '[' expr ']'  */
-#line 184 "lang/parser.y"
+#line 188 "lang/parser.y"
                                       { (yyval.ast_node_ptr) = array_index_expression((yyvsp[-3].ast_node_ptr), (yyvsp[-1].ast_node_ptr));}
-#line 2124 "lang/y.tab.c"
+#line 2128 "lang/y.tab.c"
     break;
 
   case 34: /* expr: expr '[' expr DOUBLE_DOT ']'  */
-#line 185 "lang/parser.y"
+#line 189 "lang/parser.y"
                                       { (yyval.ast_node_ptr) = array_offset_expression((yyvsp[-4].ast_node_ptr), (yyvsp[-2].ast_node_ptr));}
-#line 2130 "lang/y.tab.c"
+#line 2134 "lang/y.tab.c"
     break;
 
   case 35: /* expr: expr '[' expr DOUBLE_DOT expr ']'  */
-#line 186 "lang/parser.y"
+#line 190 "lang/parser.y"
                                       { (yyval.ast_node_ptr) = array_range_expression((yyvsp[-5].ast_node_ptr), (yyvsp[-3].ast_node_ptr), (yyvsp[-1].ast_node_ptr));}
-#line 2136 "lang/y.tab.c"
+#line 2140 "lang/y.tab.c"
     break;
 
   case 36: /* expr: expr ':' '=' expr  */
-#line 187 "lang/parser.y"
+#line 191 "lang/parser.y"
                                       { (yyval.ast_node_ptr) = ast_assignment((yyvsp[-3].ast_node_ptr), (yyvsp[0].ast_node_ptr)); }
-#line 2142 "lang/y.tab.c"
+#line 2146 "lang/y.tab.c"
     break;
 
   case 38: /* atom_expr: atom_expr '.' IDENTIFIER  */
-#line 192 "lang/parser.y"
+#line 196 "lang/parser.y"
                                       {
                                         Ast *member = ast_identifier((yyvsp[0].vident));
                                         SET_AST_LOC(member, (yylsp[0]));
                                         (yyval.ast_node_ptr) = ast_record_access((yyvsp[-2].ast_node_ptr), member);
                                         SET_AST_LOC((yyval.ast_node_ptr), (yyloc));
                                       }
-#line 2153 "lang/y.tab.c"
+#line 2157 "lang/y.tab.c"
     break;
 
   case 39: /* atom_expr: atom_expr AT INTEGER  */
-#line 199 "lang/parser.y"
+#line 203 "lang/parser.y"
                                  {
                                         // Ast *member = ast_identifier($3);
                                         Ast *member = AST_CONST(AST_INT, (yyvsp[0].vint));
@@ -2161,321 +2165,317 @@ yyreduce:
                                         (yyval.ast_node_ptr) = ast_record_access((yyvsp[-2].ast_node_ptr), member);
                                         SET_AST_LOC((yyval.ast_node_ptr), (yyloc));
                                       }
-#line 2165 "lang/y.tab.c"
+#line 2169 "lang/y.tab.c"
     break;
 
   case 40: /* simple_expr: INTEGER  */
-#line 209 "lang/parser.y"
+#line 213 "lang/parser.y"
                           { (yyval.ast_node_ptr) = AST_CONST(AST_INT, (yyvsp[0].vint)); SET_AST_LOC((yyval.ast_node_ptr), (yyloc)); }
-#line 2171 "lang/y.tab.c"
+#line 2175 "lang/y.tab.c"
     break;
 
   case 41: /* simple_expr: UINT64  */
-#line 210 "lang/parser.y"
+#line 214 "lang/parser.y"
                           { (yyval.ast_node_ptr) = AST_CONST(AST_UINT64, (yyvsp[0].vint64)); SET_AST_LOC((yyval.ast_node_ptr), (yyloc)); }
-#line 2177 "lang/y.tab.c"
+#line 2181 "lang/y.tab.c"
     break;
 
   case 42: /* simple_expr: DOUBLE  */
-#line 211 "lang/parser.y"
+#line 215 "lang/parser.y"
                           { (yyval.ast_node_ptr) = AST_CONST(AST_DOUBLE, (yyvsp[0].vdouble)); SET_AST_LOC((yyval.ast_node_ptr), (yyloc)); }
-#line 2183 "lang/y.tab.c"
+#line 2187 "lang/y.tab.c"
     break;
 
   case 43: /* simple_expr: FLOAT  */
-#line 212 "lang/parser.y"
+#line 216 "lang/parser.y"
                           { (yyval.ast_node_ptr) = AST_CONST(AST_FLOAT, (yyvsp[0].vfloat)); SET_AST_LOC((yyval.ast_node_ptr), (yyloc)); }
-#line 2189 "lang/y.tab.c"
+#line 2193 "lang/y.tab.c"
     break;
 
   case 44: /* simple_expr: TOK_STRING  */
-#line 213 "lang/parser.y"
+#line 217 "lang/parser.y"
                           { (yyval.ast_node_ptr) = ast_string((yyvsp[0].vstr)); SET_AST_LOC((yyval.ast_node_ptr), (yyloc)); }
-#line 2195 "lang/y.tab.c"
+#line 2199 "lang/y.tab.c"
     break;
 
   case 45: /* simple_expr: TRUE  */
-#line 214 "lang/parser.y"
+#line 218 "lang/parser.y"
                           { (yyval.ast_node_ptr) = AST_CONST(AST_BOOL, true); SET_AST_LOC((yyval.ast_node_ptr), (yyloc)); }
-#line 2201 "lang/y.tab.c"
+#line 2205 "lang/y.tab.c"
     break;
 
   case 46: /* simple_expr: FALSE  */
-#line 215 "lang/parser.y"
+#line 219 "lang/parser.y"
                           { (yyval.ast_node_ptr) = AST_CONST(AST_BOOL, false); SET_AST_LOC((yyval.ast_node_ptr), (yyloc)); }
-#line 2207 "lang/y.tab.c"
+#line 2211 "lang/y.tab.c"
     break;
 
   case 47: /* simple_expr: IDENTIFIER  */
-#line 216 "lang/parser.y"
+#line 220 "lang/parser.y"
                           { (yyval.ast_node_ptr) = ast_identifier((yyvsp[0].vident)); SET_AST_LOC((yyval.ast_node_ptr), (yyloc)); }
-#line 2213 "lang/y.tab.c"
+#line 2217 "lang/y.tab.c"
     break;
 
   case 48: /* simple_expr: TOK_VOID  */
-#line 217 "lang/parser.y"
+#line 221 "lang/parser.y"
                           { (yyval.ast_node_ptr) = ast_void(); SET_AST_LOC((yyval.ast_node_ptr), (yyloc)); }
-#line 2219 "lang/y.tab.c"
+#line 2223 "lang/y.tab.c"
     break;
 
   case 49: /* simple_expr: list  */
-#line 218 "lang/parser.y"
+#line 222 "lang/parser.y"
                           { (yyval.ast_node_ptr) = (yyvsp[0].ast_node_ptr); }
-#line 2225 "lang/y.tab.c"
+#line 2229 "lang/y.tab.c"
     break;
 
   case 50: /* simple_expr: array  */
-#line 219 "lang/parser.y"
+#line 223 "lang/parser.y"
                           { (yyval.ast_node_ptr) = (yyvsp[0].ast_node_ptr); }
-#line 2231 "lang/y.tab.c"
+#line 2235 "lang/y.tab.c"
     break;
 
   case 51: /* simple_expr: named_tuple  */
-#line 220 "lang/parser.y"
+#line 224 "lang/parser.y"
                           { (yyval.ast_node_ptr) = (yyvsp[0].ast_node_ptr); }
-#line 2237 "lang/y.tab.c"
+#line 2241 "lang/y.tab.c"
     break;
 
   case 52: /* simple_expr: tuple  */
-#line 221 "lang/parser.y"
+#line 225 "lang/parser.y"
                           { (yyval.ast_node_ptr) = (yyvsp[0].ast_node_ptr); }
-#line 2243 "lang/y.tab.c"
+#line 2247 "lang/y.tab.c"
     break;
 
   case 53: /* simple_expr: fstring  */
-#line 222 "lang/parser.y"
+#line 226 "lang/parser.y"
                           { (yyval.ast_node_ptr) = parse_fstring_expr((yyvsp[0].ast_node_ptr)); }
-#line 2249 "lang/y.tab.c"
+#line 2253 "lang/y.tab.c"
     break;
 
   case 54: /* simple_expr: TOK_CHAR  */
-#line 223 "lang/parser.y"
+#line 227 "lang/parser.y"
                           { (yyval.ast_node_ptr) = ast_char((yyvsp[0].vchar)); SET_AST_LOC((yyval.ast_node_ptr), (yyloc)); }
-#line 2255 "lang/y.tab.c"
+#line 2259 "lang/y.tab.c"
     break;
 
   case 55: /* simple_expr: '(' expr_sequence ')'  */
-#line 224 "lang/parser.y"
+#line 228 "lang/parser.y"
                           { (yyval.ast_node_ptr) = (yyvsp[-1].ast_node_ptr); SET_AST_PARENS((yyval.ast_node_ptr), (yyloc)); }
-#line 2261 "lang/y.tab.c"
+#line 2265 "lang/y.tab.c"
     break;
 
   case 56: /* simple_expr: '(' FN lambda_args ARROW expr_sequence ')'  */
-#line 225 "lang/parser.y"
+#line 229 "lang/parser.y"
                                                { (yyval.ast_node_ptr) = ast_lambda((yyvsp[-3].ast_node_ptr), (yyvsp[-1].ast_node_ptr)); SET_AST_LOC((yyval.ast_node_ptr), (yyloc)); SET_AST_PARENS((yyval.ast_node_ptr), (yyloc)); }
-#line 2267 "lang/y.tab.c"
+#line 2271 "lang/y.tab.c"
     break;
 
   case 57: /* simple_expr: '(' FN TOK_VOID ARROW expr_sequence ')'  */
-#line 226 "lang/parser.y"
+#line 230 "lang/parser.y"
                                                { (yyval.ast_node_ptr) = ast_void_lambda((yyvsp[-1].ast_node_ptr)); SET_AST_LOC((yyval.ast_node_ptr), (yyloc)); SET_AST_PARENS((yyval.ast_node_ptr), (yyloc)); }
-#line 2273 "lang/y.tab.c"
+#line 2277 "lang/y.tab.c"
     break;
 
   case 58: /* simple_expr: '(' LET IDENTIFIER '=' FN lambda_args ARROW expr_sequence ')'  */
-#line 228 "lang/parser.y"
-                                    { (yyval.ast_node_ptr) = ast_let(ast_identifier((yyvsp[-6].vident)), ast_lambda((yyvsp[-3].ast_node_ptr), (yyvsp[-1].ast_node_ptr)), NULL); SET_AST_LOC((yyval.ast_node_ptr), (yyloc)); SET_AST_PARENS((yyval.ast_node_ptr), (yyloc)); }
-#line 2279 "lang/y.tab.c"
+#line 232 "lang/parser.y"
+                                    { (yyval.ast_node_ptr) = ast_let(AST_ID_LOC((yyvsp[-6].vident), (yylsp[-6])), ast_lambda((yyvsp[-3].ast_node_ptr), (yyvsp[-1].ast_node_ptr)), NULL); SET_AST_LOC((yyval.ast_node_ptr), (yyloc)); SET_AST_PARENS((yyval.ast_node_ptr), (yyloc)); }
+#line 2283 "lang/y.tab.c"
     break;
 
   case 59: /* simple_expr: '(' LET IDENTIFIER '=' FN TOK_VOID ARROW expr_sequence ')'  */
-#line 230 "lang/parser.y"
-                                    { (yyval.ast_node_ptr) = ast_let(ast_identifier((yyvsp[-6].vident)), ast_void_lambda((yyvsp[-1].ast_node_ptr)), NULL); SET_AST_LOC((yyval.ast_node_ptr), (yyloc)); SET_AST_PARENS((yyval.ast_node_ptr), (yyloc)); }
-#line 2285 "lang/y.tab.c"
+#line 234 "lang/parser.y"
+                                    { (yyval.ast_node_ptr) = ast_let(AST_ID_LOC((yyvsp[-6].vident), (yylsp[-6])), ast_void_lambda((yyvsp[-1].ast_node_ptr)), NULL); SET_AST_LOC((yyval.ast_node_ptr), (yyloc)); SET_AST_PARENS((yyval.ast_node_ptr), (yyloc)); }
+#line 2289 "lang/y.tab.c"
     break;
 
   case 60: /* simple_expr: '(' '+' ')'  */
-#line 231 "lang/parser.y"
+#line 235 "lang/parser.y"
                           { (yyval.ast_node_ptr) = ast_identifier((ObjString){"+", 1}); SET_AST_LOC((yyval.ast_node_ptr), (yyloc)); }
-#line 2291 "lang/y.tab.c"
+#line 2295 "lang/y.tab.c"
     break;
 
   case 61: /* simple_expr: '(' '-' ')'  */
-#line 232 "lang/parser.y"
+#line 236 "lang/parser.y"
                           { (yyval.ast_node_ptr) = ast_identifier((ObjString){"-", 1}); SET_AST_LOC((yyval.ast_node_ptr), (yyloc)); }
-#line 2297 "lang/y.tab.c"
+#line 2301 "lang/y.tab.c"
     break;
 
   case 62: /* simple_expr: '(' '*' ')'  */
-#line 233 "lang/parser.y"
+#line 237 "lang/parser.y"
                           { (yyval.ast_node_ptr) = ast_identifier((ObjString){"*", 1}); SET_AST_LOC((yyval.ast_node_ptr), (yyloc)); }
-#line 2303 "lang/y.tab.c"
+#line 2307 "lang/y.tab.c"
     break;
 
   case 63: /* simple_expr: '(' '/' ')'  */
-#line 234 "lang/parser.y"
+#line 238 "lang/parser.y"
                           { (yyval.ast_node_ptr) = ast_identifier((ObjString){"/", 1}); SET_AST_LOC((yyval.ast_node_ptr), (yyloc)); }
-#line 2309 "lang/y.tab.c"
+#line 2313 "lang/y.tab.c"
     break;
 
   case 64: /* simple_expr: '(' MODULO ')'  */
-#line 235 "lang/parser.y"
+#line 239 "lang/parser.y"
                           { (yyval.ast_node_ptr) = ast_identifier((ObjString){"%", 1}); SET_AST_LOC((yyval.ast_node_ptr), (yyloc)); }
-#line 2315 "lang/y.tab.c"
+#line 2319 "lang/y.tab.c"
     break;
 
   case 65: /* simple_expr: '(' '<' ')'  */
-#line 236 "lang/parser.y"
+#line 240 "lang/parser.y"
                           { (yyval.ast_node_ptr) = ast_identifier((ObjString){"<", 1}); SET_AST_LOC((yyval.ast_node_ptr), (yyloc)); }
-#line 2321 "lang/y.tab.c"
+#line 2325 "lang/y.tab.c"
     break;
 
   case 66: /* simple_expr: '(' '>' ')'  */
-#line 237 "lang/parser.y"
+#line 241 "lang/parser.y"
                           { (yyval.ast_node_ptr) = ast_identifier((ObjString){">", 1}); SET_AST_LOC((yyval.ast_node_ptr), (yyloc)); }
-#line 2327 "lang/y.tab.c"
+#line 2331 "lang/y.tab.c"
     break;
 
   case 67: /* simple_expr: '(' DOUBLE_AMP ')'  */
-#line 238 "lang/parser.y"
+#line 242 "lang/parser.y"
                           { (yyval.ast_node_ptr) = ast_identifier((ObjString){"&&", 2}); SET_AST_LOC((yyval.ast_node_ptr), (yyloc)); }
-#line 2333 "lang/y.tab.c"
+#line 2337 "lang/y.tab.c"
     break;
 
   case 68: /* simple_expr: '(' DOUBLE_PIPE ')'  */
-#line 239 "lang/parser.y"
+#line 243 "lang/parser.y"
                           { (yyval.ast_node_ptr) = ast_identifier((ObjString){"||", 2}); SET_AST_LOC((yyval.ast_node_ptr), (yyloc)); }
-#line 2339 "lang/y.tab.c"
+#line 2343 "lang/y.tab.c"
     break;
 
   case 69: /* simple_expr: '(' GE ')'  */
-#line 240 "lang/parser.y"
+#line 244 "lang/parser.y"
                           { (yyval.ast_node_ptr) = ast_identifier((ObjString){">=", 2}); SET_AST_LOC((yyval.ast_node_ptr), (yyloc)); }
-#line 2345 "lang/y.tab.c"
+#line 2349 "lang/y.tab.c"
     break;
 
   case 70: /* simple_expr: '(' LE ')'  */
-#line 241 "lang/parser.y"
+#line 245 "lang/parser.y"
                           { (yyval.ast_node_ptr) = ast_identifier((ObjString){"<=", 2}); SET_AST_LOC((yyval.ast_node_ptr), (yyloc)); }
-#line 2351 "lang/y.tab.c"
+#line 2355 "lang/y.tab.c"
     break;
 
   case 71: /* simple_expr: '(' NE ')'  */
-#line 242 "lang/parser.y"
+#line 246 "lang/parser.y"
                           { (yyval.ast_node_ptr) = ast_identifier((ObjString){"!=", 2}); SET_AST_LOC((yyval.ast_node_ptr), (yyloc)); }
-#line 2357 "lang/y.tab.c"
+#line 2361 "lang/y.tab.c"
     break;
 
   case 72: /* simple_expr: '(' EQ ')'  */
-#line 243 "lang/parser.y"
+#line 247 "lang/parser.y"
                           { (yyval.ast_node_ptr) = ast_identifier((ObjString){"==", 2}); SET_AST_LOC((yyval.ast_node_ptr), (yyloc)); }
-#line 2363 "lang/y.tab.c"
+#line 2367 "lang/y.tab.c"
     break;
 
   case 73: /* simple_expr: '(' PIPE ')'  */
-#line 244 "lang/parser.y"
+#line 248 "lang/parser.y"
                           { (yyval.ast_node_ptr) = ast_identifier((ObjString){"|", 1}); SET_AST_LOC((yyval.ast_node_ptr), (yyloc)); }
-#line 2369 "lang/y.tab.c"
+#line 2373 "lang/y.tab.c"
     break;
 
   case 74: /* simple_expr: '(' ':' ')'  */
-#line 245 "lang/parser.y"
+#line 249 "lang/parser.y"
                           { (yyval.ast_node_ptr) = ast_identifier((ObjString){":", 1}); SET_AST_LOC((yyval.ast_node_ptr), (yyloc)); }
-#line 2375 "lang/y.tab.c"
+#line 2379 "lang/y.tab.c"
     break;
 
   case 75: /* simple_expr: '(' DOUBLE_COLON ')'  */
-#line 246 "lang/parser.y"
+#line 250 "lang/parser.y"
                           { (yyval.ast_node_ptr) = ast_identifier((ObjString){"::", 2}); SET_AST_LOC((yyval.ast_node_ptr), (yyloc)); }
-#line 2381 "lang/y.tab.c"
+#line 2385 "lang/y.tab.c"
     break;
 
   case 76: /* simple_expr: '(' IDENTIFIER ')'  */
-#line 247 "lang/parser.y"
-                                  { (yyval.ast_node_ptr) = ast_identifier((yyvsp[-1].vident)); SET_AST_LOC((yyval.ast_node_ptr), (yyloc)); SET_AST_PARENS((yyval.ast_node_ptr), (yyloc)); }
-#line 2387 "lang/y.tab.c"
+#line 251 "lang/parser.y"
+                                  { (yyval.ast_node_ptr) = ast_identifier((yyvsp[-1].vident)); SET_AST_LOC((yyval.ast_node_ptr), (yylsp[-1])); SET_AST_PARENS((yyval.ast_node_ptr), (yyloc)); }
+#line 2391 "lang/y.tab.c"
     break;
 
   case 77: /* expr_sequence: expr  */
-#line 252 "lang/parser.y"
+#line 256 "lang/parser.y"
                                 { (yyval.ast_node_ptr) = (yyvsp[0].ast_node_ptr); }
-#line 2393 "lang/y.tab.c"
+#line 2397 "lang/y.tab.c"
     break;
 
   case 78: /* expr_sequence: expr_sequence ';' expr  */
-#line 253 "lang/parser.y"
+#line 257 "lang/parser.y"
                                 { (yyval.ast_node_ptr) = parse_stmt_list((yyvsp[-2].ast_node_ptr), (yyvsp[0].ast_node_ptr)); }
-#line 2399 "lang/y.tab.c"
+#line 2403 "lang/y.tab.c"
     break;
 
   case 79: /* let_binding: LET TEST_ID '=' expr  */
-#line 257 "lang/parser.y"
-                                    { (yyval.ast_node_ptr) = ast_test_module((yyvsp[0].ast_node_ptr)); SET_AST_LOC((yyval.ast_node_ptr), (yyloc)); }
-#line 2405 "lang/y.tab.c"
+#line 261 "lang/parser.y"
+                                    {
+                                      (yyval.ast_node_ptr) = ast_test_module((yyvsp[0].ast_node_ptr));
+                                      SET_AST_LOC((yyval.ast_node_ptr), (yyloc));
+                                      // Normal compilation replaces test modules with void.
+                                      if ((yyval.ast_node_ptr)->tag == AST_LET) {
+                                        SET_AST_LOC((yyval.ast_node_ptr)->data.AST_LET.binding, (yylsp[-2]));
+                                      }
+                                    }
+#line 2416 "lang/y.tab.c"
     break;
 
   case 80: /* let_binding: LET IDENTIFIER '=' expr  */
-#line 258 "lang/parser.y"
-                                    { (yyval.ast_node_ptr) = ast_let(ast_identifier((yyvsp[-2].vident)), (yyvsp[0].ast_node_ptr), NULL); SET_AST_LOC((yyval.ast_node_ptr), (yyloc)); }
-#line 2411 "lang/y.tab.c"
+#line 269 "lang/parser.y"
+                                    { (yyval.ast_node_ptr) = ast_let(AST_ID_LOC((yyvsp[-2].vident), (yylsp[-2])), (yyvsp[0].ast_node_ptr), NULL); SET_AST_LOC((yyval.ast_node_ptr), (yyloc)); }
+#line 2422 "lang/y.tab.c"
     break;
 
   case 81: /* let_binding: LET IDENTIFIER '=' EXTERN FN fn_signature  */
-#line 260 "lang/parser.y"
-                                    { (yyval.ast_node_ptr) = ast_let(ast_identifier((yyvsp[-4].vident)), ast_extern_fn((yyvsp[-4].vident), (yyvsp[0].ast_node_ptr)), NULL); SET_AST_LOC((yyval.ast_node_ptr), (yyloc)); }
-#line 2417 "lang/y.tab.c"
+#line 271 "lang/parser.y"
+                                    { (yyval.ast_node_ptr) = ast_let(AST_ID_LOC((yyvsp[-4].vident), (yylsp[-4])), ast_extern_fn((yyvsp[-4].vident), (yyvsp[0].ast_node_ptr)), NULL); SET_AST_LOC((yyval.ast_node_ptr), (yyloc)); }
+#line 2428 "lang/y.tab.c"
     break;
 
   case 82: /* let_binding: LET lambda_arg '=' expr  */
-#line 262 "lang/parser.y"
+#line 273 "lang/parser.y"
                                     { (yyval.ast_node_ptr) = ast_let((yyvsp[-2].ast_node_ptr), (yyvsp[0].ast_node_ptr), NULL); SET_AST_LOC((yyval.ast_node_ptr), (yyloc)); }
-#line 2423 "lang/y.tab.c"
+#line 2434 "lang/y.tab.c"
     break;
 
   case 83: /* let_binding: LET expr_list '=' expr  */
-#line 264 "lang/parser.y"
+#line 275 "lang/parser.y"
                                     { (yyval.ast_node_ptr) = ast_let(ast_tuple((yyvsp[-2].ast_node_ptr)), (yyvsp[0].ast_node_ptr), NULL); SET_AST_LOC((yyval.ast_node_ptr), (yyloc));}
-#line 2429 "lang/y.tab.c"
+#line 2440 "lang/y.tab.c"
     break;
 
   case 84: /* let_binding: LET MUT expr_list '=' expr  */
-#line 266 "lang/parser.y"
+#line 277 "lang/parser.y"
                                     { Ast *let = ast_let(ast_tuple((yyvsp[-2].ast_node_ptr)), (yyvsp[0].ast_node_ptr), NULL);
                                       let->data.AST_LET.is_mut = true;
                                       SET_AST_LOC(let, (yyloc));
                                       (yyval.ast_node_ptr) = let;
                                     }
-#line 2439 "lang/y.tab.c"
+#line 2450 "lang/y.tab.c"
     break;
 
   case 85: /* let_binding: LET TOK_VOID '=' expr  */
-#line 275 "lang/parser.y"
+#line 286 "lang/parser.y"
                                     { (yyval.ast_node_ptr) = (yyvsp[0].ast_node_ptr); SET_AST_LOC((yyval.ast_node_ptr), (yyloc)); }
-#line 2445 "lang/y.tab.c"
+#line 2456 "lang/y.tab.c"
     break;
 
   case 86: /* let_binding: let_binding IN expr  */
-#line 276 "lang/parser.y"
+#line 287 "lang/parser.y"
                                     {
                                       Ast *let = (yyvsp[-2].ast_node_ptr);
                                       let->data.AST_LET.in_expr = (yyvsp[0].ast_node_ptr);
                                       SET_AST_LOC(let, (yyloc));
                                       (yyval.ast_node_ptr) = let;
                                     }
-#line 2456 "lang/y.tab.c"
+#line 2467 "lang/y.tab.c"
     break;
 
   case 87: /* let_binding: lambda_expr  */
-#line 282 "lang/parser.y"
+#line 293 "lang/parser.y"
                                     { (yyval.ast_node_ptr) = (yyvsp[0].ast_node_ptr); }
-#line 2462 "lang/y.tab.c"
-    break;
-
-  case 88: /* let_binding: LET '(' IDENTIFIER ')' '=' lambda_expr  */
-#line 285 "lang/parser.y"
-                                    {
-                                      Ast *id = ast_identifier((yyvsp[-3].vident));
-                                      add_custom_binop(id->data.AST_IDENTIFIER.value);
-                                      (yyval.ast_node_ptr) = ast_let(id, (yyvsp[0].ast_node_ptr), NULL);
-                                      SET_AST_LOC((yyval.ast_node_ptr), (yyloc));
-                                    }
 #line 2473 "lang/y.tab.c"
     break;
 
-  case 89: /* let_binding: LET '(' IDENTIFIER ')' '=' expr  */
-#line 293 "lang/parser.y"
+  case 88: /* let_binding: LET '(' IDENTIFIER ')' '=' lambda_expr  */
+#line 296 "lang/parser.y"
                                     {
-                                      Ast *id = ast_identifier((yyvsp[-3].vident));
+                                      Ast *id = AST_ID_LOC((yyvsp[-3].vident), (yylsp[-3]));
                                       add_custom_binop(id->data.AST_IDENTIFIER.value);
                                       (yyval.ast_node_ptr) = ast_let(id, (yyvsp[0].ast_node_ptr), NULL);
                                       SET_AST_LOC((yyval.ast_node_ptr), (yyloc));
@@ -2483,336 +2483,347 @@ yyreduce:
 #line 2484 "lang/y.tab.c"
     break;
 
+  case 89: /* let_binding: LET '(' IDENTIFIER ')' '=' expr  */
+#line 304 "lang/parser.y"
+                                    {
+                                      Ast *id = AST_ID_LOC((yyvsp[-3].vident), (yylsp[-3]));
+                                      add_custom_binop(id->data.AST_IDENTIFIER.value);
+                                      (yyval.ast_node_ptr) = ast_let(id, (yyvsp[0].ast_node_ptr), NULL);
+                                      SET_AST_LOC((yyval.ast_node_ptr), (yyloc));
+                                    }
+#line 2495 "lang/y.tab.c"
+    break;
+
   case 90: /* let_binding: IMPORT PATH_IDENTIFIER  */
-#line 303 "lang/parser.y"
+#line 314 "lang/parser.y"
                                       { (yyval.ast_node_ptr) = ast_import_stmt((yyvsp[0].vident), false); SET_AST_LOC((yyval.ast_node_ptr), (yyloc)); }
-#line 2490 "lang/y.tab.c"
+#line 2501 "lang/y.tab.c"
     break;
 
   case 91: /* let_binding: OPEN PATH_IDENTIFIER  */
-#line 304 "lang/parser.y"
+#line 315 "lang/parser.y"
                                       { (yyval.ast_node_ptr) = ast_import_stmt((yyvsp[0].vident), true); SET_AST_LOC((yyval.ast_node_ptr), (yyloc)); }
-#line 2496 "lang/y.tab.c"
+#line 2507 "lang/y.tab.c"
     break;
 
   case 92: /* let_binding: IMPORT IDENTIFIER  */
-#line 305 "lang/parser.y"
+#line 316 "lang/parser.y"
                                       { (yyval.ast_node_ptr) = ast_import_stmt((yyvsp[0].vident), false); SET_AST_LOC((yyval.ast_node_ptr), (yyloc)); }
-#line 2502 "lang/y.tab.c"
+#line 2513 "lang/y.tab.c"
     break;
 
   case 93: /* let_binding: OPEN IDENTIFIER  */
-#line 306 "lang/parser.y"
+#line 317 "lang/parser.y"
                                       { (yyval.ast_node_ptr) = ast_import_stmt((yyvsp[0].vident), true); SET_AST_LOC((yyval.ast_node_ptr), (yyloc)); }
-#line 2508 "lang/y.tab.c"
+#line 2519 "lang/y.tab.c"
     break;
 
   case 94: /* let_binding: IMPORT TOK_STRING  */
-#line 307 "lang/parser.y"
+#line 318 "lang/parser.y"
                                             { (yyval.ast_node_ptr) = ast_import_from_uri((yyvsp[0].vstr), false); SET_AST_LOC((yyval.ast_node_ptr), (yyloc)); }
-#line 2514 "lang/y.tab.c"
+#line 2525 "lang/y.tab.c"
     break;
 
   case 95: /* let_binding: OPEN TOK_STRING  */
-#line 308 "lang/parser.y"
+#line 319 "lang/parser.y"
                                              { (yyval.ast_node_ptr) = ast_import_from_uri((yyvsp[0].vstr), true); SET_AST_LOC((yyval.ast_node_ptr), (yyloc)); }
-#line 2520 "lang/y.tab.c"
+#line 2531 "lang/y.tab.c"
     break;
 
   case 96: /* let_binding: LET IDENTIFIER ':' IDENTIFIER '=' lambda_expr  */
-#line 309 "lang/parser.y"
+#line 320 "lang/parser.y"
                                                   { (yyval.ast_node_ptr) = ast_trait_impl((yyvsp[-2].vident), (yyvsp[-4].vident), (yyvsp[0].ast_node_ptr)); SET_AST_LOC((yyval.ast_node_ptr), (yyloc)); }
-#line 2526 "lang/y.tab.c"
+#line 2537 "lang/y.tab.c"
     break;
 
   case 97: /* let_binding: LET IDENTIFIER '=' AT IDENTIFIER lambda_expr  */
-#line 310 "lang/parser.y"
-                                                  { (yyval.ast_node_ptr) = ast_decorated_lambda((yyvsp[-1].vident), (yyvsp[-4].vident), (yyvsp[0].ast_node_ptr)); SET_AST_LOC((yyval.ast_node_ptr), (yyloc)); }
-#line 2532 "lang/y.tab.c"
+#line 321 "lang/parser.y"
+                                                  { (yyval.ast_node_ptr) = ast_decorated_lambda((yyvsp[-1].vident), (yyvsp[-4].vident), (yyvsp[0].ast_node_ptr)); SET_AST_LOC((yyval.ast_node_ptr), (yyloc)); SET_AST_LOC((yyval.ast_node_ptr)->data.AST_LET.binding, (yylsp[-4])); SET_AST_LOC((yyval.ast_node_ptr)->data.AST_LET.expr->data.AST_APPLICATION.function, (yylsp[-1])); }
+#line 2543 "lang/y.tab.c"
     break;
 
   case 98: /* let_binding: LET IDENTIFIER '=' AT IDENTIFIER EXTERN FN fn_signature  */
-#line 311 "lang/parser.y"
-                                                             { (yyval.ast_node_ptr) = ast_decorated_signature((yyvsp[-3].vident), (yyvsp[-6].vident), (yyvsp[0].ast_node_ptr)); SET_AST_LOC((yyval.ast_node_ptr), (yyloc)); }
-#line 2538 "lang/y.tab.c"
+#line 322 "lang/parser.y"
+                                                             { (yyval.ast_node_ptr) = ast_decorated_signature((yyvsp[-3].vident), (yyvsp[-6].vident), (yyvsp[0].ast_node_ptr)); SET_AST_LOC((yyval.ast_node_ptr), (yyloc)); SET_AST_LOC((yyval.ast_node_ptr)->data.AST_LET.binding, (yylsp[-6])); SET_AST_LOC((yyval.ast_node_ptr)->data.AST_LET.expr->data.AST_APPLICATION.function, (yylsp[-3])); }
+#line 2549 "lang/y.tab.c"
     break;
 
   case 99: /* lambda_expr: FN lambda_args ARROW expr_sequence ';'  */
-#line 317 "lang/parser.y"
+#line 328 "lang/parser.y"
                                                 { (yyval.ast_node_ptr) = ast_lambda((yyvsp[-3].ast_node_ptr), (yyvsp[-1].ast_node_ptr)); SET_AST_LOC((yyval.ast_node_ptr), (yyloc)); }
-#line 2544 "lang/y.tab.c"
+#line 2555 "lang/y.tab.c"
     break;
 
   case 100: /* lambda_expr: FN TOK_VOID ARROW expr_sequence ';'  */
-#line 318 "lang/parser.y"
+#line 329 "lang/parser.y"
                                                 { (yyval.ast_node_ptr) = ast_void_lambda((yyvsp[-1].ast_node_ptr)); SET_AST_LOC((yyval.ast_node_ptr), (yyloc)); }
-#line 2550 "lang/y.tab.c"
+#line 2561 "lang/y.tab.c"
     break;
 
   case 101: /* lambda_expr: MODULE lambda_args ARROW expr_sequence ';'  */
-#line 319 "lang/parser.y"
+#line 330 "lang/parser.y"
                                               { (yyval.ast_node_ptr) = ast_module(ast_lambda((yyvsp[-3].ast_node_ptr), (yyvsp[-1].ast_node_ptr))); SET_AST_LOC((yyval.ast_node_ptr), (yyloc)); }
-#line 2556 "lang/y.tab.c"
+#line 2567 "lang/y.tab.c"
     break;
 
   case 102: /* lambda_expr: MODULE TOK_VOID ARROW expr_sequence ';'  */
-#line 320 "lang/parser.y"
+#line 331 "lang/parser.y"
                                               { (yyval.ast_node_ptr) = ast_module(ast_lambda(NULL, (yyvsp[-1].ast_node_ptr))); SET_AST_LOC((yyval.ast_node_ptr), (yyloc)); }
-#line 2562 "lang/y.tab.c"
+#line 2573 "lang/y.tab.c"
     break;
 
   case 103: /* lambda_args: lambda_arg  */
-#line 327 "lang/parser.y"
+#line 338 "lang/parser.y"
                                                  { (yyval.ast_node_ptr) = ast_arg_list((yyvsp[0].ast_node_ptr), NULL); }
-#line 2568 "lang/y.tab.c"
+#line 2579 "lang/y.tab.c"
     break;
 
   case 104: /* lambda_args: lambda_arg '=' expr  */
-#line 328 "lang/parser.y"
+#line 339 "lang/parser.y"
                                                  { (yyval.ast_node_ptr) = ast_arg_list(ast_let((yyvsp[-2].ast_node_ptr), (yyvsp[0].ast_node_ptr), NULL), NULL); }
-#line 2574 "lang/y.tab.c"
+#line 2585 "lang/y.tab.c"
     break;
 
   case 105: /* lambda_args: lambda_arg ':' '(' type_expr ')'  */
-#line 329 "lang/parser.y"
+#line 340 "lang/parser.y"
                                                  { (yyval.ast_node_ptr) = ast_arg_list((yyvsp[-4].ast_node_ptr), (yyvsp[-1].ast_node_ptr)); }
-#line 2580 "lang/y.tab.c"
+#line 2591 "lang/y.tab.c"
     break;
 
   case 106: /* lambda_args: lambda_args lambda_arg  */
-#line 330 "lang/parser.y"
+#line 341 "lang/parser.y"
                                                  { (yyval.ast_node_ptr) = ast_arg_list_push((yyvsp[-1].ast_node_ptr), (yyvsp[0].ast_node_ptr), NULL); }
-#line 2586 "lang/y.tab.c"
+#line 2597 "lang/y.tab.c"
     break;
 
   case 107: /* lambda_args: lambda_args lambda_arg '=' expr  */
-#line 331 "lang/parser.y"
+#line 342 "lang/parser.y"
                                                  { (yyval.ast_node_ptr) = ast_arg_list_push((yyvsp[-3].ast_node_ptr), ast_let((yyvsp[-2].ast_node_ptr), (yyvsp[0].ast_node_ptr), NULL), NULL); }
-#line 2592 "lang/y.tab.c"
+#line 2603 "lang/y.tab.c"
     break;
 
   case 108: /* lambda_args: lambda_args lambda_arg ':' '(' type_expr ')'  */
-#line 332 "lang/parser.y"
+#line 343 "lang/parser.y"
                                                  { (yyval.ast_node_ptr) = ast_arg_list_push((yyvsp[-5].ast_node_ptr), (yyvsp[-4].ast_node_ptr), (yyvsp[-1].ast_node_ptr)); }
-#line 2598 "lang/y.tab.c"
+#line 2609 "lang/y.tab.c"
     break;
 
   case 109: /* lambda_arg: IDENTIFIER  */
-#line 336 "lang/parser.y"
+#line 347 "lang/parser.y"
                             { (yyval.ast_node_ptr) = ast_identifier((yyvsp[0].vident)); SET_AST_LOC((yyval.ast_node_ptr), (yyloc)); }
-#line 2604 "lang/y.tab.c"
+#line 2615 "lang/y.tab.c"
     break;
 
   case 110: /* lambda_arg: '(' expr_list ')'  */
-#line 337 "lang/parser.y"
+#line 348 "lang/parser.y"
                             { (yyval.ast_node_ptr) = ast_tuple((yyvsp[-1].ast_node_ptr)); }
-#line 2610 "lang/y.tab.c"
+#line 2621 "lang/y.tab.c"
     break;
 
   case 111: /* lambda_arg: IDENTIFIER DOUBLE_COLON lambda_arg  */
-#line 338 "lang/parser.y"
-                                        { (yyval.ast_node_ptr) = ast_list_prepend(ast_identifier((yyvsp[-2].vident)), (yyvsp[0].ast_node_ptr)); }
-#line 2616 "lang/y.tab.c"
+#line 349 "lang/parser.y"
+                                        { (yyval.ast_node_ptr) = ast_list_prepend(AST_ID_LOC((yyvsp[-2].vident), (yylsp[-2])), (yyvsp[0].ast_node_ptr)); }
+#line 2627 "lang/y.tab.c"
     break;
 
   case 112: /* lambda_arg: '_'  */
-#line 339 "lang/parser.y"
+#line 350 "lang/parser.y"
                                       { (yyval.ast_node_ptr) = Ast_new(AST_PLACEHOLDER_ID); }
-#line 2622 "lang/y.tab.c"
+#line 2633 "lang/y.tab.c"
     break;
 
   case 113: /* list: '[' ']'  */
-#line 344 "lang/parser.y"
+#line 355 "lang/parser.y"
                             { (yyval.ast_node_ptr) = ast_empty_list(); }
-#line 2628 "lang/y.tab.c"
+#line 2639 "lang/y.tab.c"
     break;
 
   case 114: /* list: '[' expr_list ']'  */
-#line 345 "lang/parser.y"
+#line 356 "lang/parser.y"
                             { (yyval.ast_node_ptr) = (yyvsp[-1].ast_node_ptr); }
-#line 2634 "lang/y.tab.c"
+#line 2645 "lang/y.tab.c"
     break;
 
   case 115: /* list: '[' expr_list ',' ']'  */
-#line 346 "lang/parser.y"
+#line 357 "lang/parser.y"
                             { (yyval.ast_node_ptr) = (yyvsp[-2].ast_node_ptr); }
-#line 2640 "lang/y.tab.c"
+#line 2651 "lang/y.tab.c"
     break;
 
   case 116: /* array: '[' '|' '|' ']'  */
-#line 350 "lang/parser.y"
+#line 361 "lang/parser.y"
                                   { (yyval.ast_node_ptr) = ast_empty_array(); }
-#line 2646 "lang/y.tab.c"
+#line 2657 "lang/y.tab.c"
     break;
 
   case 117: /* array: '[' '|' expr_list '|' ']'  */
-#line 351 "lang/parser.y"
+#line 362 "lang/parser.y"
                                   { (yyval.ast_node_ptr) = ast_list_to_array((yyvsp[-2].ast_node_ptr)); }
-#line 2652 "lang/y.tab.c"
+#line 2663 "lang/y.tab.c"
     break;
 
   case 118: /* array: '[' '|' expr_list ',' '|' ']'  */
-#line 352 "lang/parser.y"
+#line 363 "lang/parser.y"
                                   { (yyval.ast_node_ptr) = ast_list_to_array((yyvsp[-3].ast_node_ptr)); }
-#line 2658 "lang/y.tab.c"
+#line 2669 "lang/y.tab.c"
     break;
 
   case 119: /* tuple: '(' expr ')'  */
-#line 357 "lang/parser.y"
+#line 368 "lang/parser.y"
                           { (yyval.ast_node_ptr) = (yyvsp[-1].ast_node_ptr); SET_AST_PARENS((yyval.ast_node_ptr), (yyloc)); }
-#line 2664 "lang/y.tab.c"
+#line 2675 "lang/y.tab.c"
     break;
 
   case 120: /* tuple: '(' expr_list ')'  */
-#line 358 "lang/parser.y"
+#line 369 "lang/parser.y"
                           { (yyval.ast_node_ptr) = ast_tuple((yyvsp[-1].ast_node_ptr)); }
-#line 2670 "lang/y.tab.c"
+#line 2681 "lang/y.tab.c"
     break;
 
   case 121: /* tuple: '(' expr_list ',' ')'  */
-#line 359 "lang/parser.y"
+#line 370 "lang/parser.y"
                           { (yyval.ast_node_ptr) = ast_tuple((yyvsp[-2].ast_node_ptr)); }
-#line 2676 "lang/y.tab.c"
+#line 2687 "lang/y.tab.c"
     break;
 
   case 122: /* named_tuple: '(' named_expr_list ')'  */
-#line 363 "lang/parser.y"
+#line 374 "lang/parser.y"
                             { (yyval.ast_node_ptr) = ast_tuple((yyvsp[-1].ast_node_ptr)); }
-#line 2682 "lang/y.tab.c"
+#line 2693 "lang/y.tab.c"
     break;
 
   case 123: /* named_expr: IDENTIFIER ':' expr  */
-#line 367 "lang/parser.y"
-                        { (yyval.ast_node_ptr) = ast_assoc(ast_identifier((yyvsp[-2].vident)), (yyvsp[0].ast_node_ptr)); }
-#line 2688 "lang/y.tab.c"
+#line 378 "lang/parser.y"
+                        { (yyval.ast_node_ptr) = ast_assoc(AST_ID_LOC((yyvsp[-2].vident), (yylsp[-2])), (yyvsp[0].ast_node_ptr)); }
+#line 2699 "lang/y.tab.c"
     break;
 
   case 124: /* named_expr_list: named_expr  */
-#line 371 "lang/parser.y"
+#line 382 "lang/parser.y"
                { (yyval.ast_node_ptr) = ast_list((yyvsp[0].ast_node_ptr)); }
-#line 2694 "lang/y.tab.c"
+#line 2705 "lang/y.tab.c"
     break;
 
   case 125: /* named_expr_list: named_expr_list ',' named_expr  */
-#line 372 "lang/parser.y"
+#line 383 "lang/parser.y"
                                    { (yyval.ast_node_ptr) = ast_list_push((yyvsp[-2].ast_node_ptr), (yyvsp[0].ast_node_ptr)); }
-#line 2700 "lang/y.tab.c"
+#line 2711 "lang/y.tab.c"
     break;
 
   case 126: /* expr_list: expr  */
-#line 376 "lang/parser.y"
+#line 387 "lang/parser.y"
                           { (yyval.ast_node_ptr) = ast_list((yyvsp[0].ast_node_ptr)); }
-#line 2706 "lang/y.tab.c"
+#line 2717 "lang/y.tab.c"
     break;
 
   case 127: /* expr_list: expr_list ',' expr  */
-#line 377 "lang/parser.y"
+#line 388 "lang/parser.y"
                           { (yyval.ast_node_ptr) = ast_list_push((yyvsp[-2].ast_node_ptr), (yyvsp[0].ast_node_ptr)); }
-#line 2712 "lang/y.tab.c"
+#line 2723 "lang/y.tab.c"
     break;
 
   case 128: /* match_expr: MATCH expr WITH match_branches  */
-#line 381 "lang/parser.y"
+#line 392 "lang/parser.y"
                                    { (yyval.ast_node_ptr) = ast_match((yyvsp[-2].ast_node_ptr), (yyvsp[0].ast_node_ptr)); SET_AST_LOC((yyval.ast_node_ptr), (yyloc)); }
-#line 2718 "lang/y.tab.c"
+#line 2729 "lang/y.tab.c"
     break;
 
   case 129: /* match_expr: IF expr THEN expr ELSE expr  */
-#line 382 "lang/parser.y"
+#line 393 "lang/parser.y"
                                  { (yyval.ast_node_ptr) = ast_if_else((yyvsp[-4].ast_node_ptr), (yyvsp[-2].ast_node_ptr) ,(yyvsp[0].ast_node_ptr)); SET_AST_LOC((yyval.ast_node_ptr), (yyloc));}
-#line 2724 "lang/y.tab.c"
+#line 2735 "lang/y.tab.c"
     break;
 
   case 130: /* match_expr: IF expr THEN expr  */
-#line 383 "lang/parser.y"
+#line 394 "lang/parser.y"
                                  { (yyval.ast_node_ptr) = ast_if_else((yyvsp[-2].ast_node_ptr), (yyvsp[0].ast_node_ptr), NULL); SET_AST_LOC((yyval.ast_node_ptr), (yyloc));}
-#line 2730 "lang/y.tab.c"
+#line 2741 "lang/y.tab.c"
     break;
 
   case 131: /* match_test_clause: expr  */
-#line 387 "lang/parser.y"
+#line 398 "lang/parser.y"
          {(yyval.ast_node_ptr) = (yyvsp[0].ast_node_ptr);}
-#line 2736 "lang/y.tab.c"
+#line 2747 "lang/y.tab.c"
     break;
 
   case 132: /* match_test_clause: expr IF expr  */
-#line 388 "lang/parser.y"
+#line 399 "lang/parser.y"
                  { (yyval.ast_node_ptr) = ast_match_guard_clause((yyvsp[-2].ast_node_ptr), (yyvsp[0].ast_node_ptr));}
-#line 2742 "lang/y.tab.c"
+#line 2753 "lang/y.tab.c"
     break;
 
   case 133: /* match_branches: '|' match_test_clause ARROW expr  */
-#line 391 "lang/parser.y"
+#line 402 "lang/parser.y"
                                                                            {(yyval.ast_node_ptr) = ast_match_branches(NULL, (yyvsp[-2].ast_node_ptr), (yyvsp[0].ast_node_ptr));}
-#line 2748 "lang/y.tab.c"
+#line 2759 "lang/y.tab.c"
     break;
 
   case 134: /* match_branches: match_branches '|' match_test_clause ARROW expr  */
-#line 392 "lang/parser.y"
+#line 403 "lang/parser.y"
                                                                            {(yyval.ast_node_ptr) = ast_match_branches((yyvsp[-4].ast_node_ptr), (yyvsp[-2].ast_node_ptr), (yyvsp[0].ast_node_ptr));}
-#line 2754 "lang/y.tab.c"
+#line 2765 "lang/y.tab.c"
     break;
 
   case 135: /* match_branches: match_branches '|' '_' ARROW expr  */
-#line 393 "lang/parser.y"
+#line 404 "lang/parser.y"
                                                               {(yyval.ast_node_ptr) = ast_match_branches((yyvsp[-4].ast_node_ptr), Ast_new(AST_PLACEHOLDER_ID), (yyvsp[0].ast_node_ptr));}
-#line 2760 "lang/y.tab.c"
+#line 2771 "lang/y.tab.c"
     break;
 
   case 136: /* fstring: FSTRING_START fstring_parts FSTRING_END  */
-#line 396 "lang/parser.y"
+#line 407 "lang/parser.y"
                                                  { (yyval.ast_node_ptr) = (yyvsp[-1].ast_node_ptr); }
-#line 2766 "lang/y.tab.c"
+#line 2777 "lang/y.tab.c"
     break;
 
   case 137: /* fstring_parts: %empty  */
-#line 400 "lang/parser.y"
+#line 411 "lang/parser.y"
                                 { (yyval.ast_node_ptr) = ast_empty_list(); }
-#line 2772 "lang/y.tab.c"
+#line 2783 "lang/y.tab.c"
     break;
 
   case 138: /* fstring_parts: fstring_parts fstring_part  */
-#line 401 "lang/parser.y"
+#line 412 "lang/parser.y"
                                 { (yyval.ast_node_ptr) = ast_list_push((yyvsp[-1].ast_node_ptr), (yyvsp[0].ast_node_ptr)); }
-#line 2778 "lang/y.tab.c"
+#line 2789 "lang/y.tab.c"
     break;
 
   case 139: /* fstring_part: FSTRING_TEXT  */
-#line 405 "lang/parser.y"
+#line 416 "lang/parser.y"
                                                   { (yyval.ast_node_ptr) = ast_string((yyvsp[0].vstr)); }
-#line 2784 "lang/y.tab.c"
+#line 2795 "lang/y.tab.c"
     break;
 
   case 140: /* fstring_part: FSTRING_INTERP_START expr FSTRING_INTERP_END  */
-#line 406 "lang/parser.y"
+#line 417 "lang/parser.y"
                                                   { (yyval.ast_node_ptr) = (yyvsp[-1].ast_node_ptr); }
-#line 2790 "lang/y.tab.c"
+#line 2801 "lang/y.tab.c"
     break;
 
   case 141: /* type_decl: TYPE IDENTIFIER '=' type_expr  */
-#line 410 "lang/parser.y"
+#line 421 "lang/parser.y"
                                   {
-                                    Ast *type_decl = ast_let(ast_identifier((yyvsp[-2].vident)), (yyvsp[0].ast_node_ptr), NULL);
+                                    Ast *type_decl = ast_let(AST_ID_LOC((yyvsp[-2].vident), (yylsp[-2])), (yyvsp[0].ast_node_ptr), NULL);
                                     type_decl->tag = AST_TYPE_DECL;
                                     SET_AST_LOC(type_decl, (yyloc));
                                     (yyval.ast_node_ptr) = type_decl;
                                   }
-#line 2801 "lang/y.tab.c"
+#line 2812 "lang/y.tab.c"
     break;
 
   case 142: /* type_decl: TYPE IDENTIFIER  */
-#line 417 "lang/parser.y"
+#line 428 "lang/parser.y"
                                  {
-                                      Ast *type_decl = ast_let(ast_identifier((yyvsp[0].vident)), NULL, NULL);
+                                      Ast *type_decl = ast_let(AST_ID_LOC((yyvsp[0].vident), (yylsp[0])), NULL, NULL);
                                       type_decl->tag = AST_TYPE_DECL;
                                       SET_AST_LOC(type_decl, (yyloc));
                                       (yyval.ast_node_ptr) = type_decl;
                                    }
-#line 2812 "lang/y.tab.c"
+#line 2823 "lang/y.tab.c"
     break;
 
   case 143: /* type_decl: TYPE type_args '=' type_expr  */
-#line 424 "lang/parser.y"
+#line 435 "lang/parser.y"
                                  {
                                     Ast *args = (yyvsp[-2].ast_node_ptr);
                                     AstList *name_param = args->data.AST_LAMBDA.params;
@@ -2829,11 +2840,11 @@ yyreduce:
                                     SET_AST_LOC(type_decl, (yyloc));
                                     (yyval.ast_node_ptr) = type_decl;
                                   }
-#line 2833 "lang/y.tab.c"
+#line 2844 "lang/y.tab.c"
     break;
 
   case 144: /* type_decl: TYPE type_args  */
-#line 440 "lang/parser.y"
+#line 451 "lang/parser.y"
                    {
                                     Ast *args = (yyvsp[0].ast_node_ptr);
                                     AstList *name_param = args->data.AST_LAMBDA.params;
@@ -2850,137 +2861,137 @@ yyreduce:
                                     SET_AST_LOC(type_decl, (yyloc));
                                     (yyval.ast_node_ptr) = type_decl;
                                   }
-#line 2854 "lang/y.tab.c"
+#line 2865 "lang/y.tab.c"
     break;
 
   case 145: /* type_args: IDENTIFIER IDENTIFIER  */
-#line 459 "lang/parser.y"
-                                         { (yyval.ast_node_ptr) = ast_arg_list_push(ast_arg_list(ast_identifier((yyvsp[-1].vident)), NULL), ast_identifier((yyvsp[0].vident)), NULL); }
-#line 2860 "lang/y.tab.c"
+#line 470 "lang/parser.y"
+                                         { (yyval.ast_node_ptr) = ast_arg_list_push(ast_arg_list(AST_ID_LOC((yyvsp[-1].vident), (yylsp[-1])), NULL), AST_ID_LOC((yyvsp[0].vident), (yylsp[0])), NULL); }
+#line 2871 "lang/y.tab.c"
     break;
 
   case 146: /* type_args: type_args IDENTIFIER  */
-#line 460 "lang/parser.y"
-                                         { (yyval.ast_node_ptr) = ast_arg_list_push((yyvsp[-1].ast_node_ptr), ast_identifier((yyvsp[0].vident)), NULL); }
-#line 2866 "lang/y.tab.c"
+#line 471 "lang/parser.y"
+                                         { (yyval.ast_node_ptr) = ast_arg_list_push((yyvsp[-1].ast_node_ptr), AST_ID_LOC((yyvsp[0].vident), (yylsp[0])), NULL); }
+#line 2877 "lang/y.tab.c"
     break;
 
   case 147: /* fn_signature: type_expr ARROW type_expr  */
-#line 463 "lang/parser.y"
+#line 474 "lang/parser.y"
                                         { (yyval.ast_node_ptr) = ast_fn_sig((yyvsp[-2].ast_node_ptr), (yyvsp[0].ast_node_ptr)); }
-#line 2872 "lang/y.tab.c"
+#line 2883 "lang/y.tab.c"
     break;
 
   case 148: /* fn_signature: fn_signature ARROW type_expr  */
-#line 464 "lang/parser.y"
+#line 475 "lang/parser.y"
                                         { (yyval.ast_node_ptr) = ast_fn_sig_push((yyvsp[-2].ast_node_ptr), (yyvsp[0].ast_node_ptr)); }
-#line 2878 "lang/y.tab.c"
+#line 2889 "lang/y.tab.c"
     break;
 
   case 149: /* tuple_type: type_expr_no_tuple ',' type_expr_no_tuple  */
-#line 468 "lang/parser.y"
+#line 479 "lang/parser.y"
                                               { (yyval.ast_node_ptr) = ast_tuple_type((yyvsp[-2].ast_node_ptr), (yyvsp[0].ast_node_ptr)); }
-#line 2884 "lang/y.tab.c"
+#line 2895 "lang/y.tab.c"
     break;
 
   case 150: /* tuple_type: tuple_type ',' type_expr_no_tuple  */
-#line 469 "lang/parser.y"
+#line 480 "lang/parser.y"
                                              { (yyval.ast_node_ptr) = ast_tuple_type_push((yyvsp[-2].ast_node_ptr), (yyvsp[0].ast_node_ptr)); }
-#line 2890 "lang/y.tab.c"
+#line 2901 "lang/y.tab.c"
     break;
 
   case 151: /* type_expr: type_expr_no_tuple  */
-#line 473 "lang/parser.y"
+#line 484 "lang/parser.y"
                               { (yyval.ast_node_ptr) = (yyvsp[0].ast_node_ptr); }
-#line 2896 "lang/y.tab.c"
+#line 2907 "lang/y.tab.c"
     break;
 
   case 152: /* type_expr: tuple_type  */
-#line 474 "lang/parser.y"
+#line 485 "lang/parser.y"
                               { (yyval.ast_node_ptr) = (yyvsp[0].ast_node_ptr); }
-#line 2902 "lang/y.tab.c"
+#line 2913 "lang/y.tab.c"
     break;
 
   case 153: /* type_expr_no_tuple: type_atom  */
-#line 478 "lang/parser.y"
+#line 489 "lang/parser.y"
                                     { (yyval.ast_node_ptr) = (yyvsp[0].ast_node_ptr); }
-#line 2908 "lang/y.tab.c"
+#line 2919 "lang/y.tab.c"
     break;
 
   case 154: /* type_expr_no_tuple: '|' type_atom  */
-#line 479 "lang/parser.y"
+#line 490 "lang/parser.y"
                                     { (yyval.ast_node_ptr) = ast_list((yyvsp[0].ast_node_ptr)); }
-#line 2914 "lang/y.tab.c"
+#line 2925 "lang/y.tab.c"
     break;
 
   case 155: /* type_expr_no_tuple: type_expr_no_tuple '|' type_atom  */
-#line 480 "lang/parser.y"
+#line 491 "lang/parser.y"
                                      { (yyval.ast_node_ptr) = ast_list_push((yyvsp[-2].ast_node_ptr), (yyvsp[0].ast_node_ptr)); }
-#line 2920 "lang/y.tab.c"
+#line 2931 "lang/y.tab.c"
     break;
 
   case 156: /* type_expr_no_tuple: fn_signature  */
-#line 481 "lang/parser.y"
+#line 492 "lang/parser.y"
                                     { (yyval.ast_node_ptr) = ast_fn_signature_of_list((yyvsp[0].ast_node_ptr)); }
-#line 2926 "lang/y.tab.c"
+#line 2937 "lang/y.tab.c"
     break;
 
   case 157: /* type_expr_no_tuple: type_atom TRIPLE_DOT  */
-#line 482 "lang/parser.y"
+#line 493 "lang/parser.y"
                                     { (yyval.ast_node_ptr) = ast_variadic_expr((yyvsp[-1].ast_node_ptr)); }
-#line 2932 "lang/y.tab.c"
+#line 2943 "lang/y.tab.c"
     break;
 
   case 158: /* type_atom: IDENTIFIER  */
-#line 486 "lang/parser.y"
-                              { (yyval.ast_node_ptr) = ast_identifier((yyvsp[0].vident)); }
-#line 2938 "lang/y.tab.c"
+#line 497 "lang/parser.y"
+                              { (yyval.ast_node_ptr) = AST_ID_LOC((yyvsp[0].vident), (yylsp[0])); }
+#line 2949 "lang/y.tab.c"
     break;
 
   case 159: /* type_atom: IDENTIFIER '=' INTEGER  */
-#line 487 "lang/parser.y"
-                              { (yyval.ast_node_ptr) = ast_let(ast_identifier((yyvsp[-2].vident)), AST_CONST(AST_INT, (yyvsp[0].vint)), NULL); }
-#line 2944 "lang/y.tab.c"
+#line 498 "lang/parser.y"
+                              { (yyval.ast_node_ptr) = ast_let(AST_ID_LOC((yyvsp[-2].vident), (yylsp[-2])), AST_CONST(AST_INT, (yyvsp[0].vint)), NULL); }
+#line 2955 "lang/y.tab.c"
     break;
 
   case 160: /* type_atom: IDENTIFIER OF type_atom  */
-#line 488 "lang/parser.y"
-                              { (yyval.ast_node_ptr) = ast_cons_decl(TOKEN_OF, ast_identifier((yyvsp[-2].vident)), (yyvsp[0].ast_node_ptr)); }
-#line 2950 "lang/y.tab.c"
+#line 499 "lang/parser.y"
+                              { (yyval.ast_node_ptr) = ast_cons_decl(TOKEN_OF, AST_ID_LOC((yyvsp[-2].vident), (yylsp[-2])), (yyvsp[0].ast_node_ptr)); }
+#line 2961 "lang/y.tab.c"
     break;
 
   case 161: /* type_atom: IDENTIFIER ':' type_expr_no_tuple  */
-#line 489 "lang/parser.y"
-                                       { (yyval.ast_node_ptr) = ast_assoc(ast_identifier((yyvsp[-2].vident)), (yyvsp[0].ast_node_ptr)); }
-#line 2956 "lang/y.tab.c"
+#line 500 "lang/parser.y"
+                                       { (yyval.ast_node_ptr) = ast_assoc(AST_ID_LOC((yyvsp[-2].vident), (yylsp[-2])), (yyvsp[0].ast_node_ptr)); }
+#line 2967 "lang/y.tab.c"
     break;
 
   case 162: /* type_atom: '(' type_expr ')'  */
-#line 490 "lang/parser.y"
+#line 501 "lang/parser.y"
                               { (yyval.ast_node_ptr) = (yyvsp[-1].ast_node_ptr); }
-#line 2962 "lang/y.tab.c"
+#line 2973 "lang/y.tab.c"
     break;
 
   case 163: /* type_atom: '(' type_expr_no_tuple ',' ')'  */
-#line 491 "lang/parser.y"
+#line 502 "lang/parser.y"
                                    { (yyval.ast_node_ptr) = ast_tuple_type_single((yyvsp[-2].ast_node_ptr)); }
-#line 2968 "lang/y.tab.c"
+#line 2979 "lang/y.tab.c"
     break;
 
   case 164: /* type_atom: '(' tuple_type ',' ')'  */
-#line 492 "lang/parser.y"
+#line 503 "lang/parser.y"
                               { (yyval.ast_node_ptr) = (yyvsp[-2].ast_node_ptr); }
-#line 2974 "lang/y.tab.c"
+#line 2985 "lang/y.tab.c"
     break;
 
   case 165: /* type_atom: TOK_VOID  */
-#line 493 "lang/parser.y"
+#line 504 "lang/parser.y"
                               { (yyval.ast_node_ptr) = ast_void(); }
-#line 2980 "lang/y.tab.c"
+#line 2991 "lang/y.tab.c"
     break;
 
   case 166: /* type_atom: IDENTIFIER '.' IDENTIFIER  */
-#line 494 "lang/parser.y"
+#line 505 "lang/parser.y"
                               {
                                 Ast *record = ast_identifier((yyvsp[-2].vident));
                                 Ast *member = ast_identifier((yyvsp[0].vident));
@@ -2989,11 +3000,11 @@ yyreduce:
                                 (yyval.ast_node_ptr) = ast_record_access(record, member);
                                 SET_AST_LOC((yyval.ast_node_ptr), (yyloc));
                               }
-#line 2993 "lang/y.tab.c"
+#line 3004 "lang/y.tab.c"
     break;
 
 
-#line 2997 "lang/y.tab.c"
+#line 3008 "lang/y.tab.c"
 
       default: break;
     }
@@ -3191,7 +3202,7 @@ yyreturnlab:
   return yyresult;
 }
 
-#line 503 "lang/parser.y"
+#line 514 "lang/parser.y"
 
 
 

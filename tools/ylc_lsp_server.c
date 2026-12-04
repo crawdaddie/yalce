@@ -28,6 +28,10 @@
 
 #define LSP_DIAGNOSTIC_ERROR 1
 #define LSP_SYNC_FULL 1
+#define LSP_TOKEN_MOD_NONE 0
+#define UTF8_CONT_MASK 0xc0
+#define UTF8_CONT_TAG 0x80
+#define UTF8_FOUR_BYTE 0xf0
 #define LSP_INVALID_REQUEST -32600
 #define LSP_INVALID_PARAMS -32602
 #define SERVER_CONTINUE 0
@@ -2506,7 +2510,11 @@ static void parse_doc(document *doc) {
     return;
   }
 
+  // Retain tests in the edited document; imported modules keep normal parsing.
+  bool test_mode = ylc_config.test_mode;
+  ylc_config.test_mode = true;
   doc->root = parse_input_buffer(doc->path, doc->text);
+  ylc_config.test_mode = test_mode;
   doc->parse_error = *parse_last_error();
 }
 
@@ -2765,6 +2773,222 @@ static bool json_get_bool_default(struct json_object *obj, const char *key,
   return json_object_get_boolean(field);
 }
 
+// Values match the semantic-token legend advertised during initialization.
+typedef enum {
+  SEM_NONE,
+  SEM_VARIABLE,
+  SEM_FUNCTION,
+  SEM_TYPE,
+} semantic_kind;
+
+static const char *semantic_names[] = {"variable", "function", "type"};
+
+typedef struct {
+  document *doc;
+  size_t length;
+  unsigned char *kinds;
+} semantic_context;
+
+static semantic_kind semantic_value(Ast *node) {
+  if (node && ((node->type && (node->type->kind == T_FN || is_module(node->type))) ||
+               node->tag == AST_LAMBDA || node->tag == AST_MODULE ||
+               node->tag == AST_EXTERN_FN)) {
+    return SEM_FUNCTION;
+  }
+  return SEM_VARIABLE;
+}
+
+static void semantic_walk(semantic_context *ctx, Ast *node, semantic_kind kind);
+
+static void semantic_list(semantic_context *ctx, AstList *list,
+                          semantic_kind kind) {
+  for (; list; list = list->next) {
+    semantic_walk(ctx, list->ast, kind);
+  }
+}
+
+static void semantic_walk(semantic_context *ctx, Ast *node, semantic_kind kind) {
+  if (!node) {
+    return;
+  }
+  // Imported and synthesized nodes must not color unrelated source offsets.
+  if (node->loc_info && node->loc_info->src_file &&
+      strcmp(node->loc_info->src_file, ctx->doc->path) != 0) {
+    return;
+  }
+
+  switch (node->tag) {
+  case AST_IDENTIFIER: {
+    const char *name = identifier_name(node);
+    if (!node->loc_info || !name ||
+        (!isalpha((unsigned char)name[0]) && name[0] != '_')) {
+      return;
+    }
+    long long offset = node->loc_info->absolute_offset;
+    size_t length = strlen(name);
+    if (offset < 0 || (size_t)offset >= ctx->length ||
+        length > ctx->length - (size_t)offset ||
+        strncmp(ctx->doc->text + offset, name, length) != 0) {
+      return;
+    }
+    // Decorators include their @ prefix and retain the syntax keyword color.
+    if (offset > 0 && ctx->doc->text[offset - 1] == '@') {
+      return;
+    }
+    if (kind == SEM_VARIABLE) {
+      kind = semantic_value(node);
+    }
+    memset(ctx->kinds + offset, kind, length);
+    return;
+  }
+  case AST_BODY:
+    semantic_list(ctx, node->data.AST_BODY.stmts, kind);
+    return;
+  case AST_TYPE_DECL:
+    semantic_walk(ctx, node->data.AST_LET.binding, SEM_TYPE);
+    semantic_walk(ctx, node->data.AST_LET.expr, SEM_TYPE);
+    return;
+  case AST_LET:
+  case AST_LOOP:
+    semantic_walk(ctx, node->data.AST_LET.binding,
+                  kind == SEM_TYPE ? kind
+                                   : semantic_value(node->data.AST_LET.expr));
+    semantic_walk(ctx, node->data.AST_LET.expr, kind);
+    semantic_walk(ctx, node->data.AST_LET.in_expr, kind);
+    return;
+  case AST_LAMBDA:
+  case AST_MODULE:
+    kind = kind == SEM_TYPE ? SEM_TYPE : SEM_VARIABLE;
+    semantic_list(ctx, node->data.AST_LAMBDA.params, kind);
+    semantic_list(ctx, node->data.AST_LAMBDA.type_annotations, SEM_TYPE);
+    semantic_walk(ctx, node->data.AST_LAMBDA.body, kind);
+    return;
+  case AST_EXTERN_FN:
+    semantic_walk(ctx, node->data.AST_EXTERN_FN.signature_types, SEM_TYPE);
+    return;
+  case AST_APPLICATION:
+    semantic_walk(ctx, node->data.AST_APPLICATION.function,
+                  kind == SEM_TYPE ? kind : SEM_FUNCTION);
+    for (size_t i = 0; i < node->data.AST_APPLICATION.len; i++) {
+      semantic_walk(ctx, node->data.AST_APPLICATION.args + i,
+                    kind == SEM_TYPE ? SEM_TYPE : SEM_VARIABLE);
+    }
+    return;
+  case AST_RECORD_ACCESS:
+    semantic_walk(ctx, node->data.AST_RECORD_ACCESS.record,
+                  kind == SEM_TYPE ? kind : SEM_VARIABLE);
+    semantic_walk(ctx, node->data.AST_RECORD_ACCESS.member,
+                  kind == SEM_VARIABLE ? semantic_value(node) : kind);
+    return;
+  case AST_FN_SIGNATURE:
+    kind = SEM_TYPE;
+    // Signatures share the list representation.
+    __attribute__((fallthrough));
+  case AST_LIST:
+  case AST_ARRAY:
+  case AST_TUPLE:
+  case AST_FMT_STRING:
+    for (size_t i = 0; i < node->data.AST_LIST.len; i++) {
+      semantic_walk(ctx, node->data.AST_LIST.items + i, kind);
+    }
+    return;
+  case AST_MATCH:
+    semantic_walk(ctx, node->data.AST_MATCH.expr, kind);
+    for (size_t i = 0; i < node->data.AST_MATCH.len * 2; i++) {
+      semantic_walk(ctx, node->data.AST_MATCH.branches + i, kind);
+    }
+    return;
+  case AST_BINOP:
+  case AST_ASSOC:
+    semantic_walk(ctx, node->data.AST_BINOP.left, kind);
+    semantic_walk(ctx, node->data.AST_BINOP.right, kind);
+    return;
+  case AST_UNOP:
+    semantic_walk(ctx, node->data.AST_UNOP.expr, kind);
+    return;
+  case AST_YIELD:
+  case AST_SPREAD_OP:
+    semantic_walk(ctx, node->data.AST_YIELD.expr, kind);
+    return;
+  case AST_MATCH_GUARD_CLAUSE:
+    semantic_walk(ctx, node->data.AST_MATCH_GUARD_CLAUSE.test_expr, kind);
+    semantic_walk(ctx, node->data.AST_MATCH_GUARD_CLAUSE.guard_expr, kind);
+    return;
+  case AST_RANGE_EXPRESSION:
+    semantic_walk(ctx, node->data.AST_RANGE_EXPRESSION.from, kind);
+    semantic_walk(ctx, node->data.AST_RANGE_EXPRESSION.to, kind);
+    return;
+  case AST_TRAIT_IMPL:
+    semantic_walk(ctx, node->data.AST_TRAIT_IMPL.impl, kind);
+    return;
+  default:
+    return;
+  }
+}
+
+static void handle_semantic_tokens(lsp_server *server, int id,
+                                   struct json_object *params) {
+  struct json_object *text_document = NULL;
+  if (!json_object_object_get_ex(params, "textDocument", &text_document) ||
+      !json_get_string(text_document, "uri")) {
+    send_error_int(id, LSP_INVALID_PARAMS, "missing textDocument uri");
+    return;
+  }
+
+  document *doc = find_doc(server, json_get_string(text_document, "uri"));
+  struct json_object *result = json_object_new_object();
+  struct json_object *data = json_object_new_array();
+  json_object_object_add(result, "data", data);
+  if (!doc || !ensure_doc_analysis(doc) || !doc->text) {
+    send_response_int(id, result);
+    return;
+  }
+
+  semantic_context ctx = {.doc = doc, .length = strlen(doc->text)};
+  ctx.kinds = calloc(ctx.length + 1, sizeof(*ctx.kinds));
+  if (!ctx.kinds) {
+    json_object_put(result);
+    send_response_int(id, json_object_new_null());
+    return;
+  }
+  semantic_walk(&ctx, doc->root, SEM_VARIABLE);
+
+  // Source order removes duplicates and handles reordered pipe expressions.
+  int line = 0, column = 0, last_line = 0, last_column = 0;
+  for (size_t i = 0; i < ctx.length;) {
+    unsigned char ch = (unsigned char)doc->text[i];
+    if (ctx.kinds[i] != SEM_NONE) {
+      size_t start = i;
+      semantic_kind kind = ctx.kinds[i];
+      while (i < ctx.length && ctx.kinds[i] == kind) {
+        i++;
+      }
+      int length = (int)(i - start);
+      json_object_array_add(data, json_object_new_int(line - last_line));
+      json_object_array_add(
+          data, json_object_new_int(line == last_line ? column - last_column
+                                                     : column));
+      json_object_array_add(data, json_object_new_int(length));
+      json_object_array_add(data, json_object_new_int(kind - SEM_VARIABLE));
+      json_object_array_add(data, json_object_new_int(LSP_TOKEN_MOD_NONE));
+      last_line = line;
+      last_column = column;
+      column += length;
+      continue;
+    }
+    if (ch == '\n') {
+      line++;
+      column = 0;
+    } else if ((ch & UTF8_CONT_MASK) != UTF8_CONT_TAG) {
+      // LSP defaults to UTF-16; astral characters occupy two code units.
+      column += ch >= UTF8_FOUR_BYTE ? 2 : 1;
+    }
+    i++;
+  }
+  free(ctx.kinds);
+  send_response_int(id, result);
+}
+
 static void handle_initialize(lsp_server *server, int id) {
   struct json_object *result = json_object_new_object();
   struct json_object *capabilities = json_object_new_object();
@@ -2804,6 +3028,17 @@ static void handle_initialize(lsp_server *server, int id) {
                          trigger_characters);
   json_object_object_add(capabilities, "completionProvider",
                          completion_provider);
+  struct json_object *semantic = json_object_new_object();
+  struct json_object *legend = json_object_new_object();
+  struct json_object *types = json_object_new_array();
+  for (size_t i = 0; i < sizeof(semantic_names) / sizeof(semantic_names[0]); i++) {
+    json_object_array_add(types, json_object_new_string(semantic_names[i]));
+  }
+  json_object_object_add(legend, "tokenTypes", types);
+  json_object_object_add(legend, "tokenModifiers", json_object_new_array());
+  json_object_object_add(semantic, "legend", legend);
+  json_object_object_add(semantic, "full", json_object_new_boolean(1));
+  json_object_object_add(capabilities, "semanticTokensProvider", semantic);
   json_object_object_add(result, "capabilities", capabilities);
 
   send_response_int(id, result);
@@ -3776,6 +4011,11 @@ static int handle_request(lsp_server *server, struct json_object *message) {
   if (strcmp(method, "textDocument/selectionRange") == 0 && id >= 0) {
     handle_selection_range(server, id, params);
     return 0;
+  }
+
+  if (strcmp(method, "textDocument/semanticTokens/full") == 0 && id >= 0) {
+    handle_semantic_tokens(server, id, params);
+    return SERVER_CONTINUE;
   }
 
   if (strcmp(method, "textDocument/hover") == 0 && id >= 0) {

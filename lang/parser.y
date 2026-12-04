@@ -20,6 +20,10 @@ extern char *yytext;
   ast_set_loc((ast), (loc).first_line, (loc).first_column, (loc).last_line,  \
               (loc).last_column)
 
+/* Keep identifier spans even when their enclosing node spans a declaration. */
+#define AST_ID_LOC(value, loc)                                              \
+  ({ Ast *id = ast_identifier(value); SET_AST_LOC(id, loc); id; })
+
 #define SET_AST_PARENS(ast, loc)                                             \
   ast_set_parens((ast), (loc).first_line, (loc).first_column, (loc).last_line, \
                  (loc).last_column)
@@ -176,7 +180,7 @@ expr:
   | BANG expr %prec UMINUS             { $$ = ast_application(ast_identifier((ObjString){"!", 1}), $2); }
   | IDENTIFIER_LIST                   { $$ = ast_typed_empty_list($1); }
   | FOR IDENTIFIER '=' expr IN expr   {
-                                          Ast *let = ast_let(ast_identifier($2), $4, $6);
+                                          Ast *let = ast_let(AST_ID_LOC($2, @2), $4, $6);
                                           let->tag = AST_LOOP;
                                           $$ = let;
 
@@ -225,9 +229,9 @@ simple_expr:
   | '(' FN lambda_args ARROW expr_sequence ')' { $$ = ast_lambda($3, $5); SET_AST_LOC($$, @$); SET_AST_PARENS($$, @$); }
   | '(' FN TOK_VOID ARROW expr_sequence ')'    { $$ = ast_void_lambda($5); SET_AST_LOC($$, @$); SET_AST_PARENS($$, @$); }
   | '(' LET IDENTIFIER '=' FN lambda_args ARROW expr_sequence ')'
-                                    { $$ = ast_let(ast_identifier($3), ast_lambda($6, $8), NULL); SET_AST_LOC($$, @$); SET_AST_PARENS($$, @$); }
+                                    { $$ = ast_let(AST_ID_LOC($3, @3), ast_lambda($6, $8), NULL); SET_AST_LOC($$, @$); SET_AST_PARENS($$, @$); }
   | '(' LET IDENTIFIER '=' FN TOK_VOID ARROW expr_sequence ')'
-                                    { $$ = ast_let(ast_identifier($3), ast_void_lambda($8), NULL); SET_AST_LOC($$, @$); SET_AST_PARENS($$, @$); }
+                                    { $$ = ast_let(AST_ID_LOC($3, @3), ast_void_lambda($8), NULL); SET_AST_LOC($$, @$); SET_AST_PARENS($$, @$); }
   | '(' '+' ')'           { $$ = ast_identifier((ObjString){"+", 1}); SET_AST_LOC($$, @$); }
   | '(' '-' ')'           { $$ = ast_identifier((ObjString){"-", 1}); SET_AST_LOC($$, @$); }
   | '(' '*' ')'           { $$ = ast_identifier((ObjString){"*", 1}); SET_AST_LOC($$, @$); }
@@ -244,7 +248,7 @@ simple_expr:
   | '(' PIPE ')'          { $$ = ast_identifier((ObjString){"|", 1}); SET_AST_LOC($$, @$); }
   | '(' ':' ')'           { $$ = ast_identifier((ObjString){":", 1}); SET_AST_LOC($$, @$); }
   | '(' DOUBLE_COLON ')'  { $$ = ast_identifier((ObjString){"::", 2}); SET_AST_LOC($$, @$); }
-  | '(' IDENTIFIER ')'            { $$ = ast_identifier($2); SET_AST_LOC($$, @$); SET_AST_PARENS($$, @$); }
+  | '(' IDENTIFIER ')'            { $$ = ast_identifier($2); SET_AST_LOC($$, @2); SET_AST_PARENS($$, @$); }
   ;
 
 
@@ -254,10 +258,17 @@ expr_sequence:
   ;
 
 let_binding:
-    LET TEST_ID '=' expr            { $$ = ast_test_module($4); SET_AST_LOC($$, @$); }
-  | LET IDENTIFIER '=' expr         { $$ = ast_let(ast_identifier($2), $4, NULL); SET_AST_LOC($$, @$); }
+    LET TEST_ID '=' expr            {
+                                      $$ = ast_test_module($4);
+                                      SET_AST_LOC($$, @$);
+                                      // Normal compilation replaces test modules with void.
+                                      if ($$->tag == AST_LET) {
+                                        SET_AST_LOC($$->data.AST_LET.binding, @2);
+                                      }
+                                    }
+  | LET IDENTIFIER '=' expr         { $$ = ast_let(AST_ID_LOC($2, @2), $4, NULL); SET_AST_LOC($$, @$); }
   | LET IDENTIFIER '=' EXTERN FN fn_signature  
-                                    { $$ = ast_let(ast_identifier($2), ast_extern_fn($2, $6), NULL); SET_AST_LOC($$, @$); }
+                                    { $$ = ast_let(AST_ID_LOC($2, @2), ast_extern_fn($2, $6), NULL); SET_AST_LOC($$, @$); }
 
   | LET lambda_arg '=' expr         { $$ = ast_let($2, $4, NULL); SET_AST_LOC($$, @$); }
 
@@ -283,7 +294,7 @@ let_binding:
 
   | LET '(' IDENTIFIER ')' '=' lambda_expr 
                                     {
-                                      Ast *id = ast_identifier($3);
+                                      Ast *id = AST_ID_LOC($3, @3);
                                       add_custom_binop(id->data.AST_IDENTIFIER.value);
                                       $$ = ast_let(id, $6, NULL);
                                       SET_AST_LOC($$, @$);
@@ -291,7 +302,7 @@ let_binding:
 
   | LET '(' IDENTIFIER ')' '=' expr
                                     {
-                                      Ast *id = ast_identifier($3);
+                                      Ast *id = AST_ID_LOC($3, @3);
                                       add_custom_binop(id->data.AST_IDENTIFIER.value);
                                       $$ = ast_let(id, $6, NULL);
                                       SET_AST_LOC($$, @$);
@@ -307,8 +318,8 @@ let_binding:
   | IMPORT TOK_STRING                       { $$ = ast_import_from_uri($2, false); SET_AST_LOC($$, @$); }
   | OPEN TOK_STRING                          { $$ = ast_import_from_uri($2, true); SET_AST_LOC($$, @$); }
   | LET IDENTIFIER ':' IDENTIFIER '=' lambda_expr { $$ = ast_trait_impl($4, $2, $6); SET_AST_LOC($$, @$); }
-  | LET IDENTIFIER '=' AT IDENTIFIER lambda_expr  { $$ = ast_decorated_lambda($5, $2, $6); SET_AST_LOC($$, @$); }
-  | LET IDENTIFIER '=' AT IDENTIFIER EXTERN FN fn_signature  { $$ = ast_decorated_signature($5, $2, $8); SET_AST_LOC($$, @$); }
+  | LET IDENTIFIER '=' AT IDENTIFIER lambda_expr  { $$ = ast_decorated_lambda($5, $2, $6); SET_AST_LOC($$, @$); SET_AST_LOC($$->data.AST_LET.binding, @2); SET_AST_LOC($$->data.AST_LET.expr->data.AST_APPLICATION.function, @5); }
+  | LET IDENTIFIER '=' AT IDENTIFIER EXTERN FN fn_signature  { $$ = ast_decorated_signature($5, $2, $8); SET_AST_LOC($$, @$); SET_AST_LOC($$->data.AST_LET.binding, @2); SET_AST_LOC($$->data.AST_LET.expr->data.AST_APPLICATION.function, @5); }
   ;
 
 
@@ -335,7 +346,7 @@ lambda_args:
 lambda_arg:
     IDENTIFIER              { $$ = ast_identifier($1); SET_AST_LOC($$, @$); }
   | '(' expr_list ')'       { $$ = ast_tuple($2); }
-  | IDENTIFIER DOUBLE_COLON lambda_arg  { $$ = ast_list_prepend(ast_identifier($1), $3); }
+  | IDENTIFIER DOUBLE_COLON lambda_arg  { $$ = ast_list_prepend(AST_ID_LOC($1, @1), $3); }
   | '_'                               { $$ = Ast_new(AST_PLACEHOLDER_ID); }
   ;
 
@@ -364,7 +375,7 @@ named_tuple:
   ;
 
 named_expr:
-    IDENTIFIER ':' expr { $$ = ast_assoc(ast_identifier($1), $3); }
+    IDENTIFIER ':' expr { $$ = ast_assoc(AST_ID_LOC($1, @1), $3); }
   ;
 
 named_expr_list:
@@ -408,14 +419,14 @@ fstring_part:
 
 type_decl:
     TYPE IDENTIFIER '=' type_expr {
-                                    Ast *type_decl = ast_let(ast_identifier($2), $4, NULL);
+                                    Ast *type_decl = ast_let(AST_ID_LOC($2, @2), $4, NULL);
                                     type_decl->tag = AST_TYPE_DECL;
                                     SET_AST_LOC(type_decl, @$);
                                     $$ = type_decl;
                                   }
 
   | TYPE IDENTIFIER              {
-                                      Ast *type_decl = ast_let(ast_identifier($2), NULL, NULL);
+                                      Ast *type_decl = ast_let(AST_ID_LOC($2, @2), NULL, NULL);
                                       type_decl->tag = AST_TYPE_DECL;
                                       SET_AST_LOC(type_decl, @$);
                                       $$ = type_decl;
@@ -456,8 +467,8 @@ type_decl:
   ;
 
 type_args:
-    IDENTIFIER IDENTIFIER                { $$ = ast_arg_list_push(ast_arg_list(ast_identifier($1), NULL), ast_identifier($2), NULL); }
-  | type_args IDENTIFIER                 { $$ = ast_arg_list_push($1, ast_identifier($2), NULL); }
+    IDENTIFIER IDENTIFIER                { $$ = ast_arg_list_push(ast_arg_list(AST_ID_LOC($1, @1), NULL), AST_ID_LOC($2, @2), NULL); }
+  | type_args IDENTIFIER                 { $$ = ast_arg_list_push($1, AST_ID_LOC($2, @2), NULL); }
 
 fn_signature:
     type_expr ARROW type_expr           { $$ = ast_fn_sig($1, $3); }
@@ -483,10 +494,10 @@ type_expr_no_tuple:
   ;
 
 type_atom:
-    IDENTIFIER                { $$ = ast_identifier($1); }
-  | IDENTIFIER '=' INTEGER    { $$ = ast_let(ast_identifier($1), AST_CONST(AST_INT, $3), NULL); }
-  | IDENTIFIER OF type_atom   { $$ = ast_cons_decl(TOKEN_OF, ast_identifier($1), $3); }
-  | IDENTIFIER ':' type_expr_no_tuple  { $$ = ast_assoc(ast_identifier($1), $3); }
+    IDENTIFIER                { $$ = AST_ID_LOC($1, @1); }
+  | IDENTIFIER '=' INTEGER    { $$ = ast_let(AST_ID_LOC($1, @1), AST_CONST(AST_INT, $3), NULL); }
+  | IDENTIFIER OF type_atom   { $$ = ast_cons_decl(TOKEN_OF, AST_ID_LOC($1, @1), $3); }
+  | IDENTIFIER ':' type_expr_no_tuple  { $$ = ast_assoc(AST_ID_LOC($1, @1), $3); }
   | '(' type_expr ')'         { $$ = $2; }
   | '(' type_expr_no_tuple ',' ')' { $$ = ast_tuple_type_single($2); }
   | '(' tuple_type ',' ')'    { $$ = $2; }

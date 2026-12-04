@@ -1,0 +1,16 @@
+let swap = fn src dst n ->
+  match n == 0 with
+  | true -> src
+  | false -> swap dst src (n - 1)
+;;
+
+let pick = fn n ->
+  let src = array_fill_const 4 11;
+  let dst = array_fill_const 4 22;
+  swap src dst n
+;;
+
+let test = module () ->
+  let test_even = pick 2 == [|11, 11, 11, 11|];
+  let test_odd = pick 3 == [|22, 22, 22, 22|];
+;

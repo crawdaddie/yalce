@@ -2,7 +2,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
 // Internal helper functions
 static BTreeNode *node_new(const char *key, void *value);
 static void node_free(BTreeNode *node);
