@@ -80,11 +80,15 @@ let pick_state = fn row i chance ->
     else pick_state row (i + 1) (chance - weight)
 ;;
 
+open libs/audio_jit/Timezone;
 let rs = @Audio fn inp ->
-  inp
+  inp + (inp
   |> Filter.lpf 8000. 1.
-  |> Reverb.cathedral
+  # |> Reverb.cathedral
+  |> Timezone.hall 6. 0.5 0.65 1. 0.
+  )
 ;;
+
 let r = rs 0. |> play_node;
 
 let play_note = fn nt tined tine_amt body_amt d ->
@@ -94,7 +98,8 @@ let play_note = fn nt tined tine_amt body_amt d ->
 
 let play_note_acid = fn nt d ->
   let ntt = (Math.array_choose [|0.125, 0.25, 0.25, 0.25, 0.5, 1., 2.|]) * midi_freq nt;
-  acid ntt (Math.rrand 0.001 0.07) d ~> r
+  acid ntt (Math.rrand 0.01 0.1) d ~> r
+  # acid ntt d d ~> r
 ;;
 
 let hmm = fn state ->

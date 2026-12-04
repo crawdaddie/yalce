@@ -1,0 +1,9 @@
+import libs/midi/dn2_midi;
+
+let ctx_sample_rate = extern fn () -> Int;
+
+let test = module () ->
+  let test_no_audio_init = fn () -> ctx_sample_rate () == 0;;
+  let test_port_name = fn () -> dn2_midi.port_name == "Elektron Digitone II MIDI 1";;
+  let test_available = fn () -> dn2_midi.available == (dn2_midi.device != 0);;
+;

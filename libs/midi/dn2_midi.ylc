@@ -1,0 +1,15 @@
+# MIDI-only access; no audio initialization or Overwitch dependency.
+let _ = dlopen "../../engine/build/libyalce_synth.so";
+let _ = dlopen "./libdn2_midi.so";
+import engine/bindings/MIDI;
+
+let port_name = "Elektron Digitone II MIDI 1";
+let device = MIDI.midi_open port_name;
+let available = device != 0;
+
+let dn2_current_pattern = extern fn Int -> Int;
+let dn2_cal_begin = extern fn Int -> Int;
+let dn2_cal_end = extern fn Int -> Int;
+let current_pattern = fn () -> dn2_current_pattern device;;
+let begin_calibration = fn () -> dn2_cal_begin device;;
+let end_calibration = fn () -> dn2_cal_end device;;

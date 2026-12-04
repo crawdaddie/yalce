@@ -599,7 +599,7 @@ let handle_ev_ctx_inner = fn note_cb: (PatternCtx -> Double -> Int -> Int -> Par
     if plays then (
       let bpm = ctx.bpm;
       let spl = ctx.spl;
-      let ctx = (bpm: bpm, spl: spl, logical_time: ctx.logical_time);
+      let ctx = PatternCtx bpm spl ctx.logical_time;
       let plist_copy = copy_params plist;
       handle_ev_ctx_note note_cb ctx spl note_dur note instr plist_copy
     ) else ()
@@ -621,6 +621,21 @@ let handle_ev_ctx_inner = fn note_cb: (PatternCtx -> Double -> Int -> Int -> Par
 let handle_ev_ctx = fn note_cb (d, ctx, ev) ->
   handle_ev_ctx_inner note_cb ctx ev;
   d * ctx.spl
+;;
+
+let once_offset = fn ctx cb pat_str offset ->
+  pat_str
+  |> parse_pattern
+  |> pattern_cor_ctx ctx offset 
+  |> cor_map (handle_ev_ctx cb)
+;;
+
+let once = fn ctx cb pat_str ->
+  once_offset ctx cb pat_str 0
+;;
+
+let loop = fn ctx cb pat_str ->
+  once ctx cb pat_str |> cor_loop 
 ;;
 
 let test = module () ->
@@ -814,3 +829,4 @@ let test = module () ->
 
 
 ;
+

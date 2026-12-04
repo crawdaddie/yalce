@@ -50,7 +50,7 @@ let kick = @Audio fn freq duration ->
   # let pitch = freq
   #   |> (*) (decay 0.05 trigger |> scale 1. 8.);
 
-  let pitch = trigger |> decay 0.02 |> scale freq 2000;
+  let pitch = trigger |> decay 0.01 |> scale freq 4000;
 
   let body = sin_osc pitch;
 
@@ -568,7 +568,7 @@ let fx = @Audio fn sel trigger subdiv beat_length rate inppp: (Stereo) ->
     |> Filter.hpf 800. 1.;
   # let inp = inpp + Timezone.cosmic_moving 10. 0.5 0.65 1. 1. 5. 1. 1. (Double (lfnoise 10. -1. 1. > 0.)) send;
   # let inp = inpp + Timezone.cosmic_moving (rand_trig 1. 5. trigger) 0.5 0.65 4. 2. 5. (rand_trig 1. 8. trigger) 1. 0. send;
-  let inp = inpp + Timezone.cosmic2 (rand_trig 1. 5. trigger) 0.5 0.65 1. 0. send;
+  let inp = inpp + Timezone.cosmic (rand_trig 1. 5. trigger) 0.5 0.65 1. 0. send;
   # 5. 0.5 0.65 2. 1. 1. 1. 1. 0. send;
 
   # |> Timezone.cosmic_moving 10. 0.5 0.65 1. 1. 5. 1. 1. (Double (lfnoise 10. -1. 1. > 0.));
@@ -678,7 +678,7 @@ let kickhard = @Audio fn () ->
 let metal_hat = @Audio fn dec ->
   let t = trig 0;
   pink ()
-  |> Filter.bpf 4000 4.
+  |> Filter.hpf 4000 4.
   |> (*) (sin_osc 670.)
   |> (*) (t |> decay dec |> kill_on_end) 
   |> (*) (Math.db_amp 20.)
@@ -727,17 +727,17 @@ let play_kick2 = fn d ->
 ;;
 
 let play_rim = fn d ->
-  rim 1700. 0.1 ~> fx_node ;
+  rim 1700. 0.05 ~> fx_node ;
   d * beat
 ;;
 
 let play_rim2 = fn d ->
-  rim2 2000. 1. 0.1 1. ~> fx_node  ;
+  rim2 2000. 1. 0.05 1. ~> fx_node  ;
   d * beat
 ;;
 
 let play_rim3 = fn d ->
-  rim3 3000. (d * beat) 1. ~> fx_node ;
+  rim3 3000. 0.05 1. ~> fx_node ;
   d * beat
 ;;
 
@@ -765,9 +765,9 @@ let drums = fn () ->
   |> iter
   |> cor_map (fn d -> 
     Math.chance 0.2 (fn () ->
-      rim (Math.rrand 1500. 1800.) (Math.rrand 0.05 0.5) ~> fx_node ;
+      rim (Math.rrand 1500. 1800.) (Math.rrand 0.01 0.05) ~> fx_node ;
     );
-    metal_hat (Math.rrand 0.01 0.05) ~> fx_node; 
+    metal_hat (Math.rrand 0.01 0.03) ~> fx_node; 
     d * beat
   )
   |> play_pattern 0.;
@@ -788,7 +788,6 @@ let drums = fn () ->
     yield 0.75;
     metal_snare 0.1 1. |> play_fx (random_fx ());
     yield 0.5;
-
   ) in  
   xx () |> cor_map (fn d -> d * beat) |> play_pattern 0.;
 

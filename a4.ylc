@@ -42,7 +42,6 @@ let A4 = module () ->
     let reverse_saw = 1. - 2. * p;
     triangle * (1. - edge) + reverse_saw * edge
   ;;
-
   let saw = @Audio fn freq pw -> saw_shape (phasor (Math.max 0. freq)) pw;;
   let pulse = @Audio fn freq pw -> pulse_shape (phasor (Math.max 0. freq)) pw;;
   let transistor = @Audio fn freq pw ->
@@ -266,14 +265,17 @@ let pat = `
 
       ;01f#5  ;01d#5
 
-`; 
-
-pat |> Tracker.parse_pattern
-    |> Tracker.pattern_cor_ctx (bpm: 120., spl: beat, logical_time: 0. ) 0
-    |> cor_map (Tracker.handle_ev_ctx handle_pat_ev)
-    |> cor_loop 
-    |> play_pattern 0.
-    ;
+`
+|> Tracker.loop
+  (bpm: 120., spl: beat, logical_time: 0.)
+  (fn ctx sus note instr plist ->
+    match instr with
+    | 0 -> (A4.bass [("freq", Double note |> midicps), ("dur", sus)]; ())
+    | 1 -> (A4.sync_lead (("freq", Double note |> midicps)::("dur", sus)::(plist_conv plist)); ())
+    | _ -> ()
+  )
+|> play_pattern 0.
+;
 # x () |> play_pattern 0.;
 # A4.am_bell 220. 2. 2.73 1. |> play_node;
 # Use any input signal in the filters/AM for external or neighbor-style routing.

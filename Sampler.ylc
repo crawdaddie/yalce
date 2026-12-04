@@ -1,0 +1,34 @@
+open libs/audio_jit/DSP;
+import libs/audio_jit/SF;
+
+let basic = @Audio fn buffer dur ->
+  let t = trig 0.;
+  SF.play buffer 1. 0. t
+  |> (*) (t |> rect dur |> adsr 0. 0. 1. 0.01 |> kill_on_end)
+;;
+
+let basic2 = @Audio fn buffer dur vel ->
+  let t = trig 0.;
+  SF.play buffer 1. 0. t
+  |> (*) (t |> rect dur |> adsr 0. 0. 1. 0.01 |> kill_on_end)
+  |> (*) vel
+;;
+
+let pitched = @Audio fn buffer dur rate ->
+  let t = trig 0.;
+  SF.play buffer rate 0. t
+  |> (*) (t |> rect dur |> adsr 0. 0. 1. 0.01 |> kill_on_end)
+;;
+
+let sp = @Audio fn buffer dur rate sp ->
+  let t = trig 0.;
+  SF.play buffer rate sp t
+  |> (*) (t |> rect dur |> adsr 0. 0. 1. 0.01 |> kill_on_end)
+;;
+
+let spr = @Audio fn buffer dur rate sp retrig_rate ->
+  let vt = trig 0; 
+  let t = trig retrig_rate;
+  SF.play buffer rate sp t
+  |> (*) (vt |> rect dur |> adsr 0. 0. 1. 0.0 |> kill_on_end)
+;;
