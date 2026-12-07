@@ -22,6 +22,9 @@ let sweep = extern fn Double -> Double -> Double;
 # Hilbert-transform single-sideband frequency shifter. Args: frequency Hz,
 # phase radians, input.
 let freq_shift = extern fn Double -> Double -> Double -> Double;
+# One 8x FIR phase (0..7); call each phase once per host sample.
+# Interpolate: fir8 phase input. Decimate: sum reversed phases / 8.
+let fir8 = extern fn Double -> Double -> Double;
 # Held random value in [lo, hi], refreshed on a rising trigger.
 let rand_trig = extern fn Double -> Double -> Double -> Double;
 # Fold input into [-bound, bound].

@@ -450,7 +450,8 @@ static void reset_parser_position(void) {
   yyprevoffset = 0;
 }
 
-Ast *parse_input_buffer(const char *filename, const char *input) {
+static Ast *parse_buffer(const char *filename, const char *input,
+                         parse_error_mode mode) {
   char *current_dir = get_dirname(filename);
 
   pctx = (ParsingContext){
@@ -460,6 +461,7 @@ Ast *parse_input_buffer(const char *filename, const char *input) {
       .cur_script_content = input,
       .custom_binops = NULL,
       .process_imports = true,
+      .error_mode = mode,
   };
 
   YY_BUFFER_STATE new_buffer = yy_scan_string((char *)input);
@@ -473,9 +475,20 @@ Ast *parse_input_buffer(const char *filename, const char *input) {
   pctx.ast_root = ast_root;
   ast_set_loc(ast_root, 1, 1, 1, 1);
   parse_clear_error();
-  yyparse();
+  int status = yyparse();
+  if (status != 0 && pctx.recovery_root) {
+    pctx.ast_root = parse_stmt_list(pctx.ast_root, pctx.recovery_root);
+  }
   yy_delete_buffer(new_buffer);
   return pctx.ast_root;
+}
+
+Ast *parse_input_buffer(const char *filename, const char *input) {
+  return parse_buffer(filename, input, PARSE_STRICT);
+}
+
+Ast *parse_input_recover(const char *filename, const char *input) {
+  return parse_buffer(filename, input, PARSE_RECOVER);
 }
 
 static bool is_operator_name(const char *id) {

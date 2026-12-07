@@ -4,6 +4,17 @@
 #include <stdint.h>
 #include "./ott_kernels.h"
 
+enum { FIR8_FACTOR = 8, FIR8_TAPS = 257,
+       FIR8_PHASE_TAPS = (FIR8_TAPS + FIR8_FACTOR - 1) / FIR8_FACTOR };
+
+typedef struct {
+  double history[FIR8_PHASE_TAPS];
+  double coefficients[FIR8_PHASE_TAPS];
+  int32_t position;
+  int32_t phase;
+  uint64_t initialized;
+} Fir8State;
+
 /* A fixed stereo layout also accepts mono source buffers. */
 typedef enum {
   SF_PLAY_MIX = -1,

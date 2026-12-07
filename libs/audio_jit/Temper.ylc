@@ -1,0 +1,101 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2017 Creative Intent, LLC
+# Adapted from https://github.com/creativeintent/temper, Dsp/temper.dsp.
+# Source revision: 3795450eef941a7cc6766c526c77a7b872fd2926.
+# shortcut: FIR replaces JUCE IIR; use matching IIR stages for sample parity.
+
+open DSP;
+import std/Math;
+
+let Temper = module () ->
+  let factor = 8;
+  let smoothing = 0.995;
+  let shaper_gain = 0.24;
+  let output_gain = 4.;
+  let e = 2.718281828459045;
+
+  let smooth = fn state index target ->
+    let value = (1. - smoothing) * target + smoothing * state[index];
+    state[index] := value;
+    value
+  ;;
+
+  # Explicit state keeps all eight substeps in the same feedback loop.
+  let tick = fn controls filter history dt cutoff resonance drive curve saturation feedback level input ->
+    let sat = smooth controls 0 saturation;
+    let fb = smooth controls 1 feedback;
+    let c = smooth controls 2 (1. / Math.tan (Math.PI * cutoff * dt));
+    let q = smooth controls 3 resonance;
+    let gain = smooth controls 4 drive;
+    let shape = smooth controls 5 curve;
+    let volume = smooth controls 6 level;
+
+    # Faust's direct-form II lowpass smooths cotangent before coefficients.
+    let squared = c * c;
+    let denominator = 1. + c / q + squared;
+    let w = input - (2. * (1. - squared) * filter[0]
+      + (1. - c / q + squared) * filter[1]) / denominator;
+    let x = (w + 2. * filter[0] + filter[1]) / denominator + fb * history[0];
+    filter[1] := filter[0];
+    filter[0] := w;
+
+    # Instant attack, 40 ms release; the envelope offsets the driven signal.
+    let release = Math.pow e (-25. * dt);
+    let magnitude = Math.max x (-1. * x);
+    let envelope = Math.max magnitude ((1. - release) * magnitude + release * history[1]);
+    history[1] := envelope;
+    let driven = Math.clamp -3. 3. (gain * x + envelope);
+    let curve2 = shape * shape;
+    let driven2 = driven * driven * curve2;
+    let modulation = shaper_gain * driven * (27. + driven2) * (27. + 9. * curve2)
+      / ((27. + 9. * driven2) * (27. + curve2));
+    let mixed = (1. - sat) * x + sat * modulation;
+
+    # Modulated allpass, then DC blocking; feedback precedes output gain.
+    let allpass = history[2] + modulation * (mixed - history[3]);
+    let blocked = allpass + smoothing * history[0] - history[3];
+    history[2] := mixed;
+    history[3] := allpass;
+    history[0] := blocked;
+    output_gain * volume * blocked
+  ;;
+
+  # Hz, Q, signed linear drive, curve, saturation, feedback dB, level dB, input.
+  let process = @Audio fn cutoff resonance drive curve saturation feedback level input ->
+    let controls = [|0., 0., 0., 0., 0., 0., 0.|];
+    let filter = [|0., 0.|];
+    let history = [|0., 0., 0., 0.|];
+    let dt = spf / Double factor;
+    let hz = Math.clamp 100. (Math.min 20000. (0.49 / dt)) cutoff;
+    let q = Math.clamp 1. 8. resonance;
+    # let gain = Math.clamp -10. 10. drive;
+    let gain = drive;
+    # Math.clamp -10. 10. drive;
+    # let shape = Math.clamp 0.1 4. curve;
+    let shape = curve;
+    let sat = Math.clamp 0. 1. saturation;
+    let fb = feedback;
+    # Math.pow 10. (Math.clamp -60. -24. feedback / 20.);
+    let volume = Math.pow 10. (Math.clamp -24. 24. level / 20.);
+    # int_fold requires a literal count to allocate independent FIR phases.
+    dsp_iter.int_fold (fn phase acc ->
+      let up = fir8 (Double phase) input;
+      let wet = tick controls filter history dt hz q gain shape sat fb volume up;
+      acc + fir8 (Double (factor - 1 - phase)) wet / Double factor
+    ) 8 0.
+  ;;
+
+  let default = @Audio fn input ->
+    process 20000. 1. (lfnoise 1. 1. 10.) (lfnoise 2. 0. 100.) 4. 0.1 3. input
+  ;;
+;
+
+
+let f = @Audio fn () ->
+  # white () +
+  sin_osc (~[60., 60. * 1.01]) |> Temper.default 
+;;
+
+f () |> play_node
+
+

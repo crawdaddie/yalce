@@ -2513,7 +2513,7 @@ static void parse_doc(document *doc) {
   // Retain tests in the edited document; imported modules keep normal parsing.
   bool test_mode = ylc_config.test_mode;
   ylc_config.test_mode = true;
-  doc->root = parse_input_buffer(doc->path, doc->text);
+  doc->root = parse_input_recover(doc->path, doc->text);
   ylc_config.test_mode = test_mode;
   doc->parse_error = *parse_last_error();
 }
@@ -2544,6 +2544,21 @@ static void analyze_doc(document *doc) {
   if (!infer(doc->root, &ctx)) {
     doc->type_error = *type_last_error();
     doc->typecheck_ok = false;
+
+    // Retry statements independently so one error cannot block later colors.
+    if (doc->root->tag == AST_BODY) {
+      parse_doc(doc);
+      ctx = (TICtx){.err_stream = stderr};
+      for (AstList *stmt = doc->root->data.AST_BODY.stmts; stmt;
+           stmt = stmt->next) {
+        TICtx next = ctx;
+        next.constraints = NULL;
+        next.predicates = NULL;
+        if (infer(stmt->ast, &next)) {
+          ctx = next;
+        }
+      }
+    }
     return;
   }
 

@@ -58,6 +58,15 @@ int main(void) {
   bool status = true;
   init_module_registry();
 
+  // Compiler parsing must still discard documents containing syntax errors.
+  const char *broken_src = "let before = 1; let bad = ); let after = 2;";
+  Ast *broken = parse_input_buffer("strict-error", broken_src);
+  if (!parse_last_error()->has_error || !broken ||
+      broken->data.AST_BODY.len != 0) {
+    fprintf(stderr, "FAIL strict syntax errors\n");
+    status = false;
+  }
+
   const char *simple_src = "let x = 1;\nlet y = 2";
   status &= assert_range("simple-second-let", simple_src, 2, "let y = 2", 2, 1);
 

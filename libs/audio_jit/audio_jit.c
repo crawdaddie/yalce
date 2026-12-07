@@ -3567,6 +3567,16 @@ static const AudioBuiltin audio_builtins[] = {
      .arg_order = NULL,
      .kernel_argc = 0},
 
+    {.name = "fir8",
+     .source_argc = 2,
+     .kernel_symbol = "ylc_audio_fir8_kernel",
+     .emit = audio_builtin_emit_num_state,
+     .state_size = sizeof(Fir8State),
+     .state_align = __alignof__(Fir8State),
+     .state_name = "fir8.state",
+     .lane_expand_mask = AUDIO_ARG_MASK(0) | AUDIO_ARG_MASK(1),
+     .kernel_argc = 2},
+
     {.name = "ks_osc",
      .source_argc = 3,
      .kernel_symbol = "ylc_audio_ks_osc_kernel",

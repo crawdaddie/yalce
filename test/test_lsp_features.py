@@ -451,6 +451,42 @@ with tempfile.TemporaryDirectory(prefix="ylc-semantic-") as directory:
         (0, "add", "variable"), (0, "add", "variable")]
     assert responses[4]["error"]["code"] == INVALID_PARAMS, responses[4]
 
+# Errors must not remove semantic colors from surrounding valid statements.
+for broken in ("let bad = );", "let bad = ;", "let bad = 1 2;",
+               'let bad = 1 + "wrong";', "let bad = (", "let bad = fn x ->"):
+    uri = "file:///tmp/ylc-lsp-semantic-errors.ylc"
+    source = ("let before = fn x -> x + 1;;\n" + broken + "\n"
+              "let after = fn x -> x + 2;;\n"
+              "let alias = after;\nlet result = alias 1;\nbefore result;\n")
+    if not broken.endswith(";"):
+        source = source.replace(broken, "") + broken
+    messages = [
+        {"id": 1, "method": "initialize", "params": {}},
+        {"method": "textDocument/didOpen", "params": {"textDocument": {
+            "uri": uri, "languageId": "ylc", "version": 1, "text": source}}},
+        {"id": 2, "method": "textDocument/semanticTokens/full", "params": {
+            "textDocument": {"uri": uri}}},
+        {"method": "textDocument/didChange", "params": {
+            "textDocument": {"uri": uri, "version": 2},
+            "contentChanges": [{"text": "let fresh = fn x -> x;; fresh 1;"}]}},
+        {"id": 3, "method": "textDocument/semanticTokens/full", "params": {
+            "textDocument": {"uri": uri}}},
+        {"id": 4, "method": "shutdown", "params": None},
+    ]
+    notifications = []
+    responses = run_requests(messages, notifications)
+    tokens = decode_tokens(responses[2], source)
+    for expected in [(0, "before", "function"), (2, "after", "function"),
+                     (3, "alias", "function"), (3, "after", "function"),
+                     (4, "alias", "function"), (5, "before", "function")]:
+        assert expected in tokens, (broken, expected, tokens)
+    fixed_tokens = decode_tokens(responses[3], "let fresh = fn x -> x;; fresh 1;")
+    assert [word for _, word, _ in fixed_tokens] == ["fresh", "x", "x", "fresh"], fixed_tokens
+    assert fixed_tokens[0][2] == fixed_tokens[-1][2] == "function", fixed_tokens
+    diagnostics = [message["params"]["diagnostics"] for message in notifications
+                   if message["method"] == "textDocument/publishDiagnostics"]
+    assert diagnostics[0] and diagnostics[1] == [], (broken, diagnostics)
+
 # Editor analysis must retain test modules and their captured bindings.
 for path, source, uses in [
     (ROOT / "ArraySort.ylc", (ROOT / "ArraySort.ylc").read_text(), [

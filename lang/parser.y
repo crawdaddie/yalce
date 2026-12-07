@@ -141,6 +141,9 @@ extern char *yytext;
   tuple_type
   type_args
   match_test_clause
+/* Keep the outermost completed sequence when an unfinished edit aborts. */
+%destructor { if (pctx.error_mode == PARSE_RECOVER) { pctx.recovery_root = $$; } } expr_sequence
+
 %%
 
 
@@ -255,6 +258,15 @@ simple_expr:
 expr_sequence:
     expr                        { $$ = $1; }
   | expr_sequence ';' expr      { $$ = parse_stmt_list($1, $3); }
+  /* Editor recovery keeps surrounding statements; compilation still aborts. */
+  | error                      {
+                                  if (pctx.error_mode != PARSE_RECOVER) { YYABORT; }
+                                  $$ = ast_void();
+                                }
+  | expr_sequence ';' error     {
+                                  if (pctx.error_mode != PARSE_RECOVER) { YYABORT; }
+                                  $$ = $1;
+                                }
   ;
 
 let_binding:

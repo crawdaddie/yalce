@@ -1,0 +1,51 @@
+type Msg =
+  | SetSub of Double
+  | SetCutoff of Double
+  | SetEnabled of Bool
+  | Reset
+;
+
+type Model = (
+  sub: Double,
+  cutoff: Double,
+  enabled: Bool
+);
+
+type Widget =
+  | Slider of (String, Double, Double, Double)
+  | Knob of (String, Double, Double, Double)
+  | Check of (String, Bool)
+  | Button of String
+  | Text of String
+  | Row of (Array of Widget)
+  | Column of (Array of Widget)
+  | Group of (String, Array of Widget)
+;
+
+let update = fn msg model ->
+  match msg with
+  | SetSub value -> (sub: value, cutoff: model.cutoff, enabled: model.enabled)
+  | SetCutoff value -> (sub: model.sub, cutoff: value, enabled: model.enabled)
+  | SetEnabled value -> (sub: model.sub, cutoff: model.cutoff, enabled: value)
+  | Reset -> (sub: 0.7, cutoff: 0.35, enabled: true)
+;;
+
+let view = fn model ->
+  Group ("Oscillator", [| Column [|
+    Row [|
+      Slider ("Sub", model.sub, 0., 1.),
+      Knob ("Cutoff", model.cutoff, 0., 1.)
+    |],
+    Check ("Enabled", model.enabled),
+    Button "Reset"
+  |] |])
+;;
+
+
+let test = module () ->
+  let initial = (sub: 0.7, cutoff: 0.35, enabled: true);
+  let changed = update (SetSub 0.2) initial;
+  let reset = update Reset changed;
+  let test_update = changed.sub == 0.2;
+  let test_reset = reset.sub == 0.7 && reset.cutoff == 0.35;
+;

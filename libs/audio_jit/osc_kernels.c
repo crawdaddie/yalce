@@ -39,6 +39,47 @@ static inline double audio_jit_clamp(double value, double lo, double hi) {
   return value;
 }
 
+/* A Blackman-windowed sinc supplies each phase of an 8x resampler. */
+static double fir8_tap(int tap) {
+  const double cutoff = 0.45 / FIR8_FACTOR;
+  const int midpoint = (FIR8_TAPS - 1) / 2;
+  double offset = tap - midpoint;
+  double sinc = offset == 0.
+                    ? 2. * cutoff
+                    : sin(2. * M_PI * cutoff * offset) / (M_PI * offset);
+  double angle = 2. * M_PI * tap / (FIR8_TAPS - 1);
+  return sinc * (0.42 - 0.5 * cos(angle) + 0.08 * cos(2. * angle));
+}
+
+/* Each unrolled phase owns its history; sum reversed phases to decimate. */
+double ylc_audio_fir8_kernel(Fir8State *state, double spf, double phase,
+                             double input) {
+  int lane = (int)audio_jit_clamp(phase, 0., FIR8_FACTOR - 1);
+  if (!state->initialized || state->phase != lane) {
+    double sum = 0.;
+    for (int tap = 0; tap < FIR8_TAPS; tap++) {
+      sum += fir8_tap(tap);
+    }
+    for (int i = 0; i < FIR8_PHASE_TAPS; i++) {
+      int tap = lane + i * FIR8_FACTOR;
+      state->coefficients[i] =
+          tap < FIR8_TAPS ? FIR8_FACTOR * fir8_tap(tap) / sum : 0.;
+    }
+    state->phase = lane;
+    state->initialized = 1;
+  }
+
+  state->history[state->position] = input;
+  double output = 0.;
+  int read = state->position;
+  for (int i = 0; i < FIR8_PHASE_TAPS; i++) {
+    output += state->coefficients[i] * state->history[read];
+    read = read == 0 ? FIR8_PHASE_TAPS - 1 : read - 1;
+  }
+  state->position = (state->position + 1) % FIR8_PHASE_TAPS;
+  return output;
+}
+
 /* SPDX-License-Identifier: MPL-2.0
  * Copyright (C) 2026 swtdr34mz (KONSEQUENT 73)
  * Adapted from dsp/konsequent.c, 70299fd51df7f97b08dc21bb4a40802d88d1f2c7.
@@ -70,8 +111,8 @@ static double ks_blamp(double t, double dt) {
 static double ks_pulse(double phase, double dt, double width) {
   double q = phase + 1. - width;
   q -= floor(q);
-  return (phase < width ? 1. : -1.) + ks_blep(phase, dt) -
-         ks_blep(q, dt) - (2. * width - 1.);
+  return (phase < width ? 1. : -1.) + ks_blep(phase, dt) - ks_blep(q, dt) -
+         (2. * width - 1.);
 }
 
 static double ks_soft(double x) {
@@ -80,10 +121,11 @@ static double ks_soft(double x) {
   return x * (27. + squared) / (27. + 9. * squared);
 }
 
-/* Host-rate ladder; all four stages run even when an earlier output is selected. */
+/* Host-rate ladder; all four stages run even when an earlier output is
+ * selected. */
 double ylc_audio_ks_ladder_kernel(KsLadderState *state, double spf,
-                                 double cutoff, double resonance,
-                                 double slope, double input) {
+                                  double cutoff, double resonance, double slope,
+                                  double input) {
   const int stages = KS_LADDER_STAGES;
   double hz = audio_jit_clamp(cutoff, 8., 0.42 / spf);
   double g = 1. - exp(-2. * M_PI * hz * spf);
@@ -101,13 +143,13 @@ double ylc_audio_ks_ladder_kernel(KsLadderState *state, double spf,
   return state->y[output] * (1. + 0.55 * res) * (output == 0 ? 0.85 : 1.);
 }
 
-/* The source's 2x polyphase half-band decimator keeps aliases out of the graph. */
+/* The source's 2x polyphase half-band decimator keeps aliases out of the graph.
+ */
 static double ks_down(KsOscState *state, double in0, double in1) {
   static const double coefficients[KS_HB_STAGES] = {
-    0.035572986325, 0.132792135946, 0.268223042129, 0.415490782908,
-    0.554392021337, 0.674172987728, 0.772192382352, 0.850958174092,
-    0.915586680728, 0.972370292771
-  };
+      0.035572986325, 0.132792135946, 0.268223042129, 0.415490782908,
+      0.554392021337, 0.674172987728, 0.772192382352, 0.850958174092,
+      0.915586680728, 0.972370292771};
   double branch[KS_OVERSAMPLE] = {in1, in0};
   for (int i = 0; i < KS_HB_STAGES; i++) {
     int lane = i % KS_OVERSAMPLE;
@@ -129,21 +171,23 @@ static double ks_osc_tick(KsOscState *state, double spf, double freq,
   double dt = audio_jit_clamp(freq * spf, 0., max_step);
   wave = audio_jit_clamp(wave, 0., 1.);
   double p = state->phase;
-  double width = wave < 2. * third ? 0.5 : 0.5 - 0.44 * (wave - 2. * third) * 3.;
+  double width =
+      wave < 2. * third ? 0.5 : 0.5 - 0.44 * (wave - 2. * third) * 3.;
   double saw = 2. * p - 1. - ks_blep(p, dt);
   saw += 0.07 * (saw * saw - 0.3333);
   double square = ks_pulse(p, dt, width) * 0.85;
   double h = p + 0.5;
   h -= floor(h);
-  double tri = 1. - 4. * fabs(p - 0.5) +
-               4. * dt * (ks_blamp(p, dt) - ks_blamp(h, dt));
+  double tri =
+      1. - 4. * fabs(p - 0.5) + 4. * dt * (ks_blamp(p, dt) - ks_blamp(h, dt));
   double sample = square;
   if (wave < third) {
     sample = audio_jit_lerp(tri, saw, wave * 3.);
   } else if (wave < 2. * third) {
     sample = audio_jit_lerp(saw, square, (wave - third) * 3.);
   }
-  state->edge += (sample - state->edge) * (1. - exp(-2. * M_PI * edge_hz * spf));
+  state->edge +=
+      (sample - state->edge) * (1. - exp(-2. * M_PI * edge_hz * spf));
 
   state->phase += dt;
   state->phase -= floor(state->phase);
@@ -157,7 +201,7 @@ static double ks_osc_tick(KsOscState *state, double spf, double freq,
 }
 
 double ylc_audio_ks_osc_kernel(KsOscState *state, double spf, double freq,
-                              double wave, double master) {
+                               double wave, double master) {
   double inner_spf = spf / KS_OVERSAMPLE;
   double first = ks_osc_tick(state, inner_spf, freq, wave, master);
   double second = ks_osc_tick(state, inner_spf, freq, wave, master);
@@ -1492,14 +1536,14 @@ ylc_audio_adsr_kernel(AdsrState *state, double spf, double attack, double decay,
 }
 
 __attribute__((always_inline)) double
-ylc_audio_asr_kernel(AsrState *state, double spf, double attack,
-                     double sustain, double release, double trig) {
+ylc_audio_asr_kernel(AsrState *state, double spf, double attack, double sustain,
+                     double release, double trig) {
   double value = state->value;
   double phase = state->phase;
   int gate = trig >= 0.5;
 
-  if (gate && (audio_jit_rising_edge(trig, state->prev_trig) ||
-               phase == 0.0 || phase == 3.0)) {
+  if (gate && (audio_jit_rising_edge(trig, state->prev_trig) || phase == 0.0 ||
+               phase == 3.0)) {
     if (attack <= 0.0) {
       value = sustain;
       phase = 2.0;

@@ -11,8 +11,11 @@ typedef struct custom_binops_t {
   struct custom_binops_t *next;
 } custom_binops_t;
 
+typedef enum { PARSE_STRICT, PARSE_RECOVER } parse_error_mode;
+
 typedef struct {
   Ast *ast_root;
+  Ast *recovery_root;
   const char *filename;
   char *cur_script;
   const char *cur_script_content;
@@ -24,6 +27,7 @@ typedef struct {
   int saved_yylineno;
   long long int saved_yyabsoluteoffset;
   bool process_imports;
+  parse_error_mode error_mode;
 } ParsingContext;
 
 extern ParsingContext pctx;
@@ -402,6 +406,7 @@ Ast *ast_arg_list_push_default(Ast *arg_id, Ast *def);
 Ast *parse_stmt_list(Ast *stmts, Ast *new_stmt);
 Ast *parse_input(char *input, const char *dirname);
 Ast *parse_input_buffer(const char *filename, const char *input);
+Ast *parse_input_recover(const char *filename, const char *input);
 Ast *parse_input_script(const char *filename);
 Ast *parse_submodule(const char *module_path);
 Ast *ast_void();

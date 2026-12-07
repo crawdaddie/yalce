@@ -1,0 +1,40 @@
+let _ = dlopen "../gui/libgui_imgui.so";
+
+let ylc_imgui_open = extern fn Ptr -> Int -> Int -> (() -> ()) -> ();
+let ylc_imgui_group = extern fn Ptr -> (() -> ()) -> ();
+let ylc_imgui_row = extern fn (() -> ()) -> ();
+let ylc_imgui_slider = extern fn Ptr -> Array of Double -> Double -> Double -> (Double -> ()) -> ();
+let ylc_imgui_knob = extern fn Ptr -> Array of Double -> Double -> Double -> (Double -> ()) -> ();
+let ylc_imgui_checkbox = extern fn Ptr -> Array of Double -> (Bool -> ()) -> ();
+let ylc_imgui_button = extern fn Ptr -> (() -> ()) -> ();
+let ylc_imgui_envelope = extern fn Ptr -> Array of Double -> Array of Double -> Double -> Double -> (Array of Double -> ()) -> ();
+
+let window = fn title width height build ->
+  ylc_imgui_open (cstr title) width height build
+;;
+
+let group = fn title build ->
+  ylc_imgui_group (cstr title) build
+;;
+
+let row = fn build -> ylc_imgui_row build;;
+
+let slider = fn label data min max changed ->
+  ylc_imgui_slider (cstr label) data min max changed
+;;
+
+let knob = fn label data min max changed ->
+  ylc_imgui_knob (cstr label) data min max changed
+;;
+
+let checkbox = fn label data changed ->
+  ylc_imgui_checkbox (cstr label) data changed
+;;
+
+let button = fn label clicked ->
+  ylc_imgui_button (cstr label) clicked
+;;
+
+let envelope = fn label values slopes min max changed ->
+  ylc_imgui_envelope (cstr label) values slopes min max changed
+;;
