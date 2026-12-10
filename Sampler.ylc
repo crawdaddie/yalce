@@ -32,3 +32,51 @@ let spr = @Audio fn buffer dur rate sp retrig_rate ->
   SF.play buffer rate sp t
   |> (*) (vt |> rect dur |> adsr 0. 0. 1. 0.0 |> kill_on_end)
 ;;
+
+# Persistent mono voice. The caller supplies trigger and amplitude envelope.
+# Rate 1 is original speed; negative rates reverse; start is normalized.
+let core = @Audio fn buffer rate start gain trigger envelope ->
+  SF.play buffer rate start trigger * envelope * gain
+;;
+
+# Cutoff is Hz, below Nyquist; q must be positive. No automatic cleanup.
+let filtered_core = @Audio fn buffer rate start gain cutoff q trigger envelope ->
+  core buffer rate start gain trigger envelope |> Filter.lpf cutoff q
+;;
+
+# One-shot ADSR times are seconds; position is normalized stereo pan.
+let shaped = @Audio fn buffer dur rate start gain attack decay sustain release position ->
+  let t = trig 0.;
+  let env = t |> rect dur |> adsr attack decay sustain release |> kill_on_end;
+  core buffer rate start gain t env |> pan 2 position
+;;
+
+# Keep lifetime on the envelope so sample zero crossings cannot kill the voice.
+let filtered = @Audio fn buffer dur rate start gain attack decay sustain release cutoff q position ->
+  let t = trig 0.;
+  let env = t |> rect dur |> adsr attack decay sustain release |> kill_on_end;
+  filtered_core buffer rate start gain cutoff q t env |> pan 2 position
+;;
+
+# Preserve stereo channels; mono buffers feed both. Lifetime stays with the caller.
+let core_stereo = @Audio fn buffer rate start gain trigger envelope ->
+  SF.play2 buffer rate start trigger * envelope * gain
+;;
+
+# Each channel has independent filter state and shares the controls.
+let filtered_core_stereo = @Audio fn buffer rate start gain cutoff q trigger envelope ->
+  core_stereo buffer rate start gain trigger envelope |> Filter.lpf cutoff q
+;;
+
+# Stereo one-shots preserve the image without a mono pan stage.
+let shaped_stereo = @Audio fn buffer dur rate start gain attack decay sustain release ->
+  let t = trig 0.;
+  let env = t |> rect dur |> adsr attack decay sustain release |> kill_on_end;
+  core_stereo buffer rate start gain t env
+;;
+
+let filtered_stereo = @Audio fn buffer dur rate start gain attack decay sustain release cutoff q ->
+  let t = trig 0.;
+  let env = t |> rect dur |> adsr attack decay sustain release |> kill_on_end;
+  filtered_core_stereo buffer rate start gain cutoff q t env
+;;

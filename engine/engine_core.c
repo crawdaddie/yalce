@@ -790,6 +790,7 @@ void audio_engine_render(Ctx *ctx, int frame_count, double spf) {
 
 void user_ctx_callback(Ctx *ctx, uint64_t current_tick, int frame_count,
                        double spf) {
+  ctx->output_buf_frames = frame_count;
   process_audio_events_pre(current_tick, frame_count, &ctx->msg_queue);
   audio_engine_render(ctx, frame_count, spf);
   process_audio_events_post();

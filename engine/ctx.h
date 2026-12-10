@@ -28,6 +28,7 @@ typedef struct {
 typedef struct {
   double *output_buf;
   int output_buf_capacity;
+  int output_buf_frames;
 
   node_group_state graph;
   AudioRenderPlan render_plan;
@@ -50,6 +51,8 @@ void user_ctx_callback(Ctx *ctx, uint64_t current_tick, int nframes,
 int ctx_sample_rate();
 double ctx_spf();
 void set_main_vol(double vol);
+int ctx_main_out_size();
+int ctx_main_out_frames();
 
 void audio_ctx_add(Node *ensemble);
 void audio_ctx_add_before(Node *target, Node *node);

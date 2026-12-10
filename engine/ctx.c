@@ -7,6 +7,7 @@ Ctx ctx = {};
 
 void init_ctx() {
   ctx.output_buf_capacity = BUF_SIZE;
+  ctx.output_buf_frames = BUF_SIZE;
   ctx.output_buf =
       calloc((size_t)ctx.output_buf_capacity * LAYOUT, sizeof(double));
 
@@ -84,6 +85,8 @@ int ctx_sample_rate() { return ctx.sample_rate; }
 double ctx_spf() { return ctx.spf; }
 
 double *ctx_main_out() { return ctx.output_buf; }
+int ctx_main_out_size() { return ctx.output_buf_capacity; }
+int ctx_main_out_frames() { return ctx.output_buf_frames; }
 void set_main_vol(double vol) { ctx.main_vol = vol; }
 
 void audio_ctx_mark_dirty(void) { ctx.graph.generation++; }

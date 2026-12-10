@@ -37,6 +37,8 @@ double dmidi_to_freq(double midi_note);
 double semi_to_ratio(int semitones);
 
 double *ctx_main_out(void);
+int ctx_main_out_size(void);
+int ctx_main_out_frames(void);
 SignalRef node_out(NodeRef node);
 double *sig_raw(SignalRef sig);
 int sig_size(SignalRef sig);

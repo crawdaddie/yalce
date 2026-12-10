@@ -1,6 +1,7 @@
 include ../../.env
 
 CC ?= clang
+CXX ?= c++
 # LLVM        = ${LLVM_PATH}
 # LLVM_CONFIG = $(LLVM)/bin/llvm-config
 
@@ -19,11 +20,31 @@ LIB_NAME    = libgui
 DYNAMIC_LIB = $(LIB_NAME).so
 BUILD_DIR   = build
 
+IMGUI_DIR = vendor/imgui
+IMGUI_BUILD_DIR = $(BUILD_DIR)/imgui
+IMGUI_SOURCES = imgui_panel.cpp \
+	$(IMGUI_DIR)/imgui.cpp \
+	$(IMGUI_DIR)/imgui_draw.cpp \
+	$(IMGUI_DIR)/imgui_tables.cpp \
+	$(IMGUI_DIR)/imgui_widgets.cpp \
+	$(IMGUI_DIR)/backends/imgui_impl_sdl3.cpp \
+	$(IMGUI_DIR)/backends/imgui_impl_sdlrenderer3.cpp
+IMGUI_OBJECTS = $(patsubst %.cpp,$(IMGUI_BUILD_DIR)/%.o,$(IMGUI_SOURCES))
+IMGUI_CXXFLAGS = -std=c++17 -Wall -Wextra -fPIC -g
+IMGUI_CXXFLAGS += -I. -I$(IMGUI_DIR) -I$(IMGUI_DIR)/backends
+IMGUI_CXXFLAGS += `pkg-config --cflags sdl3`
+IMGUI_LDFLAGS = -shared `pkg-config --libs sdl3`
+
 SOURCES = gui.c
 OBJECTS = $(patsubst %.c,$(BUILD_DIR)/%.o,$(SOURCES))
 LOCAL_HEADERS = $(wildcard *.h)
 
 all: $(DYNAMIC_LIB)
+
+imgui: libgui_imgui.so
+
+libgui_imgui.so: $(IMGUI_OBJECTS)
+	$(CXX) $(IMGUI_LDFLAGS) -o $@ $^
 
 $(DYNAMIC_LIB): $(OBJECTS)
 	$(CC) $(LDFLAGS) -o $@ $^
@@ -34,7 +55,14 @@ $(BUILD_DIR):
 $(BUILD_DIR)/%.o: %.c $(LOCAL_HEADERS) $(ENGINE_HEADERS) $(ENGINE_LIB) | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-clean:
-	rm -rf $(BUILD_DIR) $(DYNAMIC_LIB)
+$(IMGUI_BUILD_DIR)/%.o: %.cpp | $(IMGUI_BUILD_DIR)
+	@mkdir -p $(@D)
+	$(CXX) $(IMGUI_CXXFLAGS) -c $< -o $@
 
-.PHONY: all clean
+$(IMGUI_BUILD_DIR):
+	mkdir -p $@
+
+clean:
+	rm -rf $(BUILD_DIR) $(DYNAMIC_LIB) libgui_imgui.so
+
+.PHONY: all clean imgui

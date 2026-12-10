@@ -21,6 +21,24 @@ typedef struct {
   double *data;
 } _DoubleArray;
 
+typedef struct {
+  int32_t size;
+  int32_t offset;
+  _DoubleArray *data;
+} _DoubleArrayMatrix;
+
+typedef struct {
+  int32_t size;
+  int32_t offset;
+  _String *data;
+} _StringArray;
+
+typedef struct {
+  int32_t size;
+  int32_t offset;
+  void **data;
+} _ListArray;
+
 #define YLC_ARRAY_TYPE(t)                                                      \
   typedef struct {                                                             \
     int32_t size;                                                              \
