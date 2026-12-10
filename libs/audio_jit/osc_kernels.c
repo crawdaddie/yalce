@@ -1771,7 +1771,6 @@ ylc_audio_list_env_kernel(ListEnvState *state, double spf,
     while (state->env.active && state->env.phase >= duration) {
       if (!audio_jit_list_env_next(state, &state->env)) {
         state->env.active = 0;
-        out = state->env.target;
         break;
       }
       duration = state->env.time > 0.0 ? state->env.time : 0.0;

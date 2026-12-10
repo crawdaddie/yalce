@@ -32,6 +32,7 @@ static void check_resume(void) {
   assert(fabs(ylc_audio_list_env_kernel(&state, 0.5, &start, 1.0, 1.0) - 0.5) < 1e-12);
   assert(fabs(ylc_audio_list_env_kernel(&state, 0.5, &start, 1.0, 1.0) - 1.0) < 1e-12);
   assert(fabs(ylc_audio_list_env_kernel(&state, 0.5, &start, 1.0, 1.0) - 0.5) < 1e-12);
+  assert(fabs(ylc_audio_list_env_kernel(&state, 0.5, &start, 1.0, 1.0) - 0.0) < 1e-12);
 }
 
 int main(void) {
