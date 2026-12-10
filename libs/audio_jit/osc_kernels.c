@@ -1645,6 +1645,72 @@ ylc_audio_array_env_kernel(ArrayEnvState *state, double spf, int32_t size,
   return out;
 }
 
+static inline int audio_jit_list_env_next(ListEnvState *state,
+                                           ArrayEnvState *env) {
+  const ListEnvNode *node = state->next;
+  if (!node) {
+    return 0;
+  }
+
+  if (!state->ready) {
+    state->start = node->data;
+    state->ready = 1;
+    node = node->next;
+  }
+  if (!node) {
+    return 0;
+  }
+
+  env->phase = 0.0;
+  env->start = state->start.value;
+  env->target = node->data.value;
+  env->time = node->data.time - state->start.time;
+  env->curve = node->data.curve;
+  state->start = node->data;
+  state->next = node->next;
+  return 1;
+}
+
+__attribute__((always_inline)) double
+ylc_audio_list_env_kernel(ListEnvState *state, double spf,
+                          const ListEnvNode *list, double time_scale,
+                          double trig) {
+  if (!state || !list) {
+    return 0.0;
+  }
+
+  if (audio_jit_rising_edge(trig, state->env.prev_trig)) {
+    state->next = list;
+    state->ready = 0;
+    state->env.active = audio_jit_list_env_next(state, &state->env);
+  }
+
+  double out = 0.0;
+  if (state->env.active) {
+    double duration = state->env.time > 0.0 ? state->env.time : 0.0;
+    double norm_phase = duration > 0.0 ? state->env.phase / duration : 1.0;
+    out = audio_jit_curve_interp(norm_phase, state->env.start,
+                                  state->env.target, state->env.curve);
+
+    double scale = time_scale > 0.0 ? time_scale : 1.0;
+    state->env.phase += spf / scale;
+    while (state->env.active && state->env.phase >= duration) {
+      if (!audio_jit_list_env_next(state, &state->env)) {
+        state->env.active = 0;
+        out = state->env.target;
+        break;
+      }
+      duration = state->env.time > 0.0 ? state->env.time : 0.0;
+      if (duration > 0.0) {
+        break;
+      }
+    }
+  }
+
+  state->env.prev_trig = trig;
+  return out;
+}
+
 __attribute__((always_inline)) double
 ylc_audio_gated_array_env_kernel(ArrayEnvState *state, double spf, int32_t size,
                                  int32_t offset, double *data, double gate) {

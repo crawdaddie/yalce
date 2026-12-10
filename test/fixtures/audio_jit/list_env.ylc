@@ -1,0 +1,5 @@
+open test/fixtures/audio_jit/DSP_noinit;
+
+let points = [(0., 0., 0.), (0.01, 1., 0.),];
+let voice = @Audio fn trig -> list_env points 1. trig;;
+let _ = voice 1.;

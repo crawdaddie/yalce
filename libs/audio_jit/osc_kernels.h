@@ -158,6 +158,24 @@ typedef struct ArrayEnvState {
   int32_t sustaining;
 } ArrayEnvState;
 
+typedef struct {
+  double time;
+  double value;
+  double curve;
+} ListEnvPoint;
+
+typedef struct ListEnvNode {
+  ListEnvPoint data;
+  struct ListEnvNode *next;
+} ListEnvNode;
+
+typedef struct {
+  ArrayEnvState env;
+  const ListEnvNode *next;
+  ListEnvPoint start;
+  int32_t ready;
+} ListEnvState;
+
 typedef struct RectState {
   double remaining;
   double prev_trig;

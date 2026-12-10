@@ -3472,6 +3472,9 @@ static AudioValue audio_builtin_emit_array_env(const AudioBuiltin *builtin,
                                                AudioCompileCtx *audio,
                                                Ast *origin, AudioValue *args,
                                                size_t argc);
+static AudioValue audio_builtin_emit_list_env(const AudioBuiltin *builtin,
+                                              AudioCompileCtx *audio, Ast *origin,
+                                              AudioValue *args, size_t argc);
 static AudioValue audio_builtin_emit_adsr_array(const AudioBuiltin *builtin,
                                                 AudioCompileCtx *audio,
                                                 Ast *origin, AudioValue *args,
@@ -4199,6 +4202,17 @@ static const AudioBuiltin audio_builtins[] = {
      .state_size = sizeof(ArrayEnvState),
      .state_align = __alignof__(ArrayEnvState),
      .state_name = "array_env.state",
+     .lane_expand_mask = AUDIO_ARG_MASK(1) | AUDIO_ARG_MASK(2),
+     .arg_order = NULL,
+     .kernel_argc = 0},
+
+    {.name = "list_env",
+     .source_argc = 3,
+     .kernel_symbol = "ylc_audio_list_env_kernel",
+     .emit = audio_builtin_emit_list_env,
+     .state_size = sizeof(ListEnvState),
+     .state_align = __alignof__(ListEnvState),
+     .state_name = "list_env.state",
      .lane_expand_mask = AUDIO_ARG_MASK(1) | AUDIO_ARG_MASK(2),
      .arg_order = NULL,
      .kernel_argc = 0},
@@ -5983,6 +5997,81 @@ static AudioValue audio_builtin_emit_array_env(const AudioBuiltin *builtin,
       audio, origin, args[0], controls, 2, builtin->kernel_symbol,
       builtin->state_name, builtin->state_size, builtin->state_align,
       control_mask);
+}
+
+static AudioValue audio_builtin_emit_list_env(const AudioBuiltin *builtin,
+                                              AudioCompileCtx *audio, Ast *origin,
+                                              AudioValue *args, size_t argc) {
+  if (!builtin || !audio || !origin || argc != 3 ||
+      audio_mir_value_lane_count(args[0]) != 1) {
+    return AUDIO_VALUE_NULL;
+  }
+
+  uint64_t control_mask = 0;
+  if (builtin->lane_expand_mask & AUDIO_ARG_MASK(1)) {
+    control_mask |= AUDIO_ARG_MASK(0);
+  }
+  if (builtin->lane_expand_mask & AUDIO_ARG_MASK(2)) {
+    control_mask |= AUDIO_ARG_MASK(1);
+  }
+
+  AudioMirKernelArgLanes controls[2];
+  AudioValue control_values[] = {args[1], args[2]};
+  int lanes = 0;
+  if (!audio_mir_normalize_num_kernel_args_masked(
+          audio, origin, control_values, controls, 2, control_mask, 0,
+          &lanes) || lanes <= 0) {
+    return AUDIO_VALUE_NULL;
+  }
+
+  MirBuilder *b = audio->kernel_builder;
+  Type *params[] = {audio->ptr_char_type, &t_num, audio->ptr_char_type,
+                    &t_num, &t_num};
+  Type *kernel_type = audio_mir_fn_type(audio->arena, params, 5, &t_num);
+  MirValueId kernel_fn = audio_mir_extern_ref(
+      b, builtin->kernel_symbol, kernel_type, origin);
+  if (kernel_fn == MIR_NO_VALUE) {
+    return AUDIO_VALUE_NULL;
+  }
+
+  MirValueId list = audio_mir_value_lane(args[0], 0);
+  list = audio_mir_cast_if_needed(b, origin, list, args[0].type,
+                                  audio->ptr_char_type);
+  if (list == MIR_NO_VALUE) {
+    return AUDIO_VALUE_NULL;
+  }
+
+  MirValueId *samples = lanes > 1 ? audio_mir_alloc_lane_values(audio, lanes)
+                                  : NULL;
+  if (lanes > 1 && !samples) {
+    return AUDIO_VALUE_NULL;
+  }
+  for (int lane = 0; lane < lanes; lane++) {
+    const char *slot_name = lanes > 1
+                                ? mir_arena_printf(audio->arena, "%s.%d",
+                                                   builtin->state_name, lane)
+                                : builtin->state_name;
+    AudioStateSlot *slot = audio_mir_reserve_state_block(
+        audio, builtin->state_size, builtin->state_align, slot_name);
+    if (!slot) {
+      return AUDIO_VALUE_NULL;
+    }
+    MirValueId state = audio_mir_state_slot_ptr(
+        audio, b, origin, audio->state_param, slot->offset, &t_char);
+    MirValueId call_args[] = {state, audio->spf_param, list,
+                              controls[0].values[lane],
+                              controls[1].values[lane]};
+    MirValueId sample = mir_call_value(b, &t_num, origin, kernel_fn,
+                                       kernel_type, call_args, 5);
+    if (sample == MIR_NO_VALUE) {
+      return AUDIO_VALUE_NULL;
+    }
+    if (lanes == 1) {
+      return audio_mir_value(&t_num, sample, 1);
+    }
+    samples[lane] = sample;
+  }
+  return audio_mir_multi_value(audio, origin, origin->type, samples, lanes);
 }
 
 static AudioValue audio_builtin_emit_grains(const AudioBuiltin *builtin,
