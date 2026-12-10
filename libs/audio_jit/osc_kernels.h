@@ -139,6 +139,22 @@ typedef struct AdsrState {
   double prev_trig;
 } AdsrState;
 
+typedef enum {
+  ADSHR_INACTIVE,
+  ADSHR_ATTACK,
+  ADSHR_DECAY,
+  ADSHR_HOLD,
+  ADSHR_RELEASE,
+} AdshrPhase;
+
+typedef struct AdshrState {
+  double value;
+  double phase_time;
+  double release_start;
+  double prev_trig;
+  AdshrPhase phase;
+} AdshrState;
+
 typedef struct AsrState {
   double value;
   double slope;

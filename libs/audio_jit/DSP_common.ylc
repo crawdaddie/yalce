@@ -68,6 +68,9 @@ let kill_on_end = extern fn Double -> Double;
 
 # ADSR envelope. Args: attack, decay, sustain, release, trigger.
 let adsr = extern fn Double -> Double -> Double -> Double -> Double -> Double;
+# Curve-aware ADSHR envelope. Args: attack, decay, sustain, hold, release,
+# attack curve, decay curve, release curve, trigger.
+let adshr = extern fn Double -> Double -> Double -> Double -> Double -> Double -> Double -> Double -> Double -> Double;
 # ASR envelope. Args: attack, sustain, release, trigger.
 let asr = extern fn Double -> Double -> Double -> Double -> Double;
 # ADSR envelope from `[attack, decay, sustain, release]`.

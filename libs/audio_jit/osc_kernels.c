@@ -1597,6 +1597,80 @@ ylc_audio_adsr_array_kernel(AdsrState *state, double spf, int32_t size,
 }
 
 __attribute__((always_inline)) double
+ylc_audio_adshr_kernel(AdshrState *state, double spf, double attack,
+                       double decay, double sustain, double hold,
+                       double release, double attack_curve, double decay_curve,
+                       double release_curve, double trig) {
+  /* The trigger starts one timed envelope, like array_env. */
+  if (audio_jit_rising_edge(trig, state->prev_trig)) {
+    state->value = 0.0;
+    state->phase_time = 0.0;
+    state->phase = ADSHR_ATTACK;
+  }
+
+  double out = state->value;
+  double duration = 0.0;
+  double start = 0.0;
+  double target = 0.0;
+  double curve = 0.0;
+
+  if (state->phase == ADSHR_ATTACK) {
+    duration = attack;
+    start = 0.0;
+    target = 1.0;
+    curve = attack_curve;
+  } else if (state->phase == ADSHR_DECAY) {
+    duration = decay;
+    start = 1.0;
+    target = sustain;
+    curve = decay_curve;
+  } else if (state->phase == ADSHR_HOLD) {
+    start = sustain;
+    target = sustain;
+    duration = hold;
+  } else if (state->phase == ADSHR_RELEASE) {
+    duration = release;
+    start = state->release_start;
+    target = 0.0;
+    curve = release_curve;
+  } else {
+    state->value = 0.0;
+    state->prev_trig = trig;
+    return 0.0;
+  }
+
+  if (duration > 0.0) {
+    double norm = state->phase_time / duration;
+    out = audio_jit_curve_interp(norm, start, target, curve);
+    state->value = out;
+    state->phase_time += spf;
+    if (state->phase_time < duration) {
+      state->prev_trig = trig;
+      return out;
+    }
+  } else {
+    out = target;
+    state->value = out;
+  }
+
+  if (state->phase == ADSHR_ATTACK) {
+    state->phase = ADSHR_DECAY;
+  } else if (state->phase == ADSHR_DECAY) {
+    state->phase = ADSHR_HOLD;
+  } else if (state->phase == ADSHR_HOLD) {
+    state->release_start = sustain;
+    state->phase = ADSHR_RELEASE;
+  } else {
+    state->phase = ADSHR_INACTIVE;
+    state->value = 0.0;
+  }
+  state->phase_time = 0.0;
+
+  state->prev_trig = trig;
+  return out;
+}
+
+__attribute__((always_inline)) double
 ylc_audio_array_env_kernel(ArrayEnvState *state, double spf, int32_t size,
                            int32_t offset, double *data, double time_scale,
                            double trig) {

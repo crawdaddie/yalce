@@ -4172,6 +4172,21 @@ static const AudioBuiltin audio_builtins[] = {
      .arg_order = NULL,
      .kernel_argc = 0},
 
+    {.name = "adshr",
+     .source_argc = 9,
+     .kernel_symbol = "ylc_audio_adshr_kernel",
+     .emit = audio_builtin_emit_num_state,
+     .state_size = sizeof(AdshrState),
+     .state_align = __alignof__(AdshrState),
+     .state_name = "adshr.state",
+     .lane_expand_mask = AUDIO_ARG_MASK(0) | AUDIO_ARG_MASK(1) |
+                         AUDIO_ARG_MASK(2) | AUDIO_ARG_MASK(3) |
+                         AUDIO_ARG_MASK(4) | AUDIO_ARG_MASK(5) |
+                         AUDIO_ARG_MASK(6) | AUDIO_ARG_MASK(7) |
+                         AUDIO_ARG_MASK(8),
+     .arg_order = NULL,
+     .kernel_argc = 0},
+
     {.name = "asr",
      .source_argc = 4,
      .kernel_symbol = "ylc_audio_asr_kernel",

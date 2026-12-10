@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+python3 - <<'PY'
+from pathlib import Path
+import subprocess
+import tempfile
+
+with tempfile.TemporaryDirectory() as directory:
+    directory = Path(directory)
+    source = directory / 'adshr.c'
+    binary = directory / 'adshr'
+    source.write_text(r'''
+#include "engine/sf_buffer.h"
+#include <stddef.h>
+const SfBufferView *sf_ref_view(void *buffer) { return NULL; }
+#include "libs/audio_jit/osc_kernels.c"
+#include <assert.h>
+#include <math.h>
+
+static void check(double actual, double expected) {
+  assert(fabs(actual - expected) < 1e-9);
+}
+
+int main(void) {
+  AdshrState state = {0};
+  double values[9];
+  for (int i = 0; i < 9; i++) {
+    values[i] = ylc_audio_adshr_kernel(&state, 0.1, 0.2, 0.2, 0.5, 0.2,
+                                       0.2, 0., 0., 0., 1.);
+  }
+  double expected[] = {0., 0.5, 1., 0.75, 0.5, 0.5, 0.5, 0.25, 0.};
+  for (int i = 0; i < 9; i++) {
+    check(values[i], expected[i]);
+  }
+
+  state = (AdshrState){0};
+  check(ylc_audio_adshr_kernel(&state, 0.1, 0.2, 0.2, 0.5, 0.2, 0.2,
+                               1., 0., 0., 1.), 0.);
+  check(ylc_audio_adshr_kernel(&state, 0.1, 0.2, 0.2, 0.5, 0.2, 0.2,
+                               1., 0., 0., 1.) < 0.5, 1.);
+  return 0;
+}
+''')
+    subprocess.run(['cc', '-O2', '-w', '-I.', '-Iengine', '-Ilang', '-Ilang/runtime',
+                    '-Ilibs/audio_jit',
+                    str(source), '-lm', '-o', str(binary)],
+                    check=True)
+    subprocess.run([str(binary)], check=True)
+    print('ADSHR regression passed')
+PY
