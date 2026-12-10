@@ -50,6 +50,8 @@ LANG_SRCS += $(wildcard $(LANG_SRC_DIR)/backend_llvm/*.c)
 LANG_SRCS += $(wildcard $(LANG_SRC_DIR)/backend_llvm/coroutines/*.c)
 LANG_SRCS += $(wildcard $(LANG_SRC_DIR)/runtime/*.c)
 LANG_HEADERS := $(shell find $(LANG_SRC_DIR) -name '*.h')
+PERSIST_SRC := libs/persistence/ylc_persist.c
+PERSIST_OBJ := $(BUILD_DIR)/ylc_persist.o
 
 # C++ sources for coroutine pass integration
 LANG_CPP_SRCS := $(wildcard $(LANG_SRC_DIR)/backend_llvm/*.cpp)
@@ -119,6 +121,7 @@ LANG_OBJS := $(LANG_SRCS:$(LANG_SRC_DIR)/%.c=$(BUILD_DIR)/%.o)
 LANG_OBJS += $(BUILD_DIR)/y.tab.o $(BUILD_DIR)/lex.yy.o
 LANG_CPP_OBJS := $(LANG_CPP_SRCS:$(LANG_SRC_DIR)/%.cpp=$(BUILD_DIR)/%.o)
 LANG_OBJS += $(LANG_CPP_OBJS)
+LANG_OBJS += $(PERSIST_OBJ)
 RANGE_SERVER_LANG_OBJS := $(filter-out $(BUILD_DIR)/main.o,$(LANG_OBJS))
 RANGE_SERVER_SRC := tools/ylc_range_server.c
 RANGE_SERVER_OBJ := $(BUILD_DIR)/tools/ylc_range_server.o
@@ -132,9 +135,15 @@ MIR_OPERAND_METADATA_TEST_TARGET := $(BUILD_DIR)/test_mir_operand_metadata
 JSON_C_CFLAGS := $(shell pkg-config --cflags json-c 2>/dev/null)
 JSON_C_LIBS := $(shell pkg-config --libs json-c 2>/dev/null)
 
-.PHONY: all asan tsan clean engine audio_jit gui gfx test wasm serve_docs engine_bindings cor range_server lsp_server test_range_server test_range_server_tool test_lsp_server test_mir_pipeline test_mir_operand_metadata sample_timing_test
+.PHONY: all asan tsan clean engine audio_jit gui gfx test wasm serve_docs engine_bindings cor range_server lsp_server test_range_server test_range_server_tool test_lsp_server test_mir_pipeline test_mir_operand_metadata sample_timing_test persistence_test
 
 all: $(BUILD_DIR)/ylc
+
+persistence_test: $(BUILD_DIR)
+	$(CC) -std=c11 -Wall -Wextra -Ilang/runtime \
+		test/test_persistence.c libs/persistence/ylc_persist.c \
+		-o $(BUILD_DIR)/test_persistence
+	$(BUILD_DIR)/test_persistence
 
 asan:
 	$(MAKE) ASAN=1 -B all
@@ -186,6 +195,9 @@ $(LEX_OUTPUT): $(LEX_FILE)
 
 # Build language object files
 $(BUILD_DIR)/%.o: $(LANG_SRC_DIR)/%.c $(LANG_HEADERS) $(YACC_OUTPUT) $(LEX_OUTPUT) | $(BUILD_DIR)
+	$(LANG_CC) -c -o $@ $<
+
+$(PERSIST_OBJ): $(PERSIST_SRC) libs/persistence/ylc_persist.h | $(BUILD_DIR)
 	$(LANG_CC) -c -o $@ $<
 
 # Recompile lowering when profiling changes, without a clean build.

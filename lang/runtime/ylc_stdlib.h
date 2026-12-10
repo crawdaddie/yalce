@@ -6,6 +6,8 @@
 #include "../ylc_datatypes.h"
 #include <stdio.h>
 
+#include "../../libs/persistence/ylc_persist.h"
+
 void str_copy(char *dest, char *src, int len);
 
 void print(_String str);
