@@ -84,6 +84,12 @@ let play = @Audio fn buffer rate start trigger ->
   sf_play buffer rate start trigger
 ;;
 
+# Loop start is normalized; duration is source-audio seconds.
+let sf_play_loop = extern fn BufferRef -> Double -> Double -> Double -> Double -> Double -> Double;
+let play_loop = @Audio fn buffer rate start loop_start loop_duration trigger ->
+  sf_play_loop buffer rate start loop_start loop_duration trigger
+;;
+
 # Fixed stereo output; mono sources feed both channels.
 let sf_play2 = extern fn BufferRef -> Double -> Double -> Double -> Double;
 let play2 = @Audio fn buffer rate start trigger ->

@@ -8,6 +8,7 @@ typedef struct {
     NODE_ADD,
     NODE_ADD_BEFORE,
     NODE_SET_SCALAR,
+    NODE_SET_BUFFER,
     NODE_SET_TRIG,
     NODE_REMOVE,
     NODE_SET_INPUT,
@@ -34,6 +35,12 @@ typedef struct {
       int input;
       double value;
     } NODE_SET_SCALAR;
+
+    struct NODE_SET_BUFFER {
+      Node *target;
+      int param;
+      void *value;
+    } NODE_SET_BUFFER;
 
     struct NODE_SET_INPUT {
       Node *target;

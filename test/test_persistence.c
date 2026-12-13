@@ -40,7 +40,7 @@ int main(void) {
   YlcPersistArray array = ylc_persist_array_data(file);
   assert(array.size == 3);
   ((double *)array.data)[1] = 2.5;
-  assert(save_blob(file) == 0);
+  ylc_persist_flush(file);
   assert(ylc_persist_close(file) == 0);
 
   file = ylc_persist_array_open(path, 3, sizeof(double));
@@ -62,7 +62,7 @@ int main(void) {
       ylc_persist_blob_array(file, "M.y", second, sizeof(double));
   assert(mapped_first.size == 2 && mapped_second.size == 3);
   ((double *)mapped_first.data)[0] = 9.;
-  assert(save_blob(file) == 0);
+  save_blob();
   assert(ylc_persist_close(file) == 0);
 
   double ignored[] = {0., 0.};
@@ -82,7 +82,7 @@ int main(void) {
   assert(((double *)mapped_first.data)[0] == 9.);
   assert(((double *)mapped_first.data)[1] == 2.);
   assert(((double *)mapped_first.data)[2] == 9.);
-  assert(save_blob(file) == 0);
+  save_blob();
   assert(ylc_persist_close(file) == 0);
 
   double removed_default[] = {8., 8., 8.};
@@ -90,7 +90,7 @@ int main(void) {
   assert(file);
   mapped_first = ylc_persist_blob_array(
       file, "M.x", (YlcPersistArray){3, 0, resized_defaults}, sizeof(double));
-  assert(save_blob(file) == 0);
+  save_blob();
   assert(ylc_persist_close(file) == 0);
 
   file = ylc_persist_blob_open(path);
@@ -98,6 +98,25 @@ int main(void) {
   mapped_second = ylc_persist_blob_array(
       file, "M.y", (YlcPersistArray){3, 0, removed_default}, sizeof(double));
   assert(((double *)mapped_second.data)[0] == 8.);
+  assert(ylc_persist_close(file) == 0);
+
+  double active_defaults[] = {6., 7.};
+  file = ylc_persist_blob_open(path);
+  assert(file);
+  YlcPersistArray active = ylc_persist_active_array(
+      UINT64_C(0x1234), (YlcPersistArray){2, 0, active_defaults},
+      sizeof(double));
+  assert(active.size == 2 && ((double *)active.data)[0] == 6.);
+  ((double *)active.data)[0] = 10.;
+  save_blob();
+  assert(ylc_persist_close(file) == 0);
+
+  file = ylc_persist_blob_open(path);
+  assert(file);
+  active = ylc_persist_active_array(
+      UINT64_C(0x1234), (YlcPersistArray){2, 0, active_defaults},
+      sizeof(double));
+  assert(active.size == 2 && ((double *)active.data)[0] == 10.);
   assert(ylc_persist_close(file) == 0);
 
   unlink(path);

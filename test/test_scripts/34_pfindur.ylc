@@ -1,0 +1,19 @@
+import Patterns;
+open Patterns;
+
+let test = module () ->
+  let events =
+    every [1., 2., 3.]
+    |> bpm_ctx 120.
+    |> pfindur 4.
+  ;
+
+  let first = match events () with | Some (_, dur) -> dur | None -> 0.;
+  let second = match events () with | Some (_, dur) -> dur | None -> 0.;
+  let third = match events () with | Some (_, dur) -> dur | None -> 0.;
+  let done = match events () with | Some _ -> false | None -> true;
+
+  let test_pfindur_truncates =
+    first == 1. && second == 2. && third == 1. && done
+  ;
+;

@@ -108,6 +108,10 @@ let pitchshift = extern fn Double -> Double -> Double -> Double -> Double -> Dou
 # Hash the IEEE-754 bits of each input sample into a bounded float.
 let hasher = extern fn Double -> Double;
 
+# Scream nonlinear feedback filter. Controls are normalized 0..1.
+let scream_filter = extern fn Double -> Double -> Double -> Double -> Double -> Double;
+let adaa_tanh = extern fn Double -> Double;
+
 # Apply a statically known, already-curried callback and mix it with input.
 let mixadd = extern fn T -> Double -> Double;
 

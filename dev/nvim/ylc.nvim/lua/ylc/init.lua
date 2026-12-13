@@ -1135,6 +1135,10 @@ function M.record_stop()
 	M.send("import libs/audio_jit/Record; Record.stop ();")
 end
 
+function M.save_blob()
+	M.send("save_state ();")
+end
+
 function M.definition()
 	local bufnr = vim.api.nvim_get_current_buf()
 	ensure_lsp(bufnr)

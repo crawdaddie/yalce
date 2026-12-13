@@ -7,6 +7,8 @@ OBJS := $(SRCS:%.c=$(BUILD_DIR)/%.o)
 CONFIG_OBJ := $(BUILD_DIR)/ylc_config.o
 OBJS += $(CONFIG_OBJ)
 COMPILER_OPTIONS := -g -fPIC
+COMPILER_OPTIONS += -MMD -MP
+DEPS := $(OBJS:.o=.d)
 
 ifeq ($(ASAN),1)
     COMPILER_OPTIONS += -fsanitize=address -fno-omit-frame-pointer \
@@ -59,6 +61,8 @@ $(BUILD_DIR)/%.o: %.c | $(BUILD_DIR)
 
 $(CONFIG_OBJ): ../lang/config.c ../lang/config.h | $(BUILD_DIR)
 	$(CC) $(COMPILER_OPTIONS) -c -o $@ $<
+
+-include $(DEPS)
 
 ylc_bindings:
 	@echo "engine bindings are currently curated in bindings/*.ylc"

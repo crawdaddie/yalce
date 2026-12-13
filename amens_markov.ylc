@@ -1,0 +1,141 @@
+open libs/audio_jit/DSP;
+import libs/functional_ui/ImGui;
+open libs/persistence/Persistence;
+import std/Math;
+
+let _ = dlopen "engine/build/libyalce_synth.so";
+let _ = ylc_persist_blob_open (cstr "amens_markov.blob");
+import Markov;
+import Patterns;
+open Patterns;
+
+# Flat 16x16 row-major transition weights.
+let matrix_data = [|
+  0., .75, 0., 0., .25, 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0.,
+  0., 0., .75, .25, 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0.,
+  0., 0., 0., .75, 0., 0., .25, 0., 0., 0., 0., 0., 0., 0., 0., 0.,
+  .25, 0., 0., 0., .5, 0., 0., .25, 0., 0., 0., 0., 0., 0., 0., 0.,
+  0., 0., 0., 0., 0., .75, 0., 0., .25, 0., 0., 0., 0., 0., 0., 0.,
+  0., 0., 0., 0., 0., 0., .75, .25, 0., 0., 0., 0., 0., 0., 0., 0.,
+  0., 0., 0., 0., 0., 0., 0., .75, 0., 0., .25, 0., 0., 0., 0., 0.,
+  0., 0., 0., 0., .25, 0., 0., 0., .5, 0., 0., .25, 0., 0., 0., 0.,
+  0., 0., 0., 0., 0., 0., 0., 0., 0., .75, 0., 0., .25, 0., 0., 0.,
+  0., 0., 0., 0., 0., 0., 0., 0., 0., 0., .75, .25, 0., 0., 0., 0.,
+  0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., .75, 0., 0., .25, 0.,
+  0., 0., 0., 0., 0., 0., 0., 0., .25, 0., 0., 0., .5, 0., 0., .25,
+  .25, 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., .75, 0., 0.,
+  0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., .75, .25,
+  0., 0., .25, 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., .75,
+  .75, 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., .25, 0., 0., 0.
+|] |> persist;
+
+let matrix = Markov.Matrix matrix_data 16;
+
+# Yield row indices only; map them to trigger functions at the call site.
+let sequence = fn row ->
+
+  yield row;
+  yield sequence (Markov.next matrix row)
+;;
+
+let amens = fn () -> sequence 0;;
+
+
+
+ImGui.window "Amen Markov" 720 620 (fn () ->
+  ImGui.matrix "Transitions" matrix.data matrix.layout matrix.layout 0. 1. save_blob
+);
+
+import libs/audio_jit/SF;
+let think1 = SF.load_ref "/home/adam/Sounds/BREAKS/Classic Break Pack/Think/lyncollins_think_1.wav";
+let think2 = SF.load_ref "/home/adam/Sounds/BREAKS/Classic Break Pack/Think/lyncollins_think_2.wav";
+import Sampler;
+
+let think_bpm = 112.88;
+let target_bpm = 160.;
+
+let bs = 60. / target_bpm;
+let think_rate = target_bpm / think_bpm;
+import std/Math;
+
+let player = @Audio fn gate trig sp buf rate ->
+  Sampler.core_stereo buf (think_rate * rate) sp 1. trig (adsr 0. 0. 1. 0.01 gate) 
+  # |> ott 0.5 2. 1. 0.01 0.5
+  |> glue -12. 4. 0.005 0.15 6. 3.
+  |> gaindb 12.
+  |> Math.tanh
+;;
+
+let player_node = player 0. 0. 0. think1 1. |> play_node;
+
+let prop = fn key fallback plist ->
+  match plist with
+  | [] -> fallback
+  | (name, value)::rest ->
+    if name == key then value else prop key fallback rest
+;;
+
+let play_state = fn x ->
+    # print `state {x}\n`;
+
+    set_input_scalar player_node 4 1.;
+    set_buf player_node 3 (Math.array_choose [|think1, think2|]);
+    match x with
+    | x if x >= 0 && x < 8 -> (
+      set_input_scalar player_node 0 1.;
+      set_input_scalar player_node 2 (x / 8.);
+      set_input_trig player_node 1;
+      0.5
+    ) 
+    | 8 -> (
+      set_input_scalar player_node 0 1.;
+      set_input_scalar player_node 2 0.25;
+      [|0.25, 0.25|]
+      |> iter
+      |> bpm_ctx target_bpm
+      |> pbind "rate" ([|1., 1.1, 1.2, 1.3|] |> iter)
+      |> for_each (fn (event_ctx, _) ->
+        set_input_scalar player_node 4 (prop "rate" 1. event_ctx.plist);
+        set_input_trig player_node 1
+      )
+      |> scale_dur
+      |> play_pattern 0.;
+      0.5 
+    )
+
+    | 9 -> (
+      set_input_scalar player_node 0 1.;
+      set_input_scalar player_node 2 0.25;
+      [| 0.125, 0.125, 0.125, 0.125|]
+      |> iter
+      |> bpm_ctx target_bpm
+      |> for_each (fn _ -> set_input_trig player_node 1)
+      |> scale_dur
+      |> play_pattern 0.;
+      0.5
+    )
+    | 10 -> (
+      set_input_scalar player_node 2 0.;
+      set_input_trig player_node 1;
+      0.5
+    )
+    | x -> (
+      set_input_scalar player_node 2 ((x % 8) / 8.);
+      0.5
+    )
+;;
+
+let amen_phrase = fn () ->
+  sequence 0
+  |> cor_map play_state
+  |> bpm_ctx target_bpm
+  |> pfindur 16.
+  |> cor_loop
+;;
+
+amen_phrase ()
+|> scale_dur
+|> play_pattern bs;
+
+
+

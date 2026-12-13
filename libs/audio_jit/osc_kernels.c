@@ -143,6 +143,209 @@ double ylc_audio_ks_ladder_kernel(KsLadderState *state, double spf,
   return state->y[output] * (1. + 0.55 * res) * (output == 0 ? 0.85 : 1.);
 }
 
+typedef struct {
+  double a1;
+  double a2;
+  double a3;
+  double m0;
+  double m1;
+  double m2;
+} ScreamCoeffs;
+
+static ScreamCoeffs scream_coeffs(double cutoff, double q, double spf,
+                                  int highpass) {
+  const double svf_scale = 1.27;
+  double g = tan(M_PI * 0.5 * svf_scale * cutoff * spf);
+  double k = 1. / q;
+  double a1 = 1. / (1. + g * (g + k));
+  double a2 = g * a1;
+  double a3 = g * a2;
+  if (highpass) {
+    return (ScreamCoeffs){a1, a2, a3, 1., -k, -1.};
+  }
+  return (ScreamCoeffs){a1, a2, a3, 0., 0., 1.};
+}
+
+static double scream_filter(double input, const ScreamCoeffs *coeffs,
+                            double *state) {
+  double v3 = input - state[1];
+  double v1 = coeffs->a1 * state[0] + coeffs->a2 * v3;
+  double v2 = state[1] + coeffs->a2 * state[0] + coeffs->a3 * v3;
+  state[0] = 2. * v1 - state[0];
+  state[1] = 2. * v2 - state[1];
+  return coeffs->m0 * input + coeffs->m1 * v1 + coeffs->m2 * v2;
+}
+
+static double scream_soft_limit(double value, double limit) {
+  return limit * tanh(value / limit);
+}
+
+/* MIT-licensed rational Li2 approximation used by second-order ADAA. */
+static double audio_jit_li2(double x) {
+  static const double p[] = {0.9999999999999999502, -2.6883926818565423430,
+                             2.6477222699473109692, -1.1538559607887416355,
+                             0.2088607795020607837, -0.0108597771341524631};
+  static const double q[] = {1., -2.9383926818565635485,
+                             3.2712093293018635389, -1.7076702173954289421,
+                             0.41596017228400603836, -0.039801343754084482956,
+                             0.0008274366897446665903};
+  const double pi_squared = M_PI * M_PI;
+  double y = 0.;
+  double r = 0.;
+  double sign = 1.;
+
+  if (x < -1.) {
+    double l = log(1. - x);
+    y = 1. / (1. - x);
+    r = -pi_squared / 6. + l * (0.5 * l - log(-x));
+  } else if (x == -1.) {
+    return -pi_squared / 12.;
+  } else if (x < 0.) {
+    double l = log1p(-x);
+    y = x / (x - 1.);
+    r = -0.5 * l * l;
+    sign = -1.;
+  } else if (x == 0.) {
+    return 0.;
+  } else if (x < 0.5) {
+    y = x;
+  } else if (x < 1.) {
+    y = 1. - x;
+    r = pi_squared / 6. - log(x) * log1p(-x);
+    sign = -1.;
+  } else if (x == 1.) {
+    return pi_squared / 6.;
+  } else if (x < 2.) {
+    double l = log(x);
+    y = 1. - 1. / x;
+    r = pi_squared / 6. - l * (log(y) + 0.5 * l);
+  } else {
+    double l = log(x);
+    y = 1. / x;
+    r = pi_squared / 3. - 0.5 * l * l;
+    sign = -1.;
+  }
+
+  double y2 = y * y;
+  double y4 = y2 * y2;
+  double numerator = p[0] + y * p[1] + y2 * (p[2] + y * p[3]) +
+                     y4 * (p[4] + y * p[5]);
+  double denominator = q[0] + y * q[1] + y2 * (q[2] + y * q[3]) +
+                       y4 * (q[4] + y * (q[5] + y * q[6]));
+  return r + sign * y * numerator / denominator;
+}
+
+static double audio_jit_tanh_ad2(double x) {
+  const double pi_squared = M_PI * M_PI;
+  const double log_two = 0.69314718055994530942;
+  double li = x >= 0. ? audio_jit_li2(-exp(-2. * x))
+                      : -pi_squared / 6. - 2. * x * x +
+                            -audio_jit_li2(-exp(2. * x));
+  return 0.5 * x * x - x * log_two + 0.5 * li + pi_squared / 24.;
+}
+
+static double audio_jit_tanh_ad1(double x) {
+  double magnitude = fabs(x);
+  return magnitude + log1p(exp(-2. * magnitude)) - log(2.);
+}
+
+static double audio_jit_adaa_tanh(AdaaTanhState *state, double input) {
+  const double tolerance = 1e-5;
+  double ad2_x0 = audio_jit_tanh_ad2(input);
+  double d1;
+  if (fabs(input - state->x1) < tolerance) {
+    d1 = tanh(0.5 * (input + state->x1));
+  } else {
+    d1 = (ad2_x0 - state->ad2_x1) / (input - state->x1);
+  }
+
+  double output;
+  if (fabs(input - state->x2) < tolerance) {
+    double x_bar = 0.5 * (input + state->x2);
+    double delta = x_bar - state->x1;
+    if (fabs(delta) < tolerance) {
+      output = tanh(0.5 * (x_bar + state->x1));
+    } else {
+      double ad1 = audio_jit_tanh_ad1(x_bar);
+      double ad2 = audio_jit_tanh_ad2(x_bar);
+      output = 2. / delta * (ad1 + (state->ad2_x1 - ad2) / delta);
+    }
+  } else {
+    output = 2. / (input - state->x2) * (d1 - state->d2);
+  }
+
+  state->d2 = d1;
+  state->x2 = state->x1;
+  state->x1 = input;
+  state->ad2_x1 = ad2_x0;
+  return output;
+}
+
+double ylc_audio_adaa_tanh_kernel(AdaaTanhState *state, double spf,
+                                  double input) {
+  (void)spf;
+  return state ? audio_jit_adaa_tanh(state, input) : input;
+}
+
+/* Scream's nonlinear LP/HP feedback path, without its modulation layer. */
+double ylc_audio_scream_filter_kernel(ScreamState *state, double spf,
+                                      double cutoff, double scream,
+                                      double resonance, double input_gain,
+                                      double input) {
+  if (!state || spf <= 0. || !isfinite(spf)) {
+    return input;
+  }
+
+  const double midi_20_hz = 15.486820576352429;
+  const double midi_20_khz = 135.0762319922975;
+  const double midi_hp_min = midi_20_hz - 12.;
+  const double lp_q = 0.7071067811865476;
+  const double envelope_time_constant = -0.9996723408132061;
+  const double min_cutoff = 5.;
+  const double max_cutoff = fmin(20000., 0.49 / spf);
+  double lp_midi = audio_jit_lerp(midi_20_hz, midi_20_khz,
+                                  audio_jit_clamp(cutoff, 0., 1.));
+  double hp_midi = audio_jit_lerp(midi_hp_min, midi_20_khz,
+                                  audio_jit_clamp(scream, 0., 1.));
+  hp_midi -= midi_20_khz - lp_midi;
+
+  double lp_hz = audio_jit_clamp(440. * pow(2., (lp_midi - 69.) / 12.),
+                                 min_cutoff, max_cutoff);
+  double hp_hz = audio_jit_clamp(440. * pow(2., (hp_midi - 69.) / 12.),
+                                 min_cutoff, max_cutoff);
+  double amount = audio_jit_clamp(resonance, 0., 1.);
+  double hp_q = audio_jit_lerp(lp_q, 1.4142135623730951, amount);
+  double feedback_gain = pow(10., audio_jit_lerp(-12., 12., amount) / 20.);
+  double input_gain_linear =
+      pow(10., audio_jit_lerp(-72., 24., audio_jit_clamp(input_gain, 0., 1.)) /
+                    20.);
+  ScreamCoeffs lp = scream_coeffs(lp_hz, lp_q, spf, 0);
+  ScreamCoeffs hp = scream_coeffs(hp_hz, hp_q, spf, 1);
+  double x = isfinite(input) ? input * input_gain_linear : 0.;
+  double feedback_attack = exp(envelope_time_constant);
+  double feedback_release = exp(envelope_time_constant * spf / 0.001);
+  double y = tanh(x + state->feedback);
+  y = scream_filter(y, &lp, state->lp);
+  y = scream_soft_limit(y, 1.);
+
+  double feed = scream_filter(y * feedback_gain, &hp, state->hp);
+  feed = scream_soft_limit(feed, 4.);
+  feed = tanh(feed);
+
+  double peak = fabs(x);
+  state->peak = peak > state->peak
+                    ? feedback_attack * state->peak +
+                          (1. - feedback_attack) * peak
+                    : feedback_release * state->peak;
+  double peak_db = 20. * log10(state->peak > 1e-12 ? state->peak : 1e-12);
+  double reduction_db = peak_db < -120. ? peak_db + 120. : 0.;
+  double reduction_gain = reduction_db < -140.
+                              ? 0.
+                              : pow(10., reduction_db / 20.);
+  state->feedback = feed * reduction_gain;
+  return y;
+}
+
 /* The source's 2x polyphase half-band decimator keeps aliases out of the graph.
  */
 static double ks_down(KsOscState *state, double in0, double in1) {
@@ -723,6 +926,65 @@ sf_play_kernel(BufplayState *state, double spf, void *buffer, double rate,
 
   state->phase = audio_jit_wrap_index(
       phase + view->samplerate * spf * rate / view->frames, 1.0);
+  state->prev_trig = trigger;
+  return sample / channel_count;
+}
+
+/* Loop start is normalized; duration selects source-audio seconds. */
+__attribute__((always_inline)) double sf_play_loop_kernel(
+    BufplayState *state, double spf, void *buffer, double rate, double start,
+    double loop_start, double loop_duration, double trigger,
+    int32_t output_channel) {
+  const SfBufferView *view = sf_ref_view(buffer);
+  if (!state || !view || view->frames <= 0 || view->channels < 1 ||
+      view->channels > SF_PLAY_CHANNELS || view->samplerate <= 0 ||
+      !isfinite(rate) ||
+      !isfinite(start) || !isfinite(loop_start) ||
+      !isfinite(loop_duration)) {
+    return 0.0;
+  }
+
+  double first_phase = audio_jit_clamp(loop_start, 0., 1.);
+  double loop_size = audio_jit_clamp(
+      loop_duration * view->samplerate / view->frames, 0., 1. - first_phase);
+  if (loop_size <= 0.) {
+    return 0.0;
+  }
+  double end_phase = first_phase + loop_size;
+
+  int rising = audio_jit_rising_edge(trigger, state->prev_trig);
+  double phase = rising ? audio_jit_clamp(start, 0., 1.) : state->phase;
+  if (rate >= 0. && phase >= end_phase) {
+    phase = first_phase;
+  } else if (rate < 0. && phase < first_phase) {
+    phase = fmax(first_phase, end_phase - 1. / view->frames);
+  }
+
+  double position = audio_jit_wrap_index(phase * view->frames, view->frames);
+  int first = (int)floor(position);
+  int second = (first + 1) % view->frames;
+  double second_phase = (first + 1.) / view->frames;
+  if (phase >= first_phase && second_phase >= end_phase) {
+    second = (int)floor(first_phase * view->frames) % view->frames;
+  }
+
+  double sample = 0.;
+  int first_channel =
+      output_channel == SF_PLAY_MIX ? 0 : output_channel % view->channels;
+  int channel_count = output_channel == SF_PLAY_MIX ? view->channels : 1;
+  for (int channel = first_channel; channel < first_channel + channel_count;
+       channel++) {
+    sample += audio_jit_lerp(view->data[first * view->channels + channel],
+                             view->data[second * view->channels + channel],
+                             position - first);
+  }
+
+  double next = phase + view->samplerate * spf * rate / view->frames;
+  if ((rate >= 0. && next >= end_phase) ||
+      (rate < 0. && next < first_phase)) {
+    next = first_phase + audio_jit_wrap_index(next - first_phase, loop_size);
+  }
+  state->phase = next;
   state->prev_trig = trigger;
   return sample / channel_count;
 }

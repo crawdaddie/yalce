@@ -52,6 +52,8 @@ LANG_SRCS += $(wildcard $(LANG_SRC_DIR)/runtime/*.c)
 LANG_HEADERS := $(shell find $(LANG_SRC_DIR) -name '*.h')
 PERSIST_SRC := libs/persistence/ylc_persist.c
 PERSIST_OBJ := $(BUILD_DIR)/ylc_persist.o
+PERSIST_MIR_SRC := libs/persistence/ylc_persist_mir.c
+PERSIST_MIR_OBJ := $(BUILD_DIR)/ylc_persist_mir.o
 
 # C++ sources for coroutine pass integration
 LANG_CPP_SRCS := $(wildcard $(LANG_SRC_DIR)/backend_llvm/*.cpp)
@@ -122,6 +124,7 @@ LANG_OBJS += $(BUILD_DIR)/y.tab.o $(BUILD_DIR)/lex.yy.o
 LANG_CPP_OBJS := $(LANG_CPP_SRCS:$(LANG_SRC_DIR)/%.cpp=$(BUILD_DIR)/%.o)
 LANG_OBJS += $(LANG_CPP_OBJS)
 LANG_OBJS += $(PERSIST_OBJ)
+LANG_OBJS += $(PERSIST_MIR_OBJ)
 RANGE_SERVER_LANG_OBJS := $(filter-out $(BUILD_DIR)/main.o,$(LANG_OBJS))
 RANGE_SERVER_SRC := tools/ylc_range_server.c
 RANGE_SERVER_OBJ := $(BUILD_DIR)/tools/ylc_range_server.o
@@ -198,6 +201,9 @@ $(BUILD_DIR)/%.o: $(LANG_SRC_DIR)/%.c $(LANG_HEADERS) $(YACC_OUTPUT) $(LEX_OUTPU
 	$(LANG_CC) -c -o $@ $<
 
 $(PERSIST_OBJ): $(PERSIST_SRC) libs/persistence/ylc_persist.h | $(BUILD_DIR)
+	$(LANG_CC) -c -o $@ $<
+
+$(PERSIST_MIR_OBJ): $(PERSIST_MIR_SRC) libs/persistence/ylc_persist.h | $(BUILD_DIR)
 	$(LANG_CC) -c -o $@ $<
 
 # Recompile lowering when profiling changes, without a clean build.

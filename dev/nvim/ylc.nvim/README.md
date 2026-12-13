@@ -11,6 +11,7 @@ Neovim plugin for running `ylc <current-file> -i` in a side terminal and sending
 - `:YlcReload` restarts the plugin-managed YLC job if one is open, otherwise starts one
 - `:YlcRecordStart` records the main output through `Record.main ()`
 - `:YlcRecordStop` calls `Record.stop ()`; the worker finishes the file asynchronously
+- `:YlcSaveBlob` calls `save_blob ()` in the running YLC session
 - `<C-CR>` / `<D-CR>` in normal mode prefers a parenthesized block, then the current notebook cell or LSP `selectionRange`
 - `<C-CR>` / `<D-CR>` in visual mode sends the current selection
 - `gd` runs deduped YLC go-to-definition

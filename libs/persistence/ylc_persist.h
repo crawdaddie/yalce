@@ -1,6 +1,8 @@
 #ifndef YLC_PERSIST_H
 #define YLC_PERSIST_H
 
+#include "../../lang/ylc_datatypes.h"
+
 #include <stdint.h>
 
 enum ylc_persist_type {
@@ -21,6 +23,12 @@ void *ylc_persist_blob_open(const char *path);
 YlcPersistArray ylc_persist_blob_array(void *blob, const char *key,
                                        YlcPersistArray defaults,
                                        int32_t element_size);
+YlcPersistArray ylc_persist_active_array(uint64_t key,
+                                         YlcPersistArray defaults,
+                                         int32_t element_size);
+YlcPersistArray ylc_persist_active_array_named(_String key,
+                                               YlcPersistArray defaults,
+                                               int32_t element_size);
 
 void *ylc_persist_open(const char *path, int32_t type, int32_t size);
 void *ylc_persist_array_open(const char *path, int32_t count,
@@ -32,6 +40,6 @@ int32_t ylc_persist_type(void *handle);
 int32_t ylc_persist_flush(void *handle);
 int32_t ylc_persist_close(void *handle);
 
-int32_t save_blob(void *handle);
+void save_blob(void);
 
 #endif

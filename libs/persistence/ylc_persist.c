@@ -4,9 +4,11 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <inttypes.h>
 #include <limits.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
@@ -54,6 +56,8 @@ typedef struct {
   uint64_t touched[YLC_BLOB_DIR_COUNT / 64];
 } ylc_persist_handle;
 
+static ylc_persist_handle *active_blob;
+
 static ylc_blob_header *blob_header(ylc_persist_handle *handle) {
   return (ylc_blob_header *)handle->map;
 }
@@ -62,11 +66,11 @@ static ylc_blob_entry *blob_entries(ylc_persist_handle *handle) {
   return (ylc_blob_entry *)(handle->map + sizeof(ylc_blob_header));
 }
 
-static ylc_blob_entry *blob_find(ylc_persist_handle *handle,
-                                 const char *key) {
+static ylc_blob_entry *blob_find(ylc_persist_handle *handle, const char *key) {
   ylc_blob_entry *entries = blob_entries(handle);
   for (size_t i = 0; i < YLC_BLOB_DIR_COUNT; i++) {
-    if (entries[i].key[0] && strncmp(entries[i].key, key, YLC_BLOB_KEY_SIZE) == 0) {
+    if (entries[i].key[0] &&
+        strncmp(entries[i].key, key, YLC_BLOB_KEY_SIZE) == 0) {
       return &entries[i];
     }
   }
@@ -110,8 +114,8 @@ static void put32(unsigned char *dst, uint32_t value) {
 }
 
 static uint32_t get32(const unsigned char *src) {
-  return (uint32_t)src[0] | ((uint32_t)src[1] << 8) |
-         ((uint32_t)src[2] << 16) | ((uint32_t)src[3] << 24);
+  return (uint32_t)src[0] | ((uint32_t)src[1] << 8) | ((uint32_t)src[2] << 16) |
+         ((uint32_t)src[3] << 24);
 }
 
 static int valid_type(int32_t type) {
@@ -151,8 +155,7 @@ static int read_header(int fd, unsigned char *header) {
   return 0;
 }
 
-static int header_ok(const unsigned char *header, int32_t type,
-                     int32_t size) {
+static int header_ok(const unsigned char *header, int32_t type, int32_t size) {
   return get32(header) == YLC_PERSIST_MAGIC &&
          get32(header + 4) == YLC_PERSIST_VERSION &&
          get32(header + 8) == (uint32_t)type &&
@@ -189,8 +192,8 @@ void *ylc_persist_blob_open(const char *path) {
     return NULL;
   }
 
-  unsigned char *map = mmap(NULL, YLC_BLOB_FILE_SIZE, PROT_READ | PROT_WRITE,
-                            MAP_SHARED, fd, 0);
+  unsigned char *map =
+      mmap(NULL, YLC_BLOB_FILE_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
   if (map == MAP_FAILED) {
     flock(fd, LOCK_UN);
     close(fd);
@@ -234,6 +237,10 @@ void *ylc_persist_blob_open(const char *path) {
     return NULL;
   }
 
+  if (active_blob && active_blob != handle) {
+    ylc_persist_close(active_blob);
+  }
+  active_blob = handle;
   flock(fd, LOCK_UN);
   return handle;
 }
@@ -245,8 +252,7 @@ YlcPersistArray ylc_persist_blob_array(void *opaque, const char *key,
   if (!handle || !handle->blob || !key || !key[0] ||
       strnlen(key, YLC_BLOB_KEY_SIZE) >= YLC_BLOB_KEY_SIZE ||
       element_size <= 0 || defaults.size < 0 ||
-      (size_t)defaults.size >
-          (size_t)UINT32_MAX / (size_t)element_size) {
+      (size_t)defaults.size > (size_t)UINT32_MAX / (size_t)element_size) {
     errno = EINVAL;
     return (YlcPersistArray){0, 0, NULL};
   }
@@ -318,10 +324,46 @@ YlcPersistArray ylc_persist_blob_array(void *opaque, const char *key,
   }
 
   blob_mark(handle, entry);
-  YlcPersistArray result = {
-      (int32_t)entry->count, 0, handle->map + entry->offset};
+  YlcPersistArray result = {(int32_t)entry->count, 0,
+                            handle->map + entry->offset};
   flock(handle->fd, LOCK_UN);
   return result;
+}
+
+YlcPersistArray ylc_persist_active_array(uint64_t key, YlcPersistArray defaults,
+                                         int32_t element_size) {
+  if (!active_blob) {
+    return defaults;
+  }
+
+  char name[32];
+  int length = snprintf(name, sizeof(name), "A.%" PRIx64, key);
+  if (length < 0 || (size_t)length >= sizeof(name)) {
+    errno = EOVERFLOW;
+    return (YlcPersistArray){0, 0, NULL};
+  }
+
+  return ylc_persist_blob_array(active_blob, name, defaults, element_size);
+}
+
+YlcPersistArray ylc_persist_active_array_named(_String key,
+                                               YlcPersistArray defaults,
+                                               int32_t element_size) {
+  if (!active_blob) {
+    return defaults;
+  }
+  if (!key.chars || key.size <= 0 || key.offset < 0 ||
+      key.size >= YLC_BLOB_KEY_SIZE ||
+      memchr(key.chars + key.offset, '\0', (size_t)key.size)) {
+    errno = EINVAL;
+    return (YlcPersistArray){0, 0, NULL};
+  }
+
+  char name[YLC_BLOB_KEY_SIZE];
+  memcpy(name, key.chars + key.offset, (size_t)key.size);
+  name[key.size] = '\0';
+
+  return ylc_persist_blob_array(active_blob, name, defaults, element_size);
 }
 
 void *ylc_persist_open(const char *path, int32_t type, int32_t size) {
@@ -371,8 +413,8 @@ void *ylc_persist_open(const char *path, int32_t type, int32_t size) {
       return NULL;
     }
   } else {
-    if (info.st_size != (off_t)map_size ||
-        read_header(fd, header) < 0 || !header_ok(header, type, size)) {
+    if (info.st_size != (off_t)map_size || read_header(fd, header) < 0 ||
+        !header_ok(header, type, size)) {
       flock(fd, LOCK_UN);
       close(fd);
       errno = EINVAL;
@@ -380,8 +422,8 @@ void *ylc_persist_open(const char *path, int32_t type, int32_t size) {
     }
   }
 
-  unsigned char *map = mmap(NULL, map_size, PROT_READ | PROT_WRITE, MAP_SHARED,
-                            fd, 0);
+  unsigned char *map =
+      mmap(NULL, map_size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
   if (map == MAP_FAILED) {
     flock(fd, LOCK_UN);
     close(fd);
@@ -414,8 +456,8 @@ void *ylc_persist_array_open(const char *path, int32_t count,
     return NULL;
   }
 
-  ylc_persist_handle *handle = ylc_persist_open(
-      path, YLC_PERSIST_ARRAY, count * element_size);
+  ylc_persist_handle *handle =
+      ylc_persist_open(path, YLC_PERSIST_ARRAY, count * element_size);
   if (handle) {
     handle->count = (uint32_t)count;
   }
@@ -458,17 +500,17 @@ int32_t ylc_persist_flush(void *opaque) {
   return 0;
 }
 
-int32_t save_blob(void *opaque) {
-  ylc_persist_handle *handle = opaque;
-  if (handle && handle->blob) {
-    if (flock(handle->fd, LOCK_EX) < 0) {
-      return -1;
-    }
+void save_blob(void) {
+  ylc_persist_handle *handle = active_blob;
+  if (!handle) {
+    return;
+  }
+
+  if (flock(handle->fd, LOCK_EX) == 0) {
     blob_prune(handle);
     flock(handle->fd, LOCK_UN);
   }
-
-  return ylc_persist_flush(handle);
+  ylc_persist_flush(handle);
 }
 
 int32_t ylc_persist_close(void *opaque) {
@@ -477,7 +519,17 @@ int32_t ylc_persist_close(void *opaque) {
     return -1;
   }
 
-  int32_t result = handle->blob ? save_blob(handle) : ylc_persist_flush(handle);
+  int32_t result;
+  if (handle->blob && handle == active_blob) {
+    save_blob();
+    result = 0;
+  } else {
+    result = ylc_persist_flush(handle);
+  }
+
+  if (handle == active_blob) {
+    active_blob = NULL;
+  }
   munmap(handle->map, handle->map_size);
   close(handle->fd);
   free(handle);

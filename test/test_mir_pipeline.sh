@@ -26,6 +26,7 @@ IMPORTED_PAYLOAD_CTOR_SRC="$SCRIPT_DIR/mir_scripts/imported_payload_ctor_pipelin
 TAIL_CLEANUP_SRC="$SCRIPT_DIR/mir_scripts/tail_call_cleanup_probe.ylc"
 TAIL_IMPORTED_CTOR_SRC="$SCRIPT_DIR/mir_scripts/tail_call_imported_ctor_pipeline.ylc"
 TAIL_MODULE_SELF_SRC="$SCRIPT_DIR/mir_scripts/tail_call_module_self_pipeline.ylc"
+FROM_TRAIT_SRC="$SCRIPT_DIR/mir_scripts/from_trait_pipeline.ylc"
 TAIL_VOID_SRC="$SCRIPT_DIR/mir_scripts/tail_call_void_pipeline.ylc"
 FIB_TEST_SRC="$SCRIPT_DIR/test_scripts/01_fib.ylc"
 LIST_MAP_TEST_SRC="$SCRIPT_DIR/test_scripts/04_list_map.ylc"
@@ -241,6 +242,8 @@ TAIL_VOID_LLVM_IR="$ARTIFACT_DIR/tail_call_void_pipeline.ll"
 TAIL_IMPORTED_CTOR_MIR="$ARTIFACT_DIR/tail_call_imported_ctor_pipeline.mir"
 TAIL_MODULE_SELF_MIR="$ARTIFACT_DIR/tail_call_module_self_pipeline.mir"
 IMPORTED_PAYLOAD_CTOR_MIR="$ARTIFACT_DIR/imported_payload_ctor_pipeline.mir"
+FROM_TRAIT_MIR="$ARTIFACT_DIR/from_trait_pipeline.mir"
+FROM_TRAIT_LLVM_IR="$ARTIFACT_DIR/from_trait_pipeline.ll"
 
 run_dump_mir "$OWNERSHIP_SRC" "$OWN_MIR"
 run_dump_mir "$CLOSURE_SRC" "$CLOSURE_MIR"
@@ -257,6 +260,7 @@ run_dump_mir "$IMPORTED_PAYLOAD_CTOR_SRC" "$IMPORTED_PAYLOAD_CTOR_MIR"
 run_dump_mir "$TAIL_CLEANUP_SRC" "$TAIL_CLEANUP_MIR"
 run_dump_mir "$TAIL_IMPORTED_CTOR_SRC" "$TAIL_IMPORTED_CTOR_MIR"
 run_dump_mir "$TAIL_MODULE_SELF_SRC" "$TAIL_MODULE_SELF_MIR"
+run_dump_mir "$FROM_TRAIT_SRC" "$FROM_TRAIT_MIR"
 run_dump_llvm_pre "$OWNERSHIP_SRC" "$LLVM_IR"
 run_dump_llvm_pre "$CLOSURE_SRC" "$CLOSURE_LLVM_IR"
 run_dump_llvm_pre "$COROUTINE_SRC" "$COROUTINE_LLVM_IR"
@@ -269,6 +273,7 @@ run_dump_llvm_pre "$PERCEUS_RECURSIVE_TENSOR_SRC" "$PERCEUS_RECURSIVE_TENSOR_LLV
 run_dump_llvm_pre "$IMPORTED_HELPER_SRC" "$IMPORTED_HELPER_LLVM_IR"
 run_dump_llvm_pre "$TAIL_CLEANUP_SRC" "$TAIL_CLEANUP_LLVM_IR"
 run_dump_llvm_pre "$TAIL_VOID_SRC" "$TAIL_VOID_LLVM_IR"
+run_dump_llvm_pre "$FROM_TRAIT_SRC" "$FROM_TRAIT_LLVM_IR"
 run_dump_mir_test "$FIB_TEST_SRC" "$FIB_TEST_MIR"
 run_dump_mir_test "$FIRST_CLASS_TEST_SRC" "$FIRST_CLASS_TEST_MIR"
 run_dump_mir_test "$RBTREE_TEST_SRC" "$RBTREE_TEST_MIR"
@@ -1625,6 +1630,14 @@ assert_contains "$RBTREE_TEST_LLVM_IR" '^define void @__ylc_drop_RBTree\(ptr %0\
 assert_not_contains "$RBTREE_TEST_LLVM_IR" '__ylc_drop_Array_RBTreeNode' "RBTree recursive drops should not be lowered through stale expanded aliases"
 
 section "MIR test mode"
+assert_contains "$FROM_TRAIT_MIR" '^fn from_int\(' "From trait methods should be lowered"
+assert_contains "$FROM_TRAIT_MIR" '^fn convert\(' "lowering should continue after a trait implementation"
+assert_order "$FROM_TRAIT_MIR" "From conversion should wrap mismatched arguments" \
+  '^fn convert\(' \
+  'fn_ref \$from_int' \
+  'call %[0-9]+\(%[0-9]+\).*Wrapped' \
+  'call %[0-9]+\(%[0-9]+\).*Int'
+assert_contains "$FROM_TRAIT_LLVM_IR" 'call .*@from_int\(i32 7\)' "LLVM should call the From method"
 if [ "$FIB_TEST_STATUS" -eq 0 ]; then
   pass "01_fib should pass in MIR --test mode"
 else

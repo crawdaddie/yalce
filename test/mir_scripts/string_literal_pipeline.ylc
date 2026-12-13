@@ -1,0 +1,3 @@
+let same_literal = fn () -> "note" == "note";;
+
+same_literal ()

@@ -1,0 +1,49 @@
+import Patterns;
+open Patterns;
+
+let next = fn values: (Coroutine of Double) ->
+  match values () with
+  | Some value -> value
+  | None -> -1.
+;;
+
+let test = module () ->
+  let rhythm = euclid 3 8 0;
+  let test_euclid_3_8 =
+       next rhythm == 1.
+    && next rhythm == 0.
+    && next rhythm == 0.
+    && next rhythm == 1.
+    && next rhythm == 0.
+    && next rhythm == 0.
+    && next rhythm == 1.
+    && next rhythm == 0.
+    && next rhythm == 1.
+  ;
+
+  let rotated = euclid 3 8 1;
+  let test_euclid_rotation =
+    next rotated == 0. && next rotated == 0. && next rotated == 1.
+  ;
+
+  let test_euclid_empty = next (euclid 1 0 0) == -1.;
+
+  let durations = euclid_dur 3 8 0 0.25;
+  let test_euclid_durations =
+       next durations == 0.75
+    && next durations == 0.75
+    && next durations == 0.5
+    && next durations == 0.75
+  ;
+
+  let rotated_durations = euclid_dur 3 8 1 0.25;
+  let test_euclid_duration_rotation =
+       next rotated_durations == 0.75
+    && next rotated_durations == 0.5
+    && next rotated_durations == 0.75
+  ;
+
+  let test_euclid_duration_empty =
+    next (euclid_dur 0 8 0 0.25) == -1.
+  ;
+;

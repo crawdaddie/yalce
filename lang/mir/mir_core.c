@@ -2541,7 +2541,6 @@ MirValueId mir_lower_specialized_builtin_call(MirBuilder *builder,
 }
 
 void mir_register_core_builtins(MirProgram *program) {
-
   mir_register_builtin(
       program, builtin_envs.arith_add, MirAddHandler, MIR_BUILTIN_SYMBOL_CORE,
       (const MirOperandUse[]){MIR_OPERAND_USE_BORROW, MIR_OPERAND_USE_BORROW},

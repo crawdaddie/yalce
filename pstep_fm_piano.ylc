@@ -1,0 +1,54 @@
+open libs/audio_jit/DSP;
+import Patterns;
+
+let finish = @Audio fn trigger duration sound ->
+  let envelope = trigger
+    |> rect duration
+    |> adsr 0.002 0. 1. 0.05
+    |> kill_on_end;
+
+  sound * envelope * 0.2
+;;
+
+let fm_piano = @Audio fn freq duration pm pmd->
+  let trigger = trig 0;
+  let body = freq * (lfnoise (~[1., 1.]) 0.98 1.02)
+    |> pm_osc 1. (decay 1. trigger)
+    |> sum;
+
+  let tine = freq * (~[2., 2.01, 2.53, 3.01])
+    |> pm_osc pm (decay pmd trigger)
+    |> sum;
+
+  body + tine
+  |> (*) (decay duration trigger)
+  |> finish trigger duration
+  |> pan 2 0.5
+;;
+
+let prop = fn key fallback plist ->
+  match plist with
+  | [] -> fallback
+  | (name, value)::rest ->
+    if name == key then value else prop key fallback rest
+;;
+
+open Patterns;
+# Notes advance on their slower hold timeline.
+
+# Each trigger samples the current held note.
+euclid_dur 13 16 0 0.25
+|> bpm_ctx 120.
+|> pbind "oct" (every [1., 2., 3., 4., 0.5])
+|> pbind "note" (pstep 
+  (every [1., 2., 1., 2., 0.5, 0.5])
+  (choose [|60., 63., 67., 70., 72., 75.|])
+)
+|> for_each (fn (event_ctx, dur) ->
+  # print_ctx event_ctx;
+  let note = prop "note" 60. event_ctx.plist;
+  let oct = prop "oct" 1. event_ctx.plist;
+  fm_piano (0.5 * oct * midi_freq note) (dur * 0.5) (Math.rrand 0.1 5.) (Math.rrand 0.01 0.2) |> play_node
+)
+|> scale_dur
+|> play_pattern 0.;

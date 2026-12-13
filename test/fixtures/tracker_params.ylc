@@ -32,7 +32,7 @@ let run_pattern = fn () ->
   03c5;
 `;
   let co = pattern
-    |> Tracker.pattern_cor_ctx (bpm: 120., spl: 1., logical_time: 0.) 0
+    |> Tracker.pattern_cor_ctx (bpm: 120., spl: 1., logical_time: 0., plist: []) 0
     |> cor_map (Tracker.handle_ev_ctx handle)
     |> cor_repeat 2;
   for i = 0 .. 9 in (

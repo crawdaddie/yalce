@@ -69,7 +69,54 @@ let fold = fn f init arr ->
 ;;
 
 
+# Restore each swap so sibling selections can reuse the remaining elements.
+let selections_n = fn k start arr prefix acc ->
+  if k < 1 then (
+    acc
+  ) else (
+    for i = start .. array_size arr in (
+      _swap_els start i arr;
+      let next = arr[start] :: prefix;
+      acc[0] := next :: acc[0];
+      selections_n (k - 1) (start + 1) arr next acc;
+      _swap_els start i arr
+    );
+    acc
+  )
+;;
+
+# Collect ordered selections of lengths 1..k, without reusing positions.
+let selections = fn k arr ->
+  let acc = selections_n k 0 arr [] [| [] |];
+  acc[0]
+;;
+
 let test = module () ->
+  let count = fn xs ->
+    match xs with
+    | [] -> 0
+    | _::rest -> 1 + count rest
+  ;;
+
+  let test_selections =
+    match selections 3 [| 1, 2 |] with
+    | a::b::c::d::[] ->
+      a == [1] && b == [1, 2] && c == [2] && d == [2, 1]
+    | _ -> false;
+
+  let test_selections_count =
+    count (selections 3 [| 1, 2, 3, 4 |]) == 40;
+
+  let test_selections_empty = count (selections 3 (array_fill_const 0 0)) == 0;
+  let test_selections_zero = count (selections 0 [| 1, 2 |]) == 0;
+  let test_selections_negative = count (selections (-1) [| 1, 2 |]) == 0;
+
+  let test_selections_restore =
+    let xs = [| 1, 2, 3, 4 |] in (
+      selections 3 xs;
+      xs == [| 1, 2, 3, 4 |]
+    );
+
   let test_count =
     fold (fn acc _ -> acc + 1) 0 [| 1, 2, 3 |] == 6;
 

@@ -1,6 +1,19 @@
 open libs/audio_jit/DSP;
 import std/Math;
 
+let passthrough = @Audio fn input -> input;;
+let processor_ref = [| passthrough 0. |> play_node |];
+
+let set_processor = fn processor ->
+  processor_ref[0] := processor;
+  ()
+;;
+
+let play_drum = fn node ->
+  let processor = processor_ref[0] in
+  play_into processor node
+;;
+
 let Kick = module () -> 
   let kicks = @Audio fn freq dur ->
     let trigger = trig 0;
@@ -18,7 +31,7 @@ let Kick = module () ->
       |> (*) (rect dur trigger |> adsr 0. 0. 1. 0.1 |> kill_on_end)
   ;;
   let node = synth_default [| 60., 0.1 |] kicks;
-  let play = fn pl -> node pl |> play_node;;
+  let play = fn pl -> node pl |> play_drum;;
 ;
 
 # Adapted from https://www.soundonsound.com/techniques/synthesizing-drums-bass-drum
@@ -54,7 +67,7 @@ let Kick2 = module () ->
 
   let defs = [| 60., 0.45 |];
   let node = synth_default defs bass_drum;
-  let play = fn pl -> node pl |> play_node;;
+  let play = fn pl -> node pl |> play_drum;;
 ;
 
 # Adapted from https://www.soundonsound.com/techniques/synthesizing-realistic-cymbals
@@ -105,7 +118,7 @@ let Cymbal = module () ->
 
   let defs = [| 1.5 |];
   let node = synth_default defs cyms;
-  let play = fn pl -> node pl |> play_node;;
+  let play = fn pl -> node pl |> play_drum;;
 ;
 
 
@@ -141,7 +154,7 @@ let Cymbal2 = module () ->
 
   let defs = [| 1.5 |];
   let node = synth_default defs fm_pairs;
-  let play = fn pl -> node pl |> play_node;;
+  let play = fn pl -> node pl |> play_drum;;
 ;
 
 # Adapted from https://www.soundonsound.com/techniques/synthesizing-drums-snare-drum
@@ -181,7 +194,7 @@ let Snare = module () ->
 
   let defs = [| 0.3, 0.8 |];
   let node = synth_default defs snare_hit;
-  let play = fn pl -> node pl |> play_node;;
+  let play = fn pl -> node pl |> play_drum;;
 ;
 
 # SH-101 approach: https://www.soundonsound.com/techniques/practical-snare-drum-synthesis
@@ -219,7 +232,7 @@ let Snare2 = module () ->
 
   let defs = [| 0.25, 0.8 |];
   let node = synth_default defs sh101_snare;
-  let play = fn pl -> node pl |> play_node;;
+  let play = fn pl -> node pl |> play_drum;;
 ;
 
 # Adapted from https://www.soundonsound.com/techniques/synthesizing-bells
@@ -249,7 +262,7 @@ let Bell = module () ->
 
   let defs = [| 261.63, 4. |];
   let node = synth_default defs bell_modes;
-  let play = fn pl -> node pl |> play_node;;
+  let play = fn pl -> node pl |> play_drum;;
 ;
 
 # Six-oscillator hi-hat from the bell article's TR808 discussion.
@@ -273,7 +286,7 @@ let Hihat = module () ->
   # shortcut: hits overlap; use a shared voice when pedal choking is needed.
   let defs = [| 0.08, 0.8 |];
   let node = synth_default defs hat_hit;
-  let play = fn pl -> node pl |> play_node;;
+  let play = fn pl -> node pl |> play_drum;;
 ;
 
 # Adapted from https://www.soundonsound.com/techniques/synthesizing-cowbells-claves
@@ -296,7 +309,7 @@ let Cowbell = module () ->
 
   let defs = [| 0.25 |];
   let node = synth_default defs cowbell_pair;
-  let play = fn pl -> node pl |> play_node;;
+  let play = fn pl -> node pl |> play_drum;;
 ;
 
 let Cowbell2 = module () ->
@@ -316,43 +329,6 @@ let Cowbell2 = module () ->
 
   let defs = [| 0.25 |];
   let node = synth_default defs cowbell_resonant;
-  let play = fn pl -> node pl |> play_node;;
+  let play = fn pl -> node pl |> play_drum;;
 ;
-
-let x = fn () ->
-  let step = Math.array_choose [|0.125, 0.25|];
-  Math.chance2 0.5 (
-    \Cymbal2.play [("dur", step * 1.5),]
-  )
-  (
-    \Cymbal.play [("dur", step * 1.5),]
-  );
-
-  yield step;
-  yield x ()
-;;
-
-let s = fn () ->
-  # Bell.play [("freq", Math.array_choose [|150., 60., 600., 800., 900.|]),];
-  Kick.play [];
-  yield 0.5;
-  Snare.play [];
-  yield 0.5;
-  Cowbell2.play [];
-  yield 0.25;
-  Kick.play [];
-  yield 0.125;
-  Cowbell.play [];
-  yield 0.125;
-  Snare2.play [];
-  yield 0.125;
-  Kick.play [];
-  yield 0.375;
-  yield s ()
-;;
-
-[0.125, 0.125, 0.25] |> iter |> cor_loop |> cor_map (fn d -> Hihat.play [("vel", 1.),]; d) |> play_pattern 0.; 
-s () |> play_pattern 0.;
-x () |> play_pattern 0.;
-
 

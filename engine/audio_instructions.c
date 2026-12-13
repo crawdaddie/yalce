@@ -196,6 +196,19 @@ static void process_msg_pre(int frame_offset, audio_instruction msg) {
     break;
   }
 
+  case NODE_SET_BUFFER: {
+    struct NODE_SET_BUFFER payload = msg.payload.NODE_SET_BUFFER;
+    if (node_pending_free(payload.target)) {
+      break;
+    }
+
+    void **slot = node_buf_slot(payload.target, payload.param);
+    if (slot) {
+      *slot = payload.value;
+    }
+    break;
+  }
+
   case NODE_SET_INPUT: {
     struct NODE_SET_INPUT payload = msg.payload.NODE_SET_INPUT;
     Node *node = payload.target;
@@ -383,6 +396,13 @@ void print_msg(audio_instruction *msg) {
   case NODE_SET_TRIG: {
 
     printf(" node_set_trig ");
+    break;
+  }
+  case NODE_SET_BUFFER: {
+    printf(" node_set_buffer %p[%d] <- %p\n",
+           msg->payload.NODE_SET_BUFFER.target,
+           msg->payload.NODE_SET_BUFFER.param,
+           msg->payload.NODE_SET_BUFFER.value);
     break;
   }
   case NODE_SET_INPUT: {

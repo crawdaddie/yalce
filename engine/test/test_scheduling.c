@@ -908,6 +908,30 @@ static void test_pre_post_trig(void) {
   free(m);
 }
 
+static void test_pre_set_buffer(void) {
+  reset_all();
+  void *initial = (void *)1;
+  void *replacement = (void *)2;
+  struct {
+    void *buffer;
+  } state = {initial};
+  Node node = {.state_size = sizeof(state), .state_ptr = &state};
+  const int param = 3;
+
+  node.buffer_param_mask = UINT64_C(1) << param;
+  node.buffer_offsets[param] = 0;
+
+  audio_instruction msg = {.type = NODE_SET_BUFFER, .tick = 0};
+  msg.payload.NODE_SET_BUFFER.target = &node;
+  msg.payload.NODE_SET_BUFFER.param = param;
+  msg.payload.NODE_SET_BUFFER.value = replacement;
+  push_msg(&ctx.msg_queue, msg);
+
+  int consumed = process_msg_queue_pre(0, BUF_SIZE, &ctx.msg_queue);
+  assert(consumed == 1);
+  assert(state.buffer == replacement);
+}
+
 static void test_pre_pipe_input_sets_dependency(void) {
   reset_all();
   MockSynth *m = create_mock_synth(1);
@@ -1293,9 +1317,9 @@ static void test_task_mute_messages(void) {
   SchedulerTask *task = create_task(NULL, &userdata, NULL);
   current_task = task;
   mute_task(task);
-  const int blocked[] = {NODE_ADD, NODE_ADD_BEFORE, NODE_SET_SCALAR,
-                         NODE_SET_TRIG, NODE_SET_INPUT, NODE_PIPE_INPUT,
-                         NODE_MIX_INPUT};
+  const int blocked[] = {NODE_ADD,       NODE_ADD_BEFORE, NODE_SET_SCALAR,
+                         NODE_SET_BUFFER, NODE_SET_TRIG,  NODE_SET_INPUT,
+                         NODE_PIPE_INPUT, NODE_MIX_INPUT};
   for (int i = 0; i < sizeof(blocked) / sizeof(blocked[0]); i++) {
     push_msg(&ctx.msg_queue, (audio_instruction){.type = blocked[i]});
   }
@@ -1360,6 +1384,7 @@ int main(void) {
   RUN_TEST(test_pre_late_message);
   RUN_TEST(test_pre_early_message_deferred);
   RUN_TEST(test_pre_post_trig);
+  RUN_TEST(test_pre_set_buffer);
   RUN_TEST(test_pre_pipe_input_sets_dependency);
   RUN_TEST(test_pre_multiple_messages_ordering);
   RUN_TEST(test_pre_post_full_buffer_coverage);

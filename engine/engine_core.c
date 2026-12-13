@@ -793,6 +793,7 @@ void user_ctx_callback(Ctx *ctx, uint64_t current_tick, int frame_count,
   ctx->output_buf_frames = frame_count;
   process_audio_events_pre(current_tick, frame_count, &ctx->msg_queue);
   audio_engine_render(ctx, frame_count, spf);
+  ctx_main_scope_publish(ctx, frame_count);
   process_audio_events_post();
 }
 
@@ -911,6 +912,30 @@ NodeRef set_input_trig_offset(NodeRef node, int input, uint64_t tick) {
 
 NodeRef set_input_trig(NodeRef node, int input) {
   return set_input_trig_offset(node, input, get_tl_tick());
+}
+
+void bind_buf(NodeRef node, int param, int state_offset, void *buffer) {
+  if (!node || param < 0 || param >= MAX_INPUTS || state_offset < 0 ||
+      state_offset + (int)sizeof(void *) > node->state_size) {
+    return;
+  }
+
+  node->buffer_param_mask |= UINT64_C(1) << param;
+  node->buffer_offsets[param] = state_offset;
+  void **slot = node_buf_slot(node, param);
+  if (slot) {
+    *slot = buffer;
+  }
+}
+
+NodeRef set_buf(NodeRef node, int param, void *buffer) {
+  push_msg(&ctx.msg_queue,
+           (audio_instruction){NODE_SET_BUFFER,
+                               get_tl_tick(),
+                               {.NODE_SET_BUFFER = {.target = node,
+                                                    .param = param,
+                                                    .value = buffer}}});
+  return node;
 }
 
 NodeRef set_input_buf(int input, NodeRef buf, NodeRef node) {

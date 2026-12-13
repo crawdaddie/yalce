@@ -24,6 +24,8 @@ NodeRef set_input_scalar_offset(NodeRef node, int input, uint64_t tick,
                                 double value);
 NodeRef set_input_trig(NodeRef node, int input);
 NodeRef set_input_trig_offset(NodeRef node, int input, uint64_t tick);
+NodeRef set_buf(NodeRef node, int param, void *buffer);
+void bind_buf(NodeRef node, int param, int state_offset, void *buffer);
 NodeRef set_input_buf(int input, NodeRef buf, NodeRef node);
 NodeRef set_input_buf_immediate(int input, NodeRef buf, NodeRef node);
 
@@ -39,6 +41,8 @@ double semi_to_ratio(int semitones);
 double *ctx_main_out(void);
 int ctx_main_out_size(void);
 int ctx_main_out_frames(void);
+int ctx_main_scope_read(double *dst, int max_frames);
+void ctx_main_scope_publish(Ctx *ctx, int frames);
 SignalRef node_out(NodeRef node);
 double *sig_raw(SignalRef sig);
 int sig_size(SignalRef sig);

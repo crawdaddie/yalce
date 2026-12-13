@@ -1,0 +1,14 @@
+type Wrapped = | Wrap of Int;
+
+let read = fn value: (Wrapped) ->
+  match value with
+  | Wrap n -> n
+;;
+
+let Wrapped : From = module () ->
+  let from_int = fn n: (Int) -> Wrap n;;
+;
+
+let convert = fn () -> read 7;;
+
+convert ()

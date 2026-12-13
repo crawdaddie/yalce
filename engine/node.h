@@ -30,6 +30,8 @@ typedef struct Node {
   Connection connections[MAX_INPUTS]; // Input connections
   Signal output;                      // Output buffer
   int state_size;                     // Size of node-specific state
+  uint64_t buffer_param_mask;
+  int buffer_offsets[MAX_INPUTS];
   int write_to_output;
   bool trig_end;
   struct Node *next; // For execution ordering
@@ -46,6 +48,20 @@ typedef struct Node {
 typedef Node *NodeRef;
 typedef Signal *SignalRef;
 typedef Node *Synth;
+
+static inline void **node_buf_slot(NodeRef node, int param) {
+  if (!node || !node->state_ptr || param < 0 || param >= MAX_INPUTS ||
+      !(node->buffer_param_mask & (UINT64_C(1) << param))) {
+    return NULL;
+  }
+
+  int offset = node->buffer_offsets[param];
+  if (offset < 0 || offset + (int)sizeof(void *) > node->state_size) {
+    return NULL;
+  }
+
+  return (void **)((char *)node->state_ptr + offset);
+}
 
 /* Pluggable node allocator. A host (e.g. ylc_clap) can install its own
    allocator to own node memory/lifetimes instead of using the default

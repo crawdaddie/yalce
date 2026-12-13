@@ -42,6 +42,10 @@ vim.api.nvim_create_user_command("YlcRecordStop", function()
 	ylc.record_stop()
 end, {})
 
+vim.api.nvim_create_user_command("YlcSaveBlob", function()
+	ylc.save_blob()
+end, {})
+
 vim.api.nvim_create_user_command("YlcSendParagraph", function()
 	ylc.send_current_paragraph()
 end, {})

@@ -4,6 +4,10 @@
 #include "common.h"
 #include "node.h"
 #include <stdint.h>
+#include <stdatomic.h>
+
+#define CTX_SCOPE_RING_SIZE 8192
+#define CTX_SCOPE_CHANNELS 2
 
 typedef struct {
   Node *head;
@@ -53,6 +57,8 @@ double ctx_spf();
 void set_main_vol(double vol);
 int ctx_main_out_size();
 int ctx_main_out_frames();
+int ctx_main_scope_read(double *dst, int max_frames);
+void ctx_main_scope_publish(Ctx *ctx, int frames);
 
 void audio_ctx_add(Node *ensemble);
 void audio_ctx_add_before(Node *target, Node *node);

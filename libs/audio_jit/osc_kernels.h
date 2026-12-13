@@ -81,6 +81,20 @@ typedef struct {
 } KsLadderState;
 
 typedef struct {
+  double x1;
+  double x2;
+  double d2;
+  double ad2_x1;
+} AdaaTanhState;
+
+typedef struct {
+  double lp[2];
+  double hp[2];
+  double feedback;
+  double peak;
+} ScreamState;
+
+typedef struct {
   double previous;
   double frequency;
   int64_t samples;
@@ -203,6 +217,11 @@ typedef struct BufplayState {
   double active;
 } BufplayState;
 
+double sf_play_loop_kernel(BufplayState *state, double spf, void *buffer,
+                           double rate, double start, double loop_start,
+                           double loop_duration, double trigger,
+                           int32_t output_channel);
+
 typedef struct GrainOscState {
   int32_t max_grains;
   int32_t active_grains;
@@ -314,6 +333,14 @@ double ylc_audio_pitchshift_kernel(PitchShiftState *state, double spf,
 
 double ylc_audio_moogff_kernel(MoogFFState *state, double spf, double freq,
                                double gain, double reset, double input);
+
+double ylc_audio_scream_filter_kernel(ScreamState *state, double spf,
+                                      double cutoff, double scream,
+                                      double resonance, double input_gain,
+                                      double input);
+
+double ylc_audio_adaa_tanh_kernel(AdaaTanhState *state, double spf,
+                                  double input);
 
 double ylc_audio_hasher_kernel(void *unused, double spf, double input);
 

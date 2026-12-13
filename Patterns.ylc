@@ -1,16 +1,248 @@
-type PatternCtx = (bpm: Double, spl: Double, logical_time: Double);
+type PatternCtx = (
+  bpm: Double,
+  spl: Double,
+  logical_time: Double,
+  plist: List of (String, Double)
+);
+
+let print_plist = fn plist: (List of (String, Double)) ->
+  match plist with
+  | [] -> ()
+  | (k, v)::rest -> (
+    print `{k}:{v}\n`;
+    print_plist rest
+  )
+;;
+let print_ctx = fn pctx: (PatternCtx) ->
+  print `PatternCtx (bpm: {pctx.bpm} spl: {pctx.spl} logical_time: {pctx.logical_time}\n`;
+  print_plist pctx.plist;
+  print ")\n"
+;;
+
+# Bind per event, or hold values against logical time.
+type PatternBinding =
+  | PNext of (Coroutine of Double)
+  | PStep of (Coroutine of (Double, Double))
+;
+
+let ctx_from = fn ctx events: (Coroutine of Double) ->
+  match events () with
+  | Some dur -> (
+    let next_ctx = (
+      bpm: ctx.bpm,
+      spl: ctx.spl,
+      logical_time: ctx.logical_time + dur,
+      plist: ctx.plist
+    );
+
+    yield (ctx, dur);
+    yield ctx_from next_ctx events;
+    ()
+  )
+  | None -> ()
+;;
+
+let with_ctx = fn ctx events ->
+  yield ctx_from ctx events;
+  ()
+;;
+
+let pstep_seek = fn
+  now
+  steps: (Coroutine of (Double, Double))
+  value
+  end_time ->
+  if now < end_time then (value, end_time)
+  else
+    match steps () with
+    | Some (next, hold) ->
+      pstep_seek now steps next (end_time + hold)
+    | None -> (value, end_time)
+;;
+
+let pstep_from = fn
+  key
+  steps
+  events: (Coroutine of (PatternCtx, Double))
+  value
+  end_time ->
+  match events () with
+  | Some (ctx, event) -> (
+    let next_value, next_end =
+      pstep_seek ctx.logical_time steps value end_time
+    ;
+    let next_ctx = PatternCtx
+      ctx.bpm
+      ctx.spl
+      ctx.logical_time
+      ((key, next_value)::ctx.plist)
+    ;
+
+    yield (next_ctx, event);
+    yield pstep_from key steps events next_value next_end;
+    ()
+  )
+  | None -> ()
+;;
+
+let pstep_cor = fn
+  key
+  steps
+  events ->
+  match steps () with
+  | Some (value, hold) -> (
+    yield pstep_from key steps events value hold;
+    ()
+  )
+  | None -> ()
+;;
+
+let pnext_from = fn
+  key
+  values: (Coroutine of Double)
+  events: (Coroutine of (PatternCtx, Double)) ->
+  match values () with
+  | Some value -> (
+    match events () with
+    | Some (ctx, event) -> (
+      let next_ctx = PatternCtx 
+        ctx.bpm
+        ctx.spl
+        ctx.logical_time
+        ((key, value)::ctx.plist)
+        ;
+
+      yield (next_ctx, event);
+      yield pnext_from key values events;
+      ()
+    )
+    | None -> ()
+  )
+  | None -> ()
+;;
+
+let pstep = fn times: (Coroutine of Double) steps: (Coroutine of Double) ->
+  PStep (cor_zip steps times)
+;;
+
+
+let pbind = fn key binding: (PatternBinding) events ->
+  match binding with
+  | PNext values -> (
+    yield pnext_from key values events;
+    ()
+  )
+  | PStep steps -> (
+    yield pstep_cor key steps events;
+    ()
+  )
+;;
+
+let PatternBinding : From = module () ->
+  let from_coroutine = fn values: (Coroutine of Double) ->
+    PNext values
+  ;;
+;
 
 # let every = fn d ->
 #   yield d;
 #   yield every d
 # ;;
-
+import std/Math;
 let every = fn ds: (List of Double) ->
 # let every = fn ds ->
   ds |> iter |> cor_loop
+;;
+let choose = fn a: (Array of Double) ->
+  yield Math.array_choose a;
+  yield choose a
+;;
+
+# Loop a balanced 1/0 hit stream; rotation advances the cycle.
+let euclid_from = fn pulses steps rotation index ->
+  if steps <= 0 then ()
+  else (
+    let pos = (((index + rotation) % steps) + steps) % steps;
+    let hit =
+      if pulses >= steps then 1.
+      else if pulses > 0 && ((pos * pulses) % steps) < pulses then 1.
+      else 0.
+    ;
+
+    yield hit;
+    yield euclid_from pulses steps rotation ((index + 1) % steps);
+    ()
+  )
+;;
+
+let euclid = fn pulses steps rotation ->
+  yield euclid_from pulses steps rotation 0;
+  ()
+;;
+
+# Loop the distances between Euclidean hits, scaled by one grid step.
+let euclid_dur_from = fn pulses steps rotation index step_dur ->
+  if pulses <= 0 || steps <= 0 then ()
+  else (
+    let phase = (((index + rotation) % pulses) + pulses) % pulses;
+    let pos = ((phase * steps) + pulses - 1) / pulses;
+    let next_pos =
+      if phase + 1 == pulses then steps
+      else ((((phase + 1) * steps) + pulses - 1) / pulses)
+    ;
+
+    yield (Double (next_pos - pos)) * step_dur;
+    yield euclid_dur_from
+      pulses steps rotation ((index + 1) % pulses) step_dur;
+    ()
+  )
+;;
+
+let euclid_dur = fn pulses steps rotation step_dur ->
+  let active = if pulses > steps then steps else pulses;
+
+  yield euclid_dur_from active steps rotation 0 step_dur;
+  ()
 ;;
 
 
 let for_each = fn cb cor ->
   cor |> cor_map (fn d -> cb d; d)
+;;
+let default_dur_ctx = fn bpm ->
+  PatternCtx bpm (60./bpm) 0. []
+;;
+
+let bpm_ctx = fn bpm c ->
+  with_ctx (default_dur_ctx bpm) c
+;;
+
+let pfindur_from = fn
+  remaining
+  events: (Coroutine of (PatternCtx, Double)) ->
+  if remaining <= 0. then ()
+  else
+    match events () with
+    | Some (ctx, dur) -> (
+      let next_dur = if dur >= remaining then remaining else dur;
+
+      yield (ctx, next_dur);
+
+      if dur < remaining then (
+        yield pfindur_from (remaining - dur) events;
+        ()
+      ) else ()
+    )
+    | None -> ()
+;;
+
+let pfindur = fn
+  duration
+  events: (Coroutine of (PatternCtx, Double)) ->
+  yield pfindur_from duration events;
+  ()
+;;
+
+let scale_dur = fn c: (Coroutine of (PatternCtx, Double)) ->
+  c |> cor_map (fn (event_ctx, dur) -> dur * event_ctx.spl)
 ;;

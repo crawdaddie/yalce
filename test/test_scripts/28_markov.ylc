@@ -1,0 +1,10 @@
+import Markov;
+
+let weights = Markov.Matrix [|2., 3.|] 2;
+let empty = Markov.Matrix [|0., 0.|] 2;
+
+let test = module () ->
+  let test_relative_first = Markov.choose weights 0 0.39 == 0;
+  let test_relative_second = Markov.choose weights 0 0.4 == 1;
+  let test_empty_stays = Markov.choose empty 0 0.5 == 0;
+;

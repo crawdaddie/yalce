@@ -2,21 +2,32 @@ let _ = dlopen "../gui/libgui_imgui.so";
 
 let ylc_imgui_open = extern fn Ptr -> Int -> Int -> (() -> ()) -> ();
 let ylc_imgui_monitor_window = extern fn Ptr -> Int -> Int -> (() -> ()) -> ();
+let ylc_imgui_stack_windows = extern fn Bool -> ();
 let ylc_imgui_group = extern fn Ptr -> (() -> ()) -> ();
+let ylc_imgui_static_group = extern fn Ptr -> (() -> ()) -> ();
 let ylc_imgui_panel = extern fn Ptr -> (() -> ()) -> ();
+let ylc_imgui_overlay = extern fn (() -> ()) -> ();
+let ylc_imgui_overlay_shift = extern fn Double -> (() -> ()) -> ();
 let ylc_imgui_row = extern fn (() -> ()) -> ();
 let ylc_imgui_slider = extern fn Ptr -> Array of Double -> Double -> Double -> (Double -> ()) -> ();
 let ylc_imgui_knob = extern fn Ptr -> Array of Double -> Double -> Double -> (Double -> ()) -> ();
 let ylc_imgui_checkbox = extern fn Ptr -> Array of Double -> (Bool -> ()) -> ();
 let ylc_imgui_button = extern fn Ptr -> (() -> ()) -> ();
 let ylc_imgui_array = extern fn Ptr -> Array of Double -> Double -> Double -> (() -> ()) -> ();
+let ylc_imgui_bars = extern fn Ptr -> Array of Double -> Double -> Double -> (() -> ()) -> ();
 let ylc_imgui_oscilloscope = extern fn Ptr -> Ptr -> Int -> Int -> ();
+let ylc_imgui_oscilloscope_live = extern fn Ptr -> Int -> ();
 let ylc_imgui_meter = extern fn Ptr -> Ptr -> Int -> Int -> ();
-let ylc_imgui_waveform = extern fn Ptr -> Ptr -> Int -> Int -> ();
-let ylc_imgui_matrix = extern fn Ptr -> Array of (Array of Double) -> Double -> Double -> (() -> ()) -> ();
+let ylc_imgui_meter_live = extern fn Ptr -> Int -> ();
+let ylc_imgui_spectrum_live = extern fn Ptr -> Int -> ();
+let ylc_imgui_waveform = extern fn Ptr -> Ptr -> Int -> Int -> Int -> ();
+let ylc_imgui_matrix = extern fn Ptr -> Array of Double -> Int -> Int -> Double -> Double -> (() -> ()) -> ();
+let ylc_imgui_markov = extern fn Ptr -> Array of Double -> Int -> Int -> Array of String -> Array of Int -> Array of Double -> Array of Double -> Array of Double -> Array of Int -> (Int -> ()) -> ();
 let ylc_imgui_dropdown = extern fn Ptr -> Array of String -> Array of Double -> (Int -> String -> ()) -> ();
-let ylc_imgui_envelope = extern fn Ptr -> Array of Double -> Double -> Double -> ();
-let ylc_imgui_adshr = extern fn Ptr -> Array of Double -> (Double -> Double -> Double -> Double -> Double -> Double -> Double -> Double -> ()) -> ();
+let ylc_imgui_dropdown_at = extern fn Ptr -> Array of String -> Array of Double -> Int -> (Int -> String -> ()) -> ();
+let ylc_imgui_envelope = extern fn Ptr -> Array of Double -> Double -> Double -> (() -> ()) -> ();
+let ylc_imgui_adshr = extern fn Ptr -> Array of Double -> (() -> ()) -> ();
+let ylc_imgui_adshr_values = extern fn Ptr -> Array of Double -> (Double -> Double -> Double -> Double -> Double -> Double -> Double -> Double -> ()) -> ();
 let ylc_imgui_dynamic_envelope = extern fn Ptr -> Array of (List of (Double, Double, Double)) -> Double -> Double -> (Int -> Int -> Double -> Double -> Double -> ()) -> ();
 
 let window = fn title width height build ->
@@ -27,18 +38,50 @@ let monitor_window = fn title width height build ->
   ylc_imgui_monitor_window (cstr title) width height build
 ;;
 
+let stack_windows = fn enabled ->
+  ylc_imgui_stack_windows enabled
+;;
+
 let group = fn title build ->
   ylc_imgui_group (cstr title) build
+;;
+
+let static_group = fn title build ->
+  ylc_imgui_static_group (cstr title) build
 ;;
 
 let panel = fn title build ->
   ylc_imgui_panel (cstr title) build
 ;;
 
+let overlay = fn build ->
+  ylc_imgui_overlay build
+;;
+
+let overlay_shift = fn offset build ->
+  ylc_imgui_overlay_shift offset build
+;;
+
 let row = fn build -> ylc_imgui_row build;;
+
+let oscilloscope_live = fn label frames ->
+  ylc_imgui_oscilloscope_live (cstr label) frames
+;;
+
+let meter_live = fn label frames ->
+  ylc_imgui_meter_live (cstr label) frames
+;;
+
+let spectrum_live = fn label frames ->
+  ylc_imgui_spectrum_live (cstr label) frames
+;;
 
 let slider = fn label data min max changed ->
   ylc_imgui_slider (cstr label) data min max changed
+;;
+
+let crossfade = fn label data changed ->
+  slider label data 0. 1. changed
 ;;
 
 let knob = fn label data min max changed ->
@@ -53,8 +96,13 @@ let button = fn label clicked ->
   ylc_imgui_button (cstr label) clicked
 ;;
 
+
 let array = fn label data min max changed ->
   ylc_imgui_array (cstr label) data min max changed
+;;
+
+let bars = fn label data min max changed ->
+  ylc_imgui_bars (cstr label) data min max changed
 ;;
 
 let oscilloscope = fn label samples frames layout ->
@@ -65,24 +113,43 @@ let meter = fn label samples frames layout ->
   ylc_imgui_meter (cstr label) samples frames layout
 ;;
 
-let waveform = fn label samples frames layout ->
-  ylc_imgui_waveform (cstr label) samples frames layout
+let waveform = fn label samples frames layout samplerate ->
+  ylc_imgui_waveform (cstr label) samples frames layout samplerate
 ;;
 
-let matrix = fn label data min max changed ->
-  ylc_imgui_matrix (cstr label) data min max changed
+let matrix = fn label data rows cols min max changed ->
+  ylc_imgui_matrix (cstr label) data rows cols min max changed
+;;
+
+let matrix_rows = fn label data rows cols min max changed row_ui ->
+  matrix label data rows cols min max changed;
+  for index = 0 .. rows in (
+    row_ui index
+  )
+;;
+
+let markov = fn label matrix rows cols choices selected dur pitch vel active changed ->
+  ylc_imgui_markov (cstr label) matrix rows cols choices selected dur pitch vel active changed
 ;;
 
 let dropdown = fn label choices selected changed ->
   ylc_imgui_dropdown (cstr label) choices selected changed
 ;;
 
-let envelope = fn label data min max ->
-  ylc_imgui_envelope (cstr label) data min max
+let dropdown_at = fn label choices selected index changed ->
+  ylc_imgui_dropdown_at (cstr label) choices selected index changed
 ;;
 
-let adshr = fn label data changed ->
+let envelope_edit = fn label data min max changed ->
+  ylc_imgui_envelope (cstr label) data min max changed
+;;
+
+let adshr_edit = fn label data changed ->
   ylc_imgui_adshr (cstr label) data changed
+;;
+
+let adshr_edit_values = fn label data changed ->
+  ylc_imgui_adshr_values (cstr label) data changed
 ;;
 
 let dynamic_envelope = fn label data min max changed ->

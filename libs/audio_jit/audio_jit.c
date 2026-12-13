@@ -163,6 +163,7 @@ Node *ylc_create_audio_frame_node(frame_perform_func_t frame_perform,
   node->frame_perform = frame_perform;
   node->num_inputs = num_inputs;
   node->state_size = (int)aligned_state_bytes;
+  node->buffer_param_mask = 0;
   node->state_ptr =
       aligned_state_bytes ? (void *)((char *)node + sizeof(Node)) : NULL;
   node->meta = (char *)meta_name;
@@ -203,6 +204,7 @@ int ylc_pmap_lookup(const char *joined_names, int count, _String name) {
 #define MIR_AUDIO_CONTEXT_KIND "Audio"
 
 static const char SF_PLAY2[] = "sf_play2";
+static const char SF_PLAY_LOOP[] = "sf_play_loop";
 
 /* SF owns the alias; only audio lowering assigns it resource semantics. */
 static bool is_buffer_ref(Type *type) {
@@ -3603,6 +3605,30 @@ static const AudioBuiltin audio_builtins[] = {
      .arg_order = NULL,
      .kernel_argc = 4},
 
+    {.name = "scream_filter",
+     .source_argc = 5,
+     .kernel_symbol = "ylc_audio_scream_filter_kernel",
+     .emit = audio_builtin_emit_num_state,
+     .state_size = sizeof(ScreamState),
+     .state_align = __alignof__(ScreamState),
+     .state_name = "scream_filter.state",
+     .lane_expand_mask = AUDIO_ARG_MASK(0) | AUDIO_ARG_MASK(1) |
+                         AUDIO_ARG_MASK(2) | AUDIO_ARG_MASK(3) |
+                         AUDIO_ARG_MASK(4),
+     .arg_order = NULL,
+     .kernel_argc = 5},
+
+    {.name = "adaa_tanh",
+     .source_argc = 1,
+     .kernel_symbol = "ylc_audio_adaa_tanh_kernel",
+     .emit = audio_builtin_emit_num_state,
+     .state_size = sizeof(AdaaTanhState),
+     .state_align = __alignof__(AdaaTanhState),
+     .state_name = "adaa_tanh.state",
+     .lane_expand_mask = AUDIO_ARG_MASK(0),
+     .arg_order = NULL,
+     .kernel_argc = 1},
+
     {.name = "ks_sub",
      .source_argc = 1,
      .kernel_symbol = "ylc_audio_ks_sub_kernel",
@@ -4050,6 +4076,17 @@ static const AudioBuiltin audio_builtins[] = {
      .state_name = "sf.play2",
      .lane_expand_mask =
          AUDIO_ARG_MASK(1) | AUDIO_ARG_MASK(2) | AUDIO_ARG_MASK(3)},
+
+    {.name = SF_PLAY_LOOP,
+     .source_argc = 6,
+     .kernel_symbol = "sf_play_loop_kernel",
+     .emit = emit_sf_play,
+     .state_size = sizeof(BufplayState),
+     .state_align = __alignof__(BufplayState),
+     .state_name = "sf.play_loop",
+     .lane_expand_mask = AUDIO_ARG_MASK(1) | AUDIO_ARG_MASK(2) |
+                         AUDIO_ARG_MASK(3) | AUDIO_ARG_MASK(4) |
+                         AUDIO_ARG_MASK(5)},
 
     {.name = "bufplay",
      .source_argc = 4,
@@ -5812,28 +5849,28 @@ static AudioValue audio_builtin_emit_tabread_samp(const AudioBuiltin *builtin,
 static AudioValue emit_sf_play(const AudioBuiltin *builtin,
                                AudioCompileCtx *audio, Ast *origin,
                                AudioValue *args, size_t argc) {
-  if (argc != 4 || !is_buffer_ref(args[0].type)) {
+  const bool has_loop = builtin && strcmp(builtin->name, SF_PLAY_LOOP) == 0;
+  const int control_count = has_loop ? 5 : 3;
+  if (argc != (size_t)control_count + 1 || !is_buffer_ref(args[0].type)) {
     return AUDIO_VALUE_NULL;
   }
   const int output_channels =
       strcmp(builtin->name, SF_PLAY2) == 0 ? SF_PLAY_CHANNELS : 0;
-  AudioMirKernelArgLanes controls[3];
+  AudioMirKernelArgLanes controls[5];
   int lanes = 0;
   if (!audio_mir_normalize_num_kernel_args_masked(
-          audio, origin, args + 1, controls, 3, AUDIO_ARG_MASK_ALL(3),
-          output_channels, &lanes)) {
+          audio, origin, args + 1, controls, control_count,
+          AUDIO_ARG_MASK_ALL(control_count), output_channels, &lanes)) {
     return AUDIO_VALUE_NULL;
   }
 
   MirBuilder *b = audio->kernel_builder;
-  Type *params[] = {audio->ptr_double_type,
-                    &t_num,
-                    args[0].type,
-                    &t_num,
-                    &t_num,
-                    &t_num,
-                    &t_int};
-  const size_t kernel_argc = sizeof(params) / sizeof(params[0]);
+  Type *params[9] = {audio->ptr_double_type, &t_num, args[0].type};
+  for (int control = 0; control < control_count; control++) {
+    params[3 + control] = &t_num;
+  }
+  const size_t kernel_argc = (size_t)control_count + 4;
+  params[kernel_argc - 1] = &t_int;
   Type *type = audio_mir_fn_type(audio->arena, params, kernel_argc, &t_num);
   MirValueId kernel =
       audio_mir_extern_ref(b, builtin->kernel_symbol, type, origin);
@@ -5847,14 +5884,13 @@ static AudioValue emit_sf_play(const AudioBuiltin *builtin,
     }
     MirValueId state = audio_mir_state_slot_ptr(
         audio, b, origin, audio->state_param, slot->offset, &t_num);
-    MirValueId call_args[] = {
-        state,
-        audio->spf_param,
-        args[0].value,
-        controls[0].values[lane],
-        controls[1].values[lane],
-        controls[2].values[lane],
-        mir_const_int(b, &t_int, origin, output_channels ? lane : SF_PLAY_MIX)};
+    MirValueId call_args[9] = {state, audio->spf_param, args[0].value};
+    for (int control = 0; control < control_count; control++) {
+      call_args[3 + control] = controls[control].values[lane];
+    }
+    call_args[kernel_argc - 1] =
+        mir_const_int(b, &t_int, origin,
+                      output_channels ? lane : SF_PLAY_MIX);
     samples[lane] =
         mir_call_value(b, &t_num, origin, kernel, type, call_args, kernel_argc);
   }
@@ -8255,6 +8291,24 @@ static void audio_mir_emit_frame_adapter(AudioCompileCtx *audio) {
   mir_builder_set_return(b, mir_const_void(b, &t_void, audio->app));
 }
 
+static void audio_mir_emit_bind_buf(MirBuilder *b, Ast *origin,
+                                    MirValueId node, int param,
+                                    int state_offset, Type *buffer_type,
+                                    MirValueId buffer) {
+  Type *params[] = {&t_ptr, &t_int, &t_int, buffer_type};
+  Type *type = audio_mir_fn_type(
+      b->fn->arena, params, sizeof(params) / sizeof(params[0]), &t_void);
+  MirValueId fn = audio_mir_extern_ref(b, "bind_buf", type, origin);
+  MirValueId args[] = {
+      node,
+      mir_const_int(b, &t_int, origin, param),
+      mir_const_int(b, &t_int, origin, state_offset),
+      buffer,
+  };
+  mir_call_value(b, &t_void, origin, fn, type, args,
+                 sizeof(args) / sizeof(args[0]));
+}
+
 static void audio_mir_emit_constructor(AudioCompileCtx *audio) {
   MirBuilder *b = audio->cons_builder;
   Type *create_params[] = {audio->frame_fn->type, &t_int, &t_int, &t_int,
@@ -8312,9 +8366,9 @@ static void audio_mir_emit_constructor(AudioCompileCtx *audio) {
       MirParam *param = &audio->cons_fn->params.items[i];
       AudioParam *plan = &audio->bundle->params[i];
       if (plan->kind == AUDIO_PARAM_BUFFER) {
-        MirValueId slot = audio_mir_state_slot_ptr(
-            audio, b, audio->app, state, plan->state_offset, param->type);
-        mir_ptr_store(b, audio->app, slot, param->value);
+        audio_mir_emit_bind_buf(b, audio->app, node, (int)i,
+                               (int)plan->state_offset, param->type,
+                               param->value);
         continue;
       }
       MirValueId input_node =
@@ -8586,11 +8640,9 @@ audio_mir_call_synth_outside_context(MirBuilder *builder, Ast *app, MirCtx *ctx,
       }
       AudioParam *plan = &synth->params[i];
       if (plan->kind == AUDIO_PARAM_BUFFER) {
-        Type *bytes = audio_mir_ptr_to(builder->fn->arena, &t_char);
-        MirValueId offset =
-            mir_const_int(builder, &t_int, app, plan->state_offset);
-        MirValueId slot = mir_ptr_offset(builder, bytes, app, state, offset);
-        mir_ptr_store(builder, app, slot, args[i]);
+        audio_mir_emit_bind_buf(builder, app, node, (int)i,
+                               (int)plan->state_offset,
+                               arg_type ? arg_type : arg_ast->type, args[i]);
         continue;
       }
       MirValueId input = audio_mir_value_as_node(builder, app, args[i],

@@ -267,7 +267,7 @@ let pat = `
 
 `
 |> Tracker.loop
-  (bpm: 120., spl: beat, logical_time: 0.)
+  (bpm: 120., spl: beat, logical_time: 0., plist: [])
   (fn ctx sus note instr plist ->
     match instr with
     | 0 -> (A4.bass [("freq", Double note |> midicps), ("dur", sus)]; ())

@@ -23,6 +23,7 @@
 #include "escape_analysis.h"
 #include "format_utils.h"
 #include "ht.h"
+#include "mir_traits.h"
 #include "modules.h"
 #include "serde.h"
 #include "types/builtins.h"
@@ -4493,11 +4494,23 @@ static bool mir_call_push_application_args(MirBuilder *builder, MirInstr *call,
     return true;
   }
 
+  Type *param = function_type;
   for (size_t i = 0; i < ast->data.AST_APPLICATION.len; i++) {
-    MirValueId arg = mir_expr(builder, ast->data.AST_APPLICATION.args + i, ctx);
+    Ast *arg_ast = ast->data.AST_APPLICATION.args + i;
+    MirValueId arg = mir_expr(builder, arg_ast, ctx);
     if (arg == MIR_NO_VALUE) {
       return false;
     }
+
+    if (param && param->kind == T_FN) {
+      arg = mir_from_value(builder, arg_ast, arg, arg_ast->type,
+                           param->data.T_FN.from);
+      if (arg == MIR_NO_VALUE) {
+        return false;
+      }
+      param = param->data.T_FN.to;
+    }
+
     mir_call_push_operand(arena, call, arg, MIR_OPERAND_USE_CONSUME);
   }
   return true;
@@ -8584,6 +8597,8 @@ MirValueId mir_expr(MirBuilder *builder, Ast *ast, MirCtx *ctx) {
     return mir_const_void(builder, ast->type, ast);
   case AST_TYPE_DECL:
     return mir_const_void(builder, ast->type ? ast->type : &t_void, ast);
+  case AST_TRAIT_IMPL:
+    return mir_trait_impl(builder, ast, ctx);
   case AST_IMPORT:
     return mir_import_value(builder, ast, ctx);
   case AST_TUPLE:

@@ -281,7 +281,7 @@ let g = fn () ->
 
   let spl = beat / 2.;
   pats[0]
-  |> Tracker.pattern_cor_ctx (bpm: 180., spl: (beat / 2.), logical_time: 0. ) 0
+  |> Tracker.pattern_cor_ctx (bpm: 180., spl: (beat / 2.), logical_time: 0., plist: []) 0
   |> cor_map (Tracker.handle_ev_ctx handle_pat_ev)
   |> play_pattern 0.
   ;
@@ -290,14 +290,14 @@ let g = fn () ->
   let m1 = fn () ->
 
     pats[1]
-    |> Tracker.pattern_cor_ctx (bpm: 180., spl: (beat / 2.), logical_time: 0. ) 0
+    |> Tracker.pattern_cor_ctx (bpm: 180., spl: (beat / 2.), logical_time: 0., plist: []) 0
     |> cor_map (Tracker.handle_ev_ctx handle_pat_ev)
     |> cor_repeat 2
     |> play_pattern 0.
     ;
 
     pats[2]
-    |> Tracker.pattern_cor_ctx (bpm: 180., spl: (beat / 4.), logical_time: 0. ) 0
+    |> Tracker.pattern_cor_ctx (bpm: 180., spl: (beat / 4.), logical_time: 0., plist: []) 0
     |> cor_map (Tracker.handle_ev_ctx handle_pat_ev)
     |> cor_repeat 2 
     |> play_pattern 0.

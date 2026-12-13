@@ -114,7 +114,7 @@ let handle_pat_ev = fn ctx note_dur note instr plist ->
 ;;
 
 let kick_snare_task = pat |> Tracker.parse_pattern
-    |> Tracker.pattern_cor_ctx (bpm: bpm, spl: spl, logical_time: 0. ) 0
+    |> Tracker.pattern_cor_ctx (bpm: bpm, spl: spl, logical_time: 0., plist: []) 0
     |> cor_map (Tracker.handle_ev_ctx handle_pat_ev)
     |> cor_loop 
     |> play_pattern 0.

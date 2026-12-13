@@ -51,3 +51,5 @@ dev/kernel/*.ipynb
 euler/
 aoc/
 notes/
+
+libs/hf_tokenizer/target/
