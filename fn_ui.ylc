@@ -1,0 +1,331 @@
+open libs/functional_ui/ImGui;
+import libs/functional_ui/ImGui;
+open libs/audio_jit/DSP;
+open libs/persistence/Persistence;
+import libs/audio_jit/SF;
+import std/Math;
+
+let _ = dlopen "engine/build/libyalce_synth.so";
+
+let _ = ylc_persist_blob_open (cstr "state.blob");
+
+let soundfile_view = SF.load_sf "fat_amen_mono_48000.wav";
+
+let ctx_main_out = extern fn () -> Ptr;
+let ctx_main_out_size = extern fn () -> Int;
+let ctx_main_out_frames = extern fn () -> Int;
+let set_main_vol = extern fn Double -> ();
+let set_input_scalar = extern fn Ptr -> Int -> Double -> Ptr;
+
+
+import drums;
+let drum_filter_defaults = [| 0.65, 0.45, 0.7, 0.75 |];
+let drum_filter_values = drum_filter_defaults |> persist;
+
+let drum_filter = @Audio fn cutoff scream resonance input_gain input ->
+  scream_filter cutoff scream resonance input_gain input
+;;
+let drum_filter_node = drum_filter
+  (drum_filter_values[0])
+  (drum_filter_values[1])
+  (drum_filter_values[2])
+  (drum_filter_values[3])
+  0. |> play_node;
+drums.set_processor drum_filter_node;
+
+let set_drum_filter = fn index value ->
+  set_input_scalar drum_filter_node index value;
+  save_blob ();
+  ()
+;;
+
+let set_drum_cutoff = fn value -> set_drum_filter 0 value;;
+let set_drum_scream = fn value -> set_drum_filter 1 value;;
+let set_drum_resonance = fn value -> set_drum_filter 2 value;;
+let set_drum_input_gain = fn value -> set_drum_filter 3 value;;
+
+let sub = [| 0.7 |];
+let cutoff = [| 0.35 |];
+let waveforms = [| "Sine", "Saw", "Square", "Triangle" |];
+let waveform = [| 0. |];
+let pitch_defaults = [| 0.2, 0.8, 0.4, 0.6 |];
+let pitch = pitch_defaults |> persist;
+let cutoff_env_defaults = [|
+  0.1, 0.2, 0.,
+  0.35, 0.3, 0.,
+  0.5, 0.4, 0.,
+  0.7, 0., 0.
+|];
+let cutoff_env = cutoff_env_defaults |> persist;
+let amp_adshr_defaults = [| 0.1, 0.25, 0.65, 0.4, 0.35, 0., 0., 0. |];
+let amp_adshr = amp_adshr_defaults |> persist;
+let enabled = [| 1. |];
+let master_volume = [| 0.25 |];
+let crossfade_value = [| 0.5 |];
+let drum_sound_names = [|
+  "", "Kick", "Snare", "Hihat", "Cowbell",
+  "Cymbal", "Kick 2", "Snare 2", "Cowbell 2"
+|];
+
+let drum_transitions_defaults = array_fill 256 (fn index ->
+  let row = index / 16 in
+  let col = index - (row * 16) in
+  if row == 15 then
+    if col == 15 then 0.15
+    else if col == 0 then 0.75
+    else if col == 1 then 0.1
+    else 0.
+  else if col == row then 0.15
+  else if col == row + 1 then 0.75
+  else if col == row + 2 then 0.1
+  else 0.
+);
+
+let drum_transitions = drum_transitions_defaults |> persist;
+
+let drum_state_sounds = [|
+  "Kick", "Snare", "Hihat", "Cowbell", "Kick", "Cymbal", "Hihat", "Snare",
+  "Kick 2", "Hihat", "Snare 2", "Cowbell", "Kick", "Cowbell 2", "Hihat", "Cymbal"
+|];
+
+let drum_state_selection_defaults = [|
+  1, 2, 3, 4, 1, 5, 3, 2, 6, 3, 7, 4, 1, 8, 3, 5
+|];
+let drum_state_selection = drum_state_selection_defaults |> persist;
+let drum_dur = array_fill 16 (fn _ -> 0.25);
+let drum_pitch = array_fill 16 (fn _ -> 0.);
+let drum_vel = array_fill 16 (fn _ -> 1.);
+
+save_blob ();
+
+let drum_state_count = 16;
+
+let pick_markov = fn matrix row index chance ->
+  if index >= 15 then index else
+    let weight = matrix[row * 16 + index] in
+    if chance <= weight then index
+    else pick_markov matrix row (index + 1) (chance - weight)
+;;
+
+let play_drum_sound = fn sound duration pitch_shift velocity ->
+  let freq = 60. * Math.pow 2. (pitch_shift / 12.) in
+  match sound with
+  | 0 -> ()
+  | 1 -> (drums.Kick.play [("freq", freq), ("dur", duration),]; ())
+  | 2 -> (drums.Snare.play [("dur", duration), ("vel", velocity),]; ())
+  | 3 -> (drums.Hihat.play [("dur", duration), ("vel", velocity),]; ())
+  | 4 -> (drums.Cowbell.play [("dur", duration),]; ())
+  | 5 -> (drums.Cymbal.play [("dur", duration),]; ())
+  | 6 -> (drums.Kick2.play [("freq", freq), ("dur", duration),]; ())
+  | 7 -> (drums.Snare2.play [("dur", duration), ("vel", velocity),]; ())
+  | 8 -> (drums.Cowbell2.play [("dur", duration),]; ())
+  | _ -> ()
+;;
+
+let drum_markov_state = [|0|];
+let drum_markov_active = [|0|];
+
+let drum_markov = fn () ->
+  let raw_state = drum_markov_state[0] in
+  let current =
+    if raw_state < 0 then 0
+    else if raw_state >= drum_state_count then 0
+    else raw_state
+  in
+  let selected = drum_state_selection[current] in
+  let played = play_drum_sound selected (drum_dur[current])
+    (drum_pitch[current]) (drum_vel[current]) in
+  let chance = Math.rand_double () in
+  let next = pick_markov drum_transitions current 0 chance in
+  let event = (0.125, current) in
+  (
+    drum_markov_state[0] := next;
+    yield event
+  );
+  yield drum_markov ()
+;;
+
+let drum_markov_pattern = drum_markov () |> cor_map (fn (duration, state) ->
+  drum_markov_active[0] := state;
+  duration
+);
+
+let play_markov = fn () ->
+  drum_markov_pattern |> play_pattern 0.
+;;
+
+play_markov ();
+let meter_bar_offset = 39.;
+let use_overlay_meter = true;
+
+let set_master_volume = fn value ->
+  set_main_vol value
+;;
+
+let set_crossfade = fn value ->
+  crossfade_value[0] := value;
+  ()
+;;
+let dynamic_points = [|
+  [(0., 0.1, 0.),
+  (0.2, 0.35, 0.),
+  (0.45, 0.8, 0.),
+  (0.8, 0.2, 0.),
+  ]
+|];
+
+let copy_points = fn points ->
+
+  match points with
+  | [] -> []
+  | (time, value, curve)::tail -> (
+    let rest = copy_points tail;
+    (time, value, curve)::rest
+  )
+;;
+
+let edit_points = fn op index time value curve points ->
+  match points with
+  | [] -> if op == 1 then [(time, value, curve)] else []
+  | (head_time, head_value, head_curve)::tail -> (
+    if index == 0 then
+      if op == 2 then copy_points tail
+      else if op == 1 then (time, value, curve)::(copy_points points)
+      else (time, value, curve)::(copy_points tail)
+    else (
+      let rest = edit_points op (index - 1) time value curve tail;
+      (head_time, head_value, head_curve)::rest
+    )
+    )
+;;
+
+let set_sub = fn value ->
+  sub[0] := value;
+  ()
+;;
+
+let set_cutoff = fn value ->
+  cutoff[0] := value;
+  ()
+;;
+
+let set_enabled = fn value ->
+  enabled[0] := if value then 1. else 0.;
+  ()
+;;
+
+let set_waveform = fn index label ->
+  print `chose {index}: {label}\n`;
+  ()
+;;
+
+let dynamic_changed = fn op index time value curve ->
+  let old_points = copy_points (dynamic_points[0]);
+  let new_points = edit_points op index time value curve old_points;
+  dynamic_points[0] := new_points;
+  ()
+;;
+
+let reset = fn () ->
+  sub[0] := 0.7;
+  cutoff[0] := 0.35;
+  enabled[0] := 1.;
+  ()
+;;
+
+let oscillator = fn () ->
+  row (fn () ->
+    slider "Sub" sub 0. 1. set_sub;
+    knob "Cutoff" cutoff 0. 1. set_cutoff
+  );
+
+  dropdown "Waveform" waveforms waveform set_waveform;
+
+  envelope_edit "Cutoff envelope" cutoff_env 0. 1. save_blob;
+  adshr_edit "Amp ADSHR" amp_adshr save_blob;
+  dynamic_envelope "Automation envelope" dynamic_points 0. 1. dynamic_changed;
+  crossfade "Crossfade" crossfade_value set_crossfade;
+  checkbox "Enabled" enabled set_enabled
+;;
+
+let pitch_ui = fn () ->
+  bars "Pitch" pitch 0. 1. save_blob
+;;
+
+let drum_sound_changed = fn index ->
+  save_blob ()
+;;
+
+let filter_dial = fn label index changed ->
+  knob label (drum_filter_values[index .. (index + 1)]) 0. 1.
+    changed
+;;
+
+let drum_filter_ui = fn () ->
+  row (fn () ->
+    filter_dial "Cutoff" 0 set_drum_cutoff;
+    filter_dial "Scream" 1 set_drum_scream;
+    filter_dial "Resonance" 2 set_drum_resonance;
+    filter_dial "Input gain" 3 set_drum_input_gain
+  )
+;;
+
+let drum_markov_ui = fn () ->
+  drum_filter_ui ();
+  markov "Transitions" drum_transitions 16 16 drum_sound_names
+    drum_state_selection drum_dur drum_pitch drum_vel drum_markov_active
+    drum_sound_changed
+;;
+
+let monitoring_overlay = fn () ->
+  overlay (fn () ->
+    meter_live "Main level" (ctx_main_out_frames ());
+    overlay_shift meter_bar_offset (fn () ->
+      slider "Master volume" master_volume 0. 1. set_master_volume
+    )
+  )
+;;
+
+let monitoring_separate = fn () ->
+  meter_live "Main level" (ctx_main_out_frames ());
+  slider "Master volume" master_volume 0. 1. set_master_volume
+;;
+
+let monitoring_ui = fn () ->
+  if use_overlay_meter then monitoring_overlay ()
+  else monitoring_separate ();
+  oscilloscope_live "Main output" (ctx_main_out_frames ());
+  spectrum_live "Main spectrum" (ctx_main_out_frames ())
+;;
+let rand_arr = (array_fill 256 (fn i -> Math.rrand -1. 1.));
+let soundfile_ui = fn () ->
+  ImGui.waveform "Amen waveform"
+    (cstr soundfile_view.data)
+    (array_size soundfile_view.data / soundfile_view.channels)
+    soundfile_view.channels soundfile_view.samplerate
+    ;
+
+  ImGui.waveform "Rand waveform"
+    (cstr rand_arr)
+    256
+    1 48000
+
+
+;;
+
+let build = fn () ->
+  static_group "Oscillator" oscillator;
+  static_group "Pitch" pitch_ui;
+  button "Reset" reset
+;;
+
+
+stack_windows true;
+monitor_window "Monitoring" 640 650 monitoring_ui;
+monitor_window "Drum Markov" 720 900 drum_markov_ui;
+monitor_window "Soundfile" 900 300 soundfile_ui;
+
+window "Functional UI" 800 720 build;
+
+
+
