@@ -13,6 +13,7 @@ let ylc_imgui_slider = extern fn Ptr -> Array of Double -> Double -> Double -> (
 let ylc_imgui_knob = extern fn Ptr -> Array of Double -> Double -> Double -> (Double -> ()) -> ();
 let ylc_imgui_checkbox = extern fn Ptr -> Array of Double -> (Bool -> ()) -> ();
 let ylc_imgui_button = extern fn Ptr -> (() -> ()) -> ();
+let ylc_imgui_key_input = extern fn Ptr -> (Int -> ()) -> ();
 let ylc_imgui_array = extern fn Ptr -> Array of Double -> Double -> Double -> (() -> ()) -> ();
 let ylc_imgui_bars = extern fn Ptr -> Array of Double -> Double -> Double -> (() -> ()) -> ();
 let ylc_imgui_oscilloscope = extern fn Ptr -> Ptr -> Int -> Int -> ();
@@ -94,6 +95,18 @@ let checkbox = fn label data changed ->
 
 let button = fn label clicked ->
   ylc_imgui_button (cstr label) clicked
+;;
+
+let key_input = fn label pressed ->
+  ylc_imgui_key_input (cstr label) pressed
+;;
+
+# ImGuiKey_A through ImGuiKey_Z are consecutive.
+let key_a = 546;
+let key_letter = fn key ->
+  let letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ" in
+  let i = key - key_a in
+  if i >= 0 && i < array_size letters then letters[i] else ' '
 ;;
 
 

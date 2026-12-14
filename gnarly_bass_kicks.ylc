@@ -5,14 +5,8 @@ import Sampler;
 
 import Tracker;
 import std/Math;
-import engine/bindings/MIDI;
+import libs/functional_ui/ImGui;
 import Launchpad;
-
-# Print incoming MIDI; call MIDI.toggle_midi_debug () again to silence it.
-# MIDI.toggle_midi_debug ();
-let controller = MIDI.connect_input "Midi Fighter Twister MIDI 1";
-if controller < 0 then print "Twister MIDI input unavailable\n" else ();
-
 
 let kick_samp = SF.load_ref "~/Sounds/renoise-3.5.4-samples/Kicks/Hard/kick_001.flac";
 let snare_samp = SF.load_ref "~/Sounds/renoise-3.5.4-samples/Snares/Bodied/reggae.flac";
@@ -34,33 +28,21 @@ let rs = @Audio fn tr sc_time comb_time comb_fb distamt noise inp ->
     )
   )
 ;;
-let r = rs 0. 1. 0.0625 0.9 2. 0.4 0. |> play_node;
+let feedback = [|0.9|];
+let distortion = [|2.|];
+let noise = [|0.4|];
+let sweep_time = [|1.|];
 
-MIDI.register_cc_handler 2 0 (fn value ->
-  # print `0 val: {value}\n`;
-  set_input_scalar r 3 (value * 0.99);
-  ()
+let r = rs 0. (sweep_time[0]) 0.0625 (feedback[0]) (distortion[0]) (noise[0]) 0. |> play_node;
+
+ImGui.window "Gnarly Bass Kicks" 520 160 (fn () ->
+  ImGui.row (fn () ->
+    ImGui.knob "Comb feedback" feedback 0. 0.99 (fn v -> set_input_scalar r 3 v; ());
+    ImGui.knob "Distortion" distortion 2. 16. (fn v -> set_input_scalar r 4 v; ());
+    ImGui.knob "Noise" noise 0. 1. (fn v -> set_input_scalar r 5 v; ());
+    ImGui.knob "Sweep time" sweep_time 0.6 2. (fn v -> set_input_scalar r 1 v; ())
+  )
 );
-
-MIDI.register_cc_handler 2 1 (fn value ->
-  # print `1 val: {value}\n`;
-  set_input_scalar r 4 (value |> Math.unipolar_scale 2. 16.);
-  ()
-);
-
-
-MIDI.register_cc_handler 2 2 (fn value ->
-  # print `1 val: {value}\n`;
-  set_input_scalar r 5 value;
-  ()
-);
-
-MIDI.register_cc_handler 2 0 (fn value ->
-  # print `0 val: {value}\n`;
-  set_input_scalar r 1 (value |> Math.unipolar_scale 0.6 2.);
-  ()
-);
-
 
 let pat = `
 00  ;   ;02
@@ -112,6 +94,7 @@ let handle_pat_ev = fn ctx note_dur note instr plist ->
     )
   | _ -> ()
 ;;
+import Patterns;
 
 let kick_snare_task = pat |> Tracker.parse_pattern
     |> Tracker.pattern_cor_ctx (bpm: bpm, spl: spl, logical_time: 0., plist: []) 0

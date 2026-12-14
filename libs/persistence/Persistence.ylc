@@ -1,4 +1,6 @@
 let ylc_persist_blob_open = extern fn Ptr -> Ptr;
+let ylc_persist_size = extern fn Ptr -> Int;
+let local_blob_path = extern fn () -> String;
 let save_blob = extern fn () -> ();
 let persist = extern fn T -> T;
 let persist_named = extern fn String -> T -> T;

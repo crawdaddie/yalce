@@ -157,8 +157,30 @@ static MirValueId persist_named_handler(MirBuilder *builder, Ast *app,
   return mir_call_value(builder, app->type, app, call, type, args, 3);
 }
 
+// Use the calling module's path even when launched from another directory.
+static MirValueId local_blob_path(MirBuilder *builder, Ast *app, MirCtx *ctx,
+                                  MirBuiltinSymbol *symbol) {
+  (void)ctx;
+  (void)symbol;
+  if (!app || !app->loc_info || !app->loc_info->src_file) {
+    return MIR_NO_VALUE;
+  }
+
+  const char *source = app->loc_info->src_file;
+  const char *ext = strrchr(source, '.');
+  size_t len = ext && strcmp(ext, ".ylc") == 0 ? (size_t)(ext - source)
+                                               : strlen(source);
+  const char *path = mir_arena_printf(builder->fn->arena, "%.*s.blob",
+                                      (int)len, source);
+  return mir_const_string(builder, &t_string, app, path, strlen(path));
+}
+
 static void register_persist(MirProgram *program, MirCtx *ctx) {
   (void)ctx;
+  TypeEnv path_env = {.name = "local_blob_path"};
+  mir_register_builtin(program, &path_env, local_blob_path,
+                       MIR_BUILTIN_SYMBOL_EXTENSION, NULL, 0, MIR_RESULT_NONE);
+
   TypeEnv env = {.name = "persist"};
   mir_register_builtin(program, &env, persist_handler,
                        MIR_BUILTIN_SYMBOL_EXTENSION,

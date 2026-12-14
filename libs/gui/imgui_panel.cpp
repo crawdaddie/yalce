@@ -3,16 +3,16 @@ extern "C" {
 #include "../../lang/common.h"
 void __ylc_dup(void *ptr);
 }
-#include "vendor/imgui/imgui.h"
 #include "vendor/imgui/backends/imgui_impl_sdl3.h"
 #include "vendor/imgui/backends/imgui_impl_sdlrenderer3.h"
+#include "vendor/imgui/imgui.h"
 #include <SDL3/SDL.h>
 
-#include <string>
-#include <vector>
-#include <unordered_map>
 #include <cmath>
 #include <cstdio>
+#include <string>
+#include <unordered_map>
+#include <vector>
 
 namespace {
 
@@ -20,13 +20,15 @@ extern "C" int ctx_main_scope_read(double *dst, int max_frames);
 extern "C" int ctx_sample_rate();
 
 constexpr double min_time_delta = 0.001;
+constexpr char app_id[] = "ylc-imgui";
 constexpr double signal_display_limit = 4.;
 constexpr float panel_height = 300.f;
 constexpr float signal_item_height = 120.f;
 constexpr float spectrum_item_height = 220.f;
 constexpr float meter_bar_height = 26.f;
 constexpr float meter_channel_step = 34.f;
-constexpr float meter_overlay_height = meter_channel_step + meter_bar_height + 4.f;
+constexpr float meter_overlay_height =
+    meter_channel_step + meter_bar_height + 4.f;
 constexpr int signal_history_size = 2048;
 constexpr double scope_min_zoom = 0.125;
 constexpr double scope_max_zoom = 8.;
@@ -46,10 +48,14 @@ constexpr double two_pi = 6.283185307179586;
 const ImVec4 overlay_slider_bg(0.f, 0.f, 0.f, 0.f);
 const ImVec4 overlay_slider_hovered(0.f, 0.f, 0.f, 0.f);
 const ImVec4 overlay_slider_active(0.f, 0.f, 0.f, 0.f);
-const std::string panel_prefix = "\x01" "panel:";
-const std::string static_group_prefix = "\x01" "static-group:";
-const std::string overlay_prefix = "\x01" "overlay:";
-const std::string overlay_shift_prefix = "\x01" "overlay-shift:";
+const std::string panel_prefix = "\x01"
+                                 "panel:";
+const std::string static_group_prefix = "\x01"
+                                        "static-group:";
+const std::string overlay_prefix = "\x01"
+                                   "overlay:";
+const std::string overlay_shift_prefix = "\x01"
+                                         "overlay-shift:";
 
 double env_y(double t, double y0, double y1, double curve) {
   t = std::max(0., std::min(1., t));
@@ -111,22 +117,14 @@ struct UiTheme {
 };
 
 const UiTheme ui_theme = {
-    ImVec4(0.86f, 0.88f, 0.91f, 1.f),
-    ImVec4(0.82f, 0.84f, 0.87f, 1.f),
-    ImVec4(0.78f, 0.80f, 0.84f, 1.f),
-    ImVec4(0.84f, 0.78f, 0.80f, 1.f),
-    ImVec4(0.92f, 0.70f, 0.73f, 1.f),
-    ImVec4(0.68f, 0.70f, 0.74f, 1.f),
-    ImVec4(0.72f, 0.74f, 0.78f, 1.f),
-    ImVec4(0.12f, 0.13f, 0.16f, 1.f),
-    IM_COL32(105, 112, 124, 255),
-    IM_COL32(110, 116, 128, 150),
-    IM_COL32(145, 48, 62, 255),
-    IM_COL32(190, 48, 65, 255),
-    IM_COL32(245, 246, 248, 255),
-    IM_COL32(210, 45, 62, 255),
-    IM_COL32(205, 208, 214, 255),
-    IM_COL32(125, 130, 140, 255),
+    ImVec4(0.86f, 0.88f, 0.91f, 1.f), ImVec4(0.82f, 0.84f, 0.87f, 1.f),
+    ImVec4(0.78f, 0.80f, 0.84f, 1.f), ImVec4(0.84f, 0.78f, 0.80f, 1.f),
+    ImVec4(0.92f, 0.70f, 0.73f, 1.f), ImVec4(0.68f, 0.70f, 0.74f, 1.f),
+    ImVec4(0.72f, 0.74f, 0.78f, 1.f), ImVec4(0.12f, 0.13f, 0.16f, 1.f),
+    IM_COL32(105, 112, 124, 255),     IM_COL32(110, 116, 128, 150),
+    IM_COL32(145, 48, 62, 255),       IM_COL32(190, 48, 65, 255),
+    IM_COL32(245, 246, 248, 255),     IM_COL32(210, 45, 62, 255),
+    IM_COL32(205, 208, 214, 255),     IM_COL32(125, 130, 140, 255),
     IM_COL32(180, 42, 60, 255),
 };
 
@@ -166,8 +164,7 @@ void call_int(YlcClosure callback, int32_t value) {
 
 void call_adshr(YlcClosure callback, double attack, double decay,
                 double sustain, double hold, double release,
-                double attack_curve, double decay_curve,
-                double release_curve) {
+                double attack_curve, double decay_curve, double release_curve) {
   if (callback.fn)
     reinterpret_cast<void (*)(double, double, double, double, double, double,
                               double, double)>(callback.fn)(
@@ -201,7 +198,7 @@ void keep_window_visible() {
   ImVec2 size = ImGui::GetWindowSize();
   ImVec2 minimum = viewport->WorkPos;
   ImVec2 maximum(viewport->WorkPos.x + viewport->WorkSize.x,
-                viewport->WorkPos.y + viewport->WorkSize.y);
+                 viewport->WorkPos.y + viewport->WorkSize.y);
 
   float maximum_x = std::max(minimum.x, maximum.x - size.x);
   float maximum_y = std::max(minimum.y, maximum.y - size.y);
@@ -323,17 +320,44 @@ void add(Kind kind, const char *label, _DoubleArray data, double min,
          double max, YlcClosure callback = {}) {
   if (!label || !data.data || data.size <= 0 || max <= min)
     return;
-  item_list().push_back({kind, label, data, {}, {}, {}, min, max, groups, callback,
-                         row_depth, -1, false, 0.f, false, 0.});
+  item_list().push_back({kind,
+                         label,
+                         data,
+                         {},
+                         {},
+                         {},
+                         min,
+                         max,
+                         groups,
+                         callback,
+                         row_depth,
+                         -1,
+                         false,
+                         0.f,
+                         false,
+                         0.});
 }
 
-void add_signal(Kind kind, const char *label, const double *samples,
-                int frames, int layout, int sample_rate = 0) {
+void add_signal(Kind kind, const char *label, const double *samples, int frames,
+                int layout, int sample_rate = 0) {
   if (!label || !samples || frames <= 0 || layout <= 0)
     return;
   _DoubleArray data = {frames, layout, const_cast<double *>(samples)};
-  item_list().push_back({kind, label, data, {}, {}, {}, -1., 1., groups, {},
-                         row_depth, -1, false, 0.f, false,
+  item_list().push_back({kind,
+                         label,
+                         data,
+                         {},
+                         {},
+                         {},
+                         -1.,
+                         1.,
+                         groups,
+                         {},
+                         row_depth,
+                         -1,
+                         false,
+                         0.f,
+                         false,
                          kind == Kind::Oscilloscope ? scope_min_zoom : 1.});
   // Construction can move items, so immutable metadata stays on the item.
   item_list().back().sample_rate = sample_rate;
@@ -343,8 +367,21 @@ void add_live_signal(Kind kind, const char *label, int frames) {
   if (!label || frames <= 0)
     return;
   _DoubleArray data = {frames, 2, nullptr};
-  item_list().push_back({kind, label, data, {}, {}, {}, -1., 1., groups, {},
-                         row_depth, -1, false, 0.f, false,
+  item_list().push_back({kind,
+                         label,
+                         data,
+                         {},
+                         {},
+                         {},
+                         -1.,
+                         1.,
+                         groups,
+                         {},
+                         row_depth,
+                         -1,
+                         false,
+                         0.f,
+                         false,
                          kind == Kind::Oscilloscope ? scope_min_zoom : 1.});
 }
 
@@ -409,8 +446,8 @@ void draw_item(Item &item) {
     if (ImGui::IsItemActive()) {
       double range = item.max - item.min;
       item.data.data[0] -= ImGui::GetIO().MouseDelta.y * range / 180.0;
-      item.data.data[0] = std::max(item.min,
-                                   std::min(item.max, item.data.data[0]));
+      item.data.data[0] =
+          std::max(item.min, std::min(item.max, item.data.data[0]));
     }
     bool changed = item.data.data[0] != old;
 
@@ -420,8 +457,8 @@ void draw_item(Item &item) {
     ImDrawList *draw = ImGui::GetWindowDrawList();
     const float start = 2.35f;
     const float end = 7.07f;
-    float norm = (float)((item.data.data[0] - item.min) /
-                         (item.max - item.min));
+    float norm =
+        (float)((item.data.data[0] - item.min) / (item.max - item.min));
     draw->AddCircleFilled(center, 22.f, ui_theme.knob_bg);
     draw->PathArcTo(center, 30.f, start, end, 32);
     draw->PathStroke(ui_theme.knob_track, false, 4.f);
@@ -457,11 +494,13 @@ void draw_item(Item &item) {
   if (item.kind == Kind::KeyInput) {
     ImGui::TextUnformatted(item.label.c_str());
     if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
-        item.callback.fn) {
+        !ImGui::GetIO().WantTextInput && item.callback.fn) {
       for (int key = ImGuiKey_NamedKey_BEGIN; key < ImGuiKey_NamedKey_END;
            key++) {
-        if (ImGui::IsKeyPressed((ImGuiKey)key))
-          reinterpret_cast<void (*)(int)>(item.callback.fn)(key);
+        // A held key should trigger only one note.
+        if (ImGui::IsKeyPressed((ImGuiKey)key, false)) {
+          call_int(item.callback, key);
+        }
       }
     }
     return;
@@ -478,22 +517,20 @@ void draw_item(Item &item) {
   }
 
   if (item.kind == Kind::Oscilloscope || item.kind == Kind::Meter ||
-      item.kind == Kind::Spectrum ||
-      item.kind == Kind::Waveform) {
+      item.kind == Kind::Spectrum || item.kind == Kind::Waveform) {
     ImGui::TextUnformatted(item.label.c_str());
     int frames = item.data.size;
     int layout = std::max(1, item.data.offset);
     ImVec2 origin = ImGui::GetCursorScreenPos();
-    float item_height = item.kind == Kind::Spectrum
-                            ? spectrum_item_height
-                            : signal_item_height;
+    float item_height =
+        item.kind == Kind::Spectrum ? spectrum_item_height : signal_item_height;
     ImVec2 size(ImGui::GetContentRegionAvail().x, item_height);
     bool signal_hovered = false;
     if (item.kind == Kind::Spectrum || item.kind == Kind::Waveform) {
       std::string signal_id = "##signal_" + item.label;
       ImGui::InvisibleButton(signal_id.c_str(), size);
-      signal_hovered = ImGui::IsItemHovered(
-          ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+      signal_hovered =
+          ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
     } else {
       ImGui::Dummy(size);
     }
@@ -514,17 +551,17 @@ void draw_item(Item &item) {
         double anchor = signal_view_starts[&item] *
                             std::max(0., item.data.size - old_span) +
                         cursor * old_span;
-        item.view_duration = std::max(
-            scope_min_zoom,
-            std::min(scope_max_zoom,
-                     item.view_duration * std::pow(1.25, -wheel)));
+        item.view_duration =
+            std::max(scope_min_zoom,
+                     std::min(scope_max_zoom,
+                              item.view_duration * std::pow(1.25, -wheel)));
         double new_span = std::min(1., item.view_duration) * item.data.size;
         double available = std::max(0., item.data.size - new_span);
-        signal_view_starts[&item] = available > 0.
-                                        ? std::max(0., std::min(1.,
-                                            (anchor - cursor * new_span) /
+        signal_view_starts[&item] =
+            available > 0.
+                ? std::max(0., std::min(1., (anchor - cursor * new_span) /
                                                 available))
-                                        : 0.;
+                : 0.;
       }
 
       if (full_waveform && hovered &&
@@ -537,8 +574,8 @@ void draw_item(Item &item) {
             previous_x = mouse.x;
           double start = signal_view_starts[&item] * available -
                          (mouse.x - previous_x) / size.x * span;
-          signal_view_starts[&item] = std::max(0., std::min(1.,
-              start / available));
+          signal_view_starts[&item] =
+              std::max(0., std::min(1., start / available));
         }
         signal_pan_x[&item] = mouse.x;
         signal_pan_down[&item] = true;
@@ -594,8 +631,9 @@ void draw_item(Item &item) {
 
       int first = (history.write - history.count + signal_history_size) %
                   signal_history_size;
-      return history.samples[(size_t)((first + index) % signal_history_size) *
-                                 channels + channel];
+      return history
+          .samples[(size_t)((first + index) % signal_history_size) * channels +
+                   channel];
     };
     int visible = full_waveform ? source_frames : history.count;
     for (int index = 0; index < visible; index++) {
@@ -605,9 +643,8 @@ void draw_item(Item &item) {
         sum[channel] += sample * sample;
       }
     }
-    double rms[2] = {
-        visible > 0 ? std::sqrt(sum[0] / (double)visible) : 0.,
-        visible > 0 ? std::sqrt(sum[1] / (double)visible) : 0.};
+    double rms[2] = {visible > 0 ? std::sqrt(sum[0] / (double)visible) : 0.,
+                     visible > 0 ? std::sqrt(sum[1] / (double)visible) : 0.};
 
     if (item.kind == Kind::Spectrum) {
       int sample_rate = ctx_sample_rate();
@@ -616,11 +653,10 @@ void draw_item(Item &item) {
         return;
       }
 
-      double max_frequency = std::min(
-          spectrum_max_frequency, (double)sample_rate * 0.5);
-      double band_ratio = std::pow(
-          max_frequency / spectrum_min_frequency,
-          1. / (double)spectrum_band_count);
+      double max_frequency =
+          std::min(spectrum_max_frequency, (double)sample_rate * 0.5);
+      double band_ratio = std::pow(max_frequency / spectrum_min_frequency,
+                                   1. / (double)spectrum_band_count);
       SpectrumState &spectrum = spectrum_states[&item];
       if ((int)spectrum.levels.size() != spectrum_band_count) {
         spectrum.levels.assign(spectrum_band_count, 0.f);
@@ -631,10 +667,9 @@ void draw_item(Item &item) {
       double window_sum = 0.;
       std::vector<double> windowed((size_t)visible * channels);
       for (int frame = 0; frame < visible; frame++) {
-        double window = visible > 1
-                            ? 0.5 - 0.5 * std::cos(
-                                              two_pi * frame / (visible - 1))
-                            : 1.;
+        double window =
+            visible > 1 ? 0.5 - 0.5 * std::cos(two_pi * frame / (visible - 1))
+                        : 1.;
         window_sum += window;
         for (int channel = 0; channel < channels; channel++) {
           windowed[(size_t)frame * channels + channel] =
@@ -644,8 +679,8 @@ void draw_item(Item &item) {
 
       // Sample log-spaced centers directly to avoid an FFT dependency.
       for (int band = 0; band < spectrum_band_count; band++) {
-        double frequency = spectrum_min_frequency *
-                           std::pow(band_ratio, band + 0.5);
+        double frequency =
+            spectrum_min_frequency * std::pow(band_ratio, band + 0.5);
         double coefficient = 2. * std::cos(two_pi * frequency / sample_rate);
         double power = 0.;
         for (int channel = 0; channel < channels; channel++) {
@@ -678,9 +713,8 @@ void draw_item(Item &item) {
           spectrum.peak_age[band] += ImGui::GetIO().DeltaTime;
           if (spectrum.peak_age[band] > spectrum_peak_hold_seconds) {
             spectrum.peaks[band] = std::max(
-                level, spectrum.peaks[band] -
-                           spectrum_peak_fall_per_second *
-                               ImGui::GetIO().DeltaTime);
+                level, spectrum.peaks[band] - spectrum_peak_fall_per_second *
+                                                  ImGui::GetIO().DeltaTime);
           }
         }
       }
@@ -694,30 +728,27 @@ void draw_item(Item &item) {
       draw->AddRectFilled(plot_min, plot_max, ui_theme.knob_bg);
 
       for (double db : {0., -18., -36., -54., spectrum_floor_db}) {
-        float normalized = (float)((db - spectrum_floor_db) /
-                                   -spectrum_floor_db);
+        float normalized =
+            (float)((db - spectrum_floor_db) / -spectrum_floor_db);
         float y = plot_y + plot_height * (1.f - normalized);
-        draw->AddLine(ImVec2(plot_x, y), ImVec2(plot_max.x, y),
-                      ui_theme.grid);
+        draw->AddLine(ImVec2(plot_x, y), ImVec2(plot_max.x, y), ui_theme.grid);
         char text[16];
         std::snprintf(text, sizeof(text), "%.0f", db);
         draw->AddText(ImVec2(origin.x + 4.f, y - 7.f),
                       ImGui::ColorConvertFloat4ToU32(ui_theme.text), text);
       }
 
-      for (double frequency : {50., 100., 200., 500., 1000., 2000., 5000.,
-                               10000., 20000.}) {
+      for (double frequency :
+           {50., 100., 200., 500., 1000., 2000., 5000., 10000., 20000.}) {
         if (frequency > max_frequency) {
           continue;
         }
 
-        float x = plot_x + (float)(std::log(frequency /
-                                             spectrum_min_frequency) /
-                                    std::log(max_frequency /
-                                             spectrum_min_frequency)) *
-                               plot_width;
-        draw->AddLine(ImVec2(x, plot_y), ImVec2(x, plot_max.y),
-                      ui_theme.grid);
+        float x =
+            plot_x + (float)(std::log(frequency / spectrum_min_frequency) /
+                             std::log(max_frequency / spectrum_min_frequency)) *
+                         plot_width;
+        draw->AddLine(ImVec2(x, plot_y), ImVec2(x, plot_max.y), ui_theme.grid);
         char text[16];
         if (frequency >= 1000.) {
           std::snprintf(text, sizeof(text), "%.0fk", frequency / 1000.);
@@ -725,9 +756,9 @@ void draw_item(Item &item) {
           std::snprintf(text, sizeof(text), "%.0f", frequency);
         }
         ImVec2 text_size = ImGui::CalcTextSize(text);
-        draw->AddText(ImVec2(x - text_size.x * 0.5f,
-                             plot_y + plot_height + 3.f),
-                      ImGui::ColorConvertFloat4ToU32(ui_theme.text), text);
+        draw->AddText(
+            ImVec2(x - text_size.x * 0.5f, plot_y + plot_height + 3.f),
+            ImGui::ColorConvertFloat4ToU32(ui_theme.text), text);
       }
 
       ImVec4 fill = ImGui::ColorConvertU32ToFloat4(ui_theme.plot_active);
@@ -750,16 +781,15 @@ void draw_item(Item &item) {
       }
 
       if (signal_hovered) {
-        float position = std::max(
-            0.f, std::min(1.f, (mouse.x - plot_x) / plot_width));
+        float position =
+            std::max(0.f, std::min(1.f, (mouse.x - plot_x) / plot_width));
         int band = std::min(spectrum_band_count - 1,
                             (int)(position * spectrum_band_count));
-        double frequency = spectrum_min_frequency *
-                           std::pow(max_frequency /
-                                        spectrum_min_frequency,
-                                    position);
-        double db = spectrum_floor_db +
-                    spectrum.levels[band] * -spectrum_floor_db;
+        double frequency =
+            spectrum_min_frequency *
+            std::pow(max_frequency / spectrum_min_frequency, position);
+        double db =
+            spectrum_floor_db + spectrum.levels[band] * -spectrum_floor_db;
         float x = plot_x + position * plot_width;
         float y = plot_y + plot_height * (1.f - spectrum.levels[band]);
         draw->AddLine(ImVec2(x, plot_y), ImVec2(x, plot_max.y),
@@ -771,16 +801,14 @@ void draw_item(Item &item) {
           ImGui::SetTooltip("%.0f Hz   %.1f dB", frequency, db);
         }
       }
-    } else if (item.kind == Kind::Oscilloscope ||
-               item.kind == Kind::Waveform) {
+    } else if (item.kind == Kind::Oscilloscope || item.kind == Kind::Waveform) {
       if (visible == 0) {
         draw->PopClipRect();
         return;
       }
 
-      int span = std::max(1, std::min(
-                                 visible, (int)std::lround(visible *
-                                                            item.view_duration)));
+      int span = std::max(
+          1, std::min(visible, (int)std::lround(visible * item.view_duration)));
       int start = visible - span;
       if (full_waveform)
         start = (int)std::lround(signal_view_starts[&item] * (visible - span));
@@ -810,11 +838,10 @@ void draw_item(Item &item) {
           double raw_tick = (end_time - start_time) / 6.;
           double magnitude = std::pow(10., std::floor(std::log10(raw_tick)));
           double normalized_tick = raw_tick / magnitude;
-          double tick = normalized_tick <= 1.
-                            ? magnitude
-                            : normalized_tick <= 2. ? 2. * magnitude
-                            : normalized_tick <= 5. ? 5. * magnitude
-                                                    : 10. * magnitude;
+          double tick = normalized_tick <= 1.   ? magnitude
+                        : normalized_tick <= 2. ? 2. * magnitude
+                        : normalized_tick <= 5. ? 5. * magnitude
+                                                : 10. * magnitude;
           double first_tick = std::ceil(start_time / tick) * tick;
           for (double time = first_tick; time <= end_time; time += tick) {
             float x = origin.x + (float)((time - start_time) /
@@ -833,12 +860,12 @@ void draw_item(Item &item) {
           int selection_start = std::min(selection.start, selection.end);
           int selection_end = std::max(selection.start, selection.end);
           float x0 = origin.x + (float)(selection_start - start) /
-                                     std::max(1, span - 1) * size.x;
+                                    std::max(1, span - 1) * size.x;
           float x1 = origin.x + (float)(selection_end - start) /
-                                     std::max(1, span - 1) * size.x;
-          draw->AddRectFilled(ImVec2(x0, origin.y), ImVec2(x1, bottom.y),
-                              ImGui::GetColorU32(ImVec4(0.75f, 0.12f, 0.20f,
-                                                        0.16f)));
+                                    std::max(1, span - 1) * size.x;
+          draw->AddRectFilled(
+              ImVec2(x0, origin.y), ImVec2(x1, bottom.y),
+              ImGui::GetColorU32(ImVec4(0.75f, 0.12f, 0.20f, 0.16f)));
         }
       }
 
@@ -851,14 +878,12 @@ void draw_item(Item &item) {
         draw->AddText(ImVec2(origin.x + 4.f, lane_y + 3.f),
                       ImGui::ColorConvertFloat4ToU32(ui_theme.text),
                       channel == 0 ? "L" : "R");
-        ImVec2 previous(
-            origin.x,
-            center - (float)sample_at(start, channel) * lane_height * 0.45f);
+        ImVec2 previous(origin.x, center - (float)sample_at(start, channel) *
+                                               lane_height * 0.45f);
         for (int x = 1; x < (int)size.x; x++) {
-          int frame = start + x * (span - 1) /
-                                std::max(1, (int)size.x - 1);
-          float y = center -
-                    (float)sample_at(frame, channel) * lane_height * 0.45f;
+          int frame = start + x * (span - 1) / std::max(1, (int)size.x - 1);
+          float y =
+              center - (float)sample_at(frame, channel) * lane_height * 0.45f;
           ImVec2 current(origin.x + (float)x, y);
           ImU32 color = channel == 0 ? ui_theme.plot_active : ui_theme.plot;
           draw->AddLine(previous, current, color, 2.f);
@@ -901,7 +926,8 @@ void draw_item(Item &item) {
         }
         float rms_x = bar_min.x + (bar_max.x - bar_min.x) * rms_level;
         draw->AddLine(ImVec2(rms_x, bar_min.y - 4.f),
-                      ImVec2(rms_x, bar_max.y + 4.f), ui_theme.point_active, 2.f);
+                      ImVec2(rms_x, bar_max.y + 4.f), ui_theme.point_active,
+                      2.f);
       }
       char text[96];
       std::snprintf(text, sizeof(text), "L %.3f / %.3f   R %.3f / %.3f",
@@ -1007,19 +1033,20 @@ void draw_item(Item &item) {
       int index = item.selected_point;
       ImVec2 mouse = ImGui::GetIO().MousePos;
       if (item.curve_dragging && index > 0) {
-        double direction = points[index].value >= points[index - 1].value ? 1.
-                                                                         : -1.;
-        points[index - 1].curve = std::max(
-            -1., std::min(1., points[index - 1].curve -
-                                  ImGui::GetIO().MouseDelta.y * 0.02 * direction));
+        double direction =
+            points[index].value >= points[index - 1].value ? 1. : -1.;
+        points[index - 1].curve =
+            std::max(-1., std::min(1., points[index - 1].curve -
+                                           ImGui::GetIO().MouseDelta.y * 0.02 *
+                                               direction));
       } else {
         double normalized = 1. - (mouse.y - plot_y) / plot_height;
-        points[index].value = item.min +
-                              std::max(0., std::min(1., normalized)) *
-                                  (item.max - item.min);
+        points[index].value =
+            item.min +
+            std::max(0., std::min(1., normalized)) * (item.max - item.min);
         if (index > 0) {
-          double time = (mouse.x - item.drag_offset_x - plot_x) /
-                        plot_width * duration;
+          double time =
+              (mouse.x - item.drag_offset_x - plot_x) / plot_width * duration;
           double maximum = index + 1 < (int)points.size()
                                ? points[index + 1].time - min_time_delta
                                : duration;
@@ -1028,10 +1055,8 @@ void draw_item(Item &item) {
         }
       }
       int callback_index = item.curve_dragging ? index - 1 : index;
-      call_point(item.callback, 0, callback_index,
-                 points[callback_index].time,
-                 points[callback_index].value,
-                 points[callback_index].curve);
+      call_point(item.callback, 0, callback_index, points[callback_index].time,
+                 points[callback_index].value, points[callback_index].curve);
     } else if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
       item.dragging = false;
     }
@@ -1062,20 +1087,18 @@ void draw_item(Item &item) {
     double raw_tick = duration / 6.;
     double magnitude = std::pow(10., std::floor(std::log10(raw_tick)));
     double normalized_tick = raw_tick / magnitude;
-    double tick = normalized_tick <= 1. ? magnitude
-                                       : normalized_tick <= 2. ? 2. * magnitude
-                                       : normalized_tick <= 5. ? 5. * magnitude
-                                                               : 10. * magnitude;
+    double tick = normalized_tick <= 1.   ? magnitude
+                  : normalized_tick <= 2. ? 2. * magnitude
+                  : normalized_tick <= 5. ? 5. * magnitude
+                                          : 10. * magnitude;
     for (double time = 0.; time <= duration + tick * 0.01; time += tick) {
       float x = plot_x + (float)(time / duration * plot_width);
-      draw->AddLine(ImVec2(x, plot_y),
-                    ImVec2(x, plot_y + plot_height),
+      draw->AddLine(ImVec2(x, plot_y), ImVec2(x, plot_y + plot_height),
                     ui_theme.grid, 1.f);
       char text[32];
       std::snprintf(text, sizeof(text), "%.3g", time);
       ImVec2 text_size = ImGui::CalcTextSize(text);
-      draw->AddText(ImVec2(x - text_size.x * 0.5f,
-                           plot_y + plot_height + 3.f),
+      draw->AddText(ImVec2(x - text_size.x * 0.5f, plot_y + plot_height + 3.f),
                     ImGui::ColorConvertFloat4ToU32(ui_theme.text), text);
     }
     for (int line = 1; line < 4; line++) {
@@ -1096,9 +1119,8 @@ void draw_item(Item &item) {
       }
     }
     for (int index = 0; index < (int)points.size(); index++) {
-      ImU32 color = index == item.selected_point
-                        ? ui_theme.point_active
-                        : ui_theme.point;
+      ImU32 color =
+          index == item.selected_point ? ui_theme.point_active : ui_theme.point;
       draw->AddCircleFilled(point_screen(index), 4.f, color);
     }
     draw->PopClipRect();
@@ -1107,7 +1129,7 @@ void draw_item(Item &item) {
     ImGui::PushID(item.label.c_str());
     if (ImGui::Button("+ Point")) {
       int index = item.selected_point >= 0 ? item.selected_point + 1
-                                          : (int)points.size();
+                                           : (int)points.size();
       double time = index == 0 ? 0. : points[index - 1].time;
       double next = index < (int)points.size()
                         ? points[index].time
@@ -1167,8 +1189,7 @@ void draw_item(Item &item) {
     float plot_height = size.y - 42.f;
     auto point_screen = [&](int index) {
       double x = point_x(index) / duration;
-      double y = (item.data.data[index * 3] - item.min) /
-                 (item.max - item.min);
+      double y = (item.data.data[index * 3] - item.min) / (item.max - item.min);
       return ImVec2(plot_x + (float)(x * plot_width),
                     plot_y + (float)((1. - y) * plot_height));
     };
@@ -1179,8 +1200,8 @@ void draw_item(Item &item) {
       double y1 = item.data.data[(segment + 1) * 3];
       double y = env_y(t, y0, y1, item.data.data[segment * 3 + 2]);
       double normalized_y = (y - item.min) / (item.max - item.min);
-      return ImVec2(plot_x + (float)(((x0 + (x1 - x0) * t) / duration) *
-                                    plot_width),
+      return ImVec2(plot_x +
+                        (float)(((x0 + (x1 - x0) * t) / duration) * plot_width),
                     plot_y + (float)((1. - normalized_y) * plot_height));
     };
 
@@ -1220,8 +1241,8 @@ void draw_item(Item &item) {
       }
       item.dragging = item.curve_dragging || item.selected_point >= 0;
       if (item.dragging && !item.curve_dragging)
-        item.drag_offset_x = ImGui::GetIO().MousePos.x -
-                             point_screen(item.selected_point).x;
+        item.drag_offset_x =
+            ImGui::GetIO().MousePos.x - point_screen(item.selected_point).x;
     }
 
     if (item.dragging && ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
@@ -1230,12 +1251,11 @@ void draw_item(Item &item) {
       bool curve_drag = item.curve_dragging;
       if (curve_drag && index > 0) {
         double &curve = item.data.data[(index - 1) * 3 + 2];
-        double direction = item.data.data[index * 3] >=
-                                   item.data.data[(index - 1) * 3]
-                               ? 1.
-                               : -1.;
-        curve = std::max(-1., std::min(1., curve -
-            ImGui::GetIO().MouseDelta.y * 0.02 * direction));
+        double direction =
+            item.data.data[index * 3] >= item.data.data[(index - 1) * 3] ? 1.
+                                                                         : -1.;
+        curve = std::max(-1., std::min(1., curve - ImGui::GetIO().MouseDelta.y *
+                                                       0.02 * direction));
       } else {
         double y = 1. - (mouse.y - plot_y) / plot_height;
         y = std::max(0., std::min(1., y));
@@ -1243,8 +1263,8 @@ void draw_item(Item &item) {
       }
 
       if (!curve_drag && index > 0 && index < point_count - 1) {
-        double x = (mouse.x - item.drag_offset_x - plot_x) /
-                   plot_width * duration;
+        double x =
+            (mouse.x - item.drag_offset_x - plot_x) / plot_width * duration;
         x = std::max(0., std::min(duration, x));
         double current = point_x(index);
         double delta = x - current;
@@ -1285,20 +1305,18 @@ void draw_item(Item &item) {
     double raw_tick = duration / 6.;
     double magnitude = std::pow(10., std::floor(std::log10(raw_tick)));
     double normalized_tick = raw_tick / magnitude;
-    double tick = normalized_tick <= 1. ? magnitude
-                                       : normalized_tick <= 2. ? 2. * magnitude
-                                       : normalized_tick <= 5. ? 5. * magnitude
-                                                               : 10. * magnitude;
+    double tick = normalized_tick <= 1.   ? magnitude
+                  : normalized_tick <= 2. ? 2. * magnitude
+                  : normalized_tick <= 5. ? 5. * magnitude
+                                          : 10. * magnitude;
     for (double time = 0.; time <= duration + tick * 0.01; time += tick) {
       float x = plot_x + (float)(time / duration * plot_width);
-      draw->AddLine(ImVec2(x, plot_y),
-                    ImVec2(x, plot_y + plot_height),
+      draw->AddLine(ImVec2(x, plot_y), ImVec2(x, plot_y + plot_height),
                     ui_theme.grid, 1.f);
       char text[32];
       std::snprintf(text, sizeof(text), "%.3g", time);
       ImVec2 text_size = ImGui::CalcTextSize(text);
-      draw->AddText(ImVec2(x - text_size.x * 0.5f,
-                           plot_y + plot_height + 3.f),
+      draw->AddText(ImVec2(x - text_size.x * 0.5f, plot_y + plot_height + 3.f),
                     ImGui::ColorConvertFloat4ToU32(ui_theme.text), text);
     }
     for (int line = 1; line < 4; line++) {
@@ -1328,8 +1346,8 @@ void draw_item(Item &item) {
     }
     for (int i = 0; i < point_count; i++) {
       ImVec2 point = point_screen(i);
-      ImU32 color = i == item.selected_point ? ui_theme.point_active
-                                             : ui_theme.point;
+      ImU32 color =
+          i == item.selected_point ? ui_theme.point_active : ui_theme.point;
       draw->AddCircleFilled(point, 4.f, color);
     }
     draw->PopClipRect();
@@ -1396,9 +1414,9 @@ void draw_item(Item &item) {
         for (int segment : {0, 1, 3}) {
           ImVec2 start = point_screen(segment);
           ImVec2 end = point_screen(segment + 1);
-          double curve = segment == 0 ? attack_curve
-                                      : segment == 1 ? decay_curve
-                                                     : release_curve;
+          double curve = segment == 0   ? attack_curve
+                         : segment == 1 ? decay_curve
+                                        : release_curve;
           for (int step = 1; step <= 24; step++) {
             double t = (double)step / 24.;
             double value = env_y(t, (1. - (start.y - plot_y) / plot_height),
@@ -1432,21 +1450,21 @@ void draw_item(Item &item) {
 
     if (item.dragging && ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
       ImVec2 mouse = ImGui::GetIO().MousePos;
-      double time = std::max(
-          0., (double)(mouse.x - plot_x) / plot_width * duration);
+      double time =
+          std::max(0., (double)(mouse.x - plot_x) / plot_width * duration);
       double value = std::max(
           0., std::min(1., 1. - (double)(mouse.y - plot_y) / plot_height));
       if (item.curve_dragging) {
         int segment = item.selected_segment;
-        double direction = segment == 0 ? 1.
+        double direction = segment == 0   ? 1.
                            : segment == 1 ? sustain - 1.
-                                                       : -sustain;
-        double *curve = segment == 0
-                            ? &item.data.data[5]
-                            : segment == 1 ? &item.data.data[6]
-                                                       : &item.data.data[7];
-        *curve = std::max(-1., std::min(1., *curve -
-            ImGui::GetIO().MouseDelta.y * 0.02 * direction));
+                                          : -sustain;
+        double *curve = segment == 0   ? &item.data.data[5]
+                        : segment == 1 ? &item.data.data[6]
+                                       : &item.data.data[7];
+        *curve =
+            std::max(-1., std::min(1., *curve - ImGui::GetIO().MouseDelta.y *
+                                                    0.02 * direction));
       } else if (item.selected_point == 1) {
         attack = std::min(time, duration - decay - hold - release);
         item.data.data[0] = std::max(0., attack);
@@ -1509,16 +1527,17 @@ void draw_item(Item &item) {
     }
     for (int segment : {0, 1, 3}) {
       ImVec2 previous = point_screen(segment);
-      double curve = segment == 0 ? attack_curve
-                                  : segment == 1 ? decay_curve : release_curve;
+      double curve = segment == 0   ? attack_curve
+                     : segment == 1 ? decay_curve
+                                    : release_curve;
       for (int step = 1; step <= 24; step++) {
         double t = (double)step / 24.;
         double y0 = segment == 0 ? 0. : segment == 1 ? 1. : sustain;
         double y1 = segment == 0 ? 1. : segment == 1 ? sustain : 0.;
         double value = env_y(t, y0, y1, curve);
-        ImVec2 current(point_screen(segment).x +
-                           (point_screen(segment + 1).x - point_screen(segment).x) *
-                               (float)t,
+        ImVec2 current(point_screen(segment).x + (point_screen(segment + 1).x -
+                                                  point_screen(segment).x) *
+                                                     (float)t,
                        plot_y + (float)((1. - value) * plot_height));
         draw->AddLine(previous, current,
                       item.dragging && item.curve_dragging &&
@@ -1535,11 +1554,10 @@ void draw_item(Item &item) {
                       : ui_theme.knob_track,
                   2.f);
     for (int index : {0, 1, 2, 3, 4}) {
-      draw->AddCircleFilled(
-          point_screen(index), 4.f,
-          !item.curve_dragging && index == item.selected_point
-              ? ui_theme.point_active
-              : ui_theme.point);
+      draw->AddCircleFilled(point_screen(index), 4.f,
+                            !item.curve_dragging && index == item.selected_point
+                                ? ui_theme.point_active
+                                : ui_theme.point);
     }
     draw->PopClipRect();
     return;
@@ -1564,8 +1582,7 @@ void draw_item(Item &item) {
           double &value = item.flat_matrix.data[row * cols + col];
           double old = value;
           if (ImGui::IsItemActive()) {
-            value -= ImGui::GetIO().MouseDelta.y *
-                     (item.max - item.min) / 180.;
+            value -= ImGui::GetIO().MouseDelta.y * (item.max - item.min) / 180.;
             value = std::max(item.min, std::min(item.max, value));
           }
           if (value != old)
@@ -1573,8 +1590,7 @@ void draw_item(Item &item) {
           ImVec2 center = ImGui::GetItemRectMin();
           center.x += size.x * 0.5f;
           center.y += size.y * 0.5f;
-          float norm = (float)((value - item.min) /
-                               (item.max - item.min));
+          float norm = (float)((value - item.min) / (item.max - item.min));
           float start = 2.35f;
           float end = 7.07f;
           ImDrawList *draw = ImGui::GetWindowDrawList();
@@ -1610,17 +1626,16 @@ void draw_item(Item &item) {
         markov_flash[item.label] = {state, ImGui::GetTime()};
       }
     }
-    if (ImGui::BeginTable("markov", cols + 4,
-                          ImGuiTableFlags_SizingFixedFit)) {
+    if (ImGui::BeginTable("markov", cols + 4, ImGuiTableFlags_SizingFixedFit)) {
       for (int row = 0; row < rows; row++) {
         ImGui::TableNextRow();
         auto flash = markov_flash.find(item.label);
         if (flash != markov_flash.end() && flash->second.state == row) {
           double age = ImGui::GetTime() - flash->second.time;
           if (age < 0.22)
-            ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg0,
-                                   IM_COL32(190, 55, 75,
-                                            (int)(48. * (1. - age / 0.22))));
+            ImGui::TableSetBgColor(
+                ImGuiTableBgTarget_RowBg0,
+                IM_COL32(190, 55, 75, (int)(48. * (1. - age / 0.22))));
         }
         for (int col = 0; col < cols; col++) {
           ImGui::TableSetColumnIndex(col);
@@ -1629,23 +1644,21 @@ void draw_item(Item &item) {
           ImGui::InvisibleButton("dial", size);
           double &value = item.flat_matrix.data[row * cols + col];
           if (ImGui::IsItemActive()) {
-            value -= ImGui::GetIO().MouseDelta.y *
-                     (item.max - item.min) / 180.;
+            value -= ImGui::GetIO().MouseDelta.y * (item.max - item.min) / 180.;
             value = std::max(item.min, std::min(item.max, value));
           }
           ImVec2 center = ImGui::GetItemRectMin();
           center.x += size.x * 0.5f;
           center.y += size.y * 0.5f;
-          float norm = (float)((value - item.min) /
-                               (item.max - item.min));
+          float norm = (float)((value - item.min) / (item.max - item.min));
           const float start = 2.35f;
           const float end = 7.07f;
           ImDrawList *draw = ImGui::GetWindowDrawList();
           draw->AddCircleFilled(center, 10.f, ui_theme.knob_bg);
           draw->PathArcTo(center, 12.f, start, end, 16);
           draw->PathStroke(ui_theme.knob_track, false, 2.f);
-          draw->PathArcTo(center, 12.f, start,
-                          start + (end - start) * norm, 16);
+          draw->PathArcTo(center, 12.f, start, start + (end - start) * norm,
+                          16);
           draw->PathStroke(ui_theme.knob_value, false, 2.f);
           ImGui::PopID();
         }
@@ -1661,11 +1674,11 @@ void draw_item(Item &item) {
           continue;
         }
         int selected = selection->second.first[row];
-        selected = std::max(0, std::min(selected,
-                                       (int)choices->second.size() - 1));
+        selected =
+            std::max(0, std::min(selected, (int)choices->second.size() - 1));
         const std::string &selected_text = choices->second[selected];
-        const char *preview = selected_text.empty() ? "(rest)" :
-                              selected_text.c_str();
+        const char *preview =
+            selected_text.empty() ? "(rest)" : selected_text.c_str();
         ImGui::SetNextItemWidth(120.f);
         ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,
                             ImVec2(ImGui::GetStyle().FramePadding.x, 6.f));
@@ -1687,8 +1700,10 @@ void draw_item(Item &item) {
         ImGui::PopID();
 
         auto controls = markov_controls.find(item.label);
-        if (controls != markov_controls.end() && row < controls->second.dur.size &&
-            row < controls->second.pitch.size && row < controls->second.vel.size) {
+        if (controls != markov_controls.end() &&
+            row < controls->second.dur.size &&
+            row < controls->second.pitch.size &&
+            row < controls->second.vel.size) {
           const char *names[] = {"Dur", "Pitch", "Vel"};
           _DoubleArray *data[] = {&controls->second.dur,
                                   &controls->second.pitch,
@@ -1766,25 +1781,23 @@ void draw_item(Item &item) {
     draw->AddRect(origin, bottom, ui_theme.border);
     if (item.kind == Kind::Array) {
       for (int i = 1; i < item.data.size; i++) {
-      float x0 = origin.x + size.x * (float)(i - 1) /
-                                      (float)(item.data.size - 1);
-      float x1 = origin.x + size.x * (float)i /
-                                      (float)(item.data.size - 1);
-      float y0 = origin.y + size.y *
-                              (1.f - (float)((item.data.data[i - 1] - item.min) /
-                                             (item.max - item.min)));
-      float y1 = origin.y + size.y *
-                              (1.f - (float)((item.data.data[i] - item.min) /
-                                             (item.max - item.min)));
-      draw->AddLine(ImVec2(x0, y0), ImVec2(x1, y1),
-                    ui_theme.knob_track, 2.f);
+        float x0 =
+            origin.x + size.x * (float)(i - 1) / (float)(item.data.size - 1);
+        float x1 = origin.x + size.x * (float)i / (float)(item.data.size - 1);
+        float y0 = origin.y +
+                   size.y * (1.f - (float)((item.data.data[i - 1] - item.min) /
+                                           (item.max - item.min)));
+        float y1 =
+            origin.y + size.y * (1.f - (float)((item.data.data[i] - item.min) /
+                                               (item.max - item.min)));
+        draw->AddLine(ImVec2(x0, y0), ImVec2(x1, y1), ui_theme.knob_track, 2.f);
       }
       for (int i = 0; i < item.data.size; i++) {
-      float x = origin.x + size.x * (float)i /
-                              (float)std::max(1, item.data.size - 1);
-      float y = origin.y + size.y *
-                              (1.f - (float)((item.data.data[i] - item.min) /
-                                             (item.max - item.min)));
+        float x = origin.x +
+                  size.x * (float)i / (float)std::max(1, item.data.size - 1);
+        float y =
+            origin.y + size.y * (1.f - (float)((item.data.data[i] - item.min) /
+                                               (item.max - item.min)));
         draw->AddCircleFilled(ImVec2(x, y), 4.f,
                               ImGui::IsItemActive() ? ui_theme.point_active
                                                     : ui_theme.point);
@@ -1792,14 +1805,13 @@ void draw_item(Item &item) {
     } else {
       float bar_width = size.x / (float)item.data.size;
       for (int i = 0; i < item.data.size; i++) {
-        float normalized = (float)((item.data.data[i] - item.min) /
-                                   (item.max - item.min));
+        float normalized =
+            (float)((item.data.data[i] - item.min) / (item.max - item.min));
         float y = origin.y + size.y * (1.f - normalized);
         float x = origin.x + bar_width * (float)i;
-        draw->AddRectFilled(ImVec2(x + 1.f, y),
-                            ImVec2(x + bar_width - 1.f, bottom.y),
-                            i == edited_index ? ui_theme.point_active
-                                               : ui_theme.knob_track);
+        draw->AddRectFilled(
+            ImVec2(x + 1.f, y), ImVec2(x + bar_width - 1.f, bottom.y),
+            i == edited_index ? ui_theme.point_active : ui_theme.knob_track);
       }
     }
     draw->PopClipRect();
@@ -1874,11 +1886,9 @@ void draw_items(std::vector<Item> &items) {
           ImGui::EndChild();
       } else if (open.back().rfind(static_group_prefix, 0) == 0) {
         ImGui::Unindent();
-      }
-      else if (open.back().rfind(overlay_prefix, 0) == 0) {
+      } else if (open.back().rfind(overlay_prefix, 0) == 0) {
       } else if (open.back().rfind(overlay_shift_prefix, 0) == 0) {
-      }
-      else if (is_open(section_open, open.back()))
+      } else if (is_open(section_open, open.back()))
         ImGui::Unindent();
       open.pop_back();
     }
@@ -1897,14 +1907,14 @@ void draw_items(std::vector<Item> &items) {
         auto [panel_it, panel_inserted] = panel_open.emplace(group, true);
         bool &visible = panel_it->second;
         ImGui::PushID(title.c_str());
-        bool expanded = ImGui::CollapsingHeader(
-            title.c_str(), ImGuiTreeNodeFlags_DefaultOpen);
+        bool expanded = ImGui::CollapsingHeader(title.c_str(),
+                                                ImGuiTreeNodeFlags_DefaultOpen);
         ImGui::PopID();
         visible = expanded;
         if (visible)
           ImGui::BeginChild(title.c_str(), ImVec2(0.f, panel_height),
                             ImGuiChildFlags_Borders |
-                            ImGuiChildFlags_AlwaysUseWindowPadding);
+                                ImGuiChildFlags_AlwaysUseWindowPadding);
         has_header = true;
       } else if (group.rfind(static_group_prefix, 0) == 0) {
         if (has_header) {
@@ -1925,8 +1935,8 @@ void draw_items(std::vector<Item> &items) {
         auto [section_it, section_inserted] = section_open.emplace(group, true);
         bool &visible = section_it->second;
         ImGui::PushID(group.c_str());
-        bool expanded = ImGui::CollapsingHeader(
-            group.c_str(), ImGuiTreeNodeFlags_DefaultOpen);
+        bool expanded = ImGui::CollapsingHeader(group.c_str(),
+                                                ImGuiTreeNodeFlags_DefaultOpen);
         ImGui::PopID();
         visible = expanded;
         if (visible)
@@ -1955,11 +1965,9 @@ void draw_items(std::vector<Item> &items) {
         ImGui::EndChild();
     } else if (open.back().rfind(static_group_prefix, 0) == 0) {
       ImGui::Unindent();
-    }
-    else if (open.back().rfind(overlay_prefix, 0) == 0 ||
-             open.back().rfind(overlay_shift_prefix, 0) == 0) {
-    }
-    else if (is_open(section_open, open.back()))
+    } else if (open.back().rfind(overlay_prefix, 0) == 0 ||
+               open.back().rfind(overlay_shift_prefix, 0) == 0) {
+    } else if (is_open(section_open, open.back()))
       ImGui::Unindent();
     open.pop_back();
   }
@@ -1993,16 +2001,14 @@ void draw_stack_scrollbar(float content_height) {
     return;
 
   stack_scroll = std::max(0.f, std::min(stack_scroll, max_scroll));
-  float handle_height = std::max(24.f,
-                                 track_height * viewport->WorkSize.y /
-                                     content_height);
+  float handle_height =
+      std::max(24.f, track_height * viewport->WorkSize.y / content_height);
   float handle_range = track_height - handle_height;
   float handle_y = track_y + handle_range * stack_scroll / max_scroll;
   float track_x = viewport->WorkPos.x + viewport->WorkSize.x - 18.f;
 
   ImGui::SetCursorScreenPos(ImVec2(track_x, track_y));
-  ImGui::InvisibleButton("##stack_scrollbar",
-                         ImVec2(16.f, track_height));
+  ImGui::InvisibleButton("##stack_scrollbar", ImVec2(16.f, track_height));
   if (ImGui::IsItemActive() && handle_range > 0.f) {
     float mouse_y = ImGui::GetIO().MousePos.y;
     float position = std::max(track_y, std::min(mouse_y - handle_height * .5f,
@@ -2023,37 +2029,65 @@ void draw_stack_scrollbar(float content_height) {
 } // namespace
 
 extern "C" void ylc_imgui_slider(const char *label, _DoubleArray data,
-                                  double min, double max, YlcClosure callback) {
+                                 double min, double max, YlcClosure callback) {
   add(Kind::Slider, label, data, min, max, callback);
 }
 
-extern "C" void ylc_imgui_drag(const char *label, _DoubleArray data,
-                                double min, double max, YlcClosure callback) {
+extern "C" void ylc_imgui_drag(const char *label, _DoubleArray data, double min,
+                               double max, YlcClosure callback) {
   add(Kind::Drag, label, data, min, max, callback);
 }
 
-extern "C" void ylc_imgui_knob(const char *label, _DoubleArray data,
-                                double min, double max, YlcClosure callback) {
+extern "C" void ylc_imgui_knob(const char *label, _DoubleArray data, double min,
+                               double max, YlcClosure callback) {
   add(Kind::Knob, label, data, min, max, callback);
 }
 
 extern "C" void ylc_imgui_checkbox(const char *label, _DoubleArray data,
-                                    YlcClosure callback) {
+                                   YlcClosure callback) {
   add(Kind::Checkbox, label, data, 0., 1., callback);
 }
 
 extern "C" void ylc_imgui_button(const char *label, YlcClosure callback) {
   if (!label)
     return;
-  item_list().push_back({Kind::Button, label, {}, {}, {}, {}, 0., 1., groups,
-                         callback, row_depth, -1, false, 0.f, false, 0.});
+  item_list().push_back({Kind::Button,
+                         label,
+                         {},
+                         {},
+                         {},
+                         {},
+                         0.,
+                         1.,
+                         groups,
+                         callback,
+                         row_depth,
+                         -1,
+                         false,
+                         0.f,
+                         false,
+                         0.});
 }
 
 extern "C" void ylc_imgui_key_input(const char *label, YlcClosure callback) {
   if (!label || !callback.fn)
     return;
-  item_list().push_back({Kind::KeyInput, label, {}, {}, {}, {}, 0., 1., groups,
-                         callback, row_depth, -1, false, 0.f, false, 0.});
+  item_list().push_back({Kind::KeyInput,
+                         label,
+                         {},
+                         {},
+                         {},
+                         {},
+                         0.,
+                         1.,
+                         groups,
+                         callback,
+                         row_depth,
+                         -1,
+                         false,
+                         0.f,
+                         false,
+                         0.});
 }
 
 extern "C" void ylc_imgui_value(const char *label, _DoubleArray data) {
@@ -2063,24 +2097,36 @@ extern "C" void ylc_imgui_value(const char *label, _DoubleArray data) {
 extern "C" void ylc_imgui_text(const char *text) {
   if (!text)
     return;
-  item_list().push_back({Kind::Text, text, {}, {}, {}, {}, 0., 1., groups, {},
-                         row_depth, -1, false, 0.f, false, 0.});
+  item_list().push_back({Kind::Text,
+                         text,
+                         {},
+                         {},
+                         {},
+                         {},
+                         0.,
+                         1.,
+                         groups,
+                         {},
+                         row_depth,
+                         -1,
+                         false,
+                         0.f,
+                         false,
+                         0.});
 }
 
 extern "C" void ylc_imgui_array(const char *label, _DoubleArray data,
-                                 double min, double max, YlcClosure callback) {
+                                double min, double max, YlcClosure callback) {
   add(Kind::Array, label, data, min, max, callback);
 }
 
-extern "C" void ylc_imgui_bars(const char *label, _DoubleArray data,
-                                double min, double max,
-                                YlcClosure callback) {
+extern "C" void ylc_imgui_bars(const char *label, _DoubleArray data, double min,
+                               double max, YlcClosure callback) {
   add(Kind::Bars, label, data, min, max, callback);
 }
 
-extern "C" void ylc_imgui_oscilloscope(const char *label,
-                                        const double *samples, int frames,
-                                        int layout) {
+extern "C" void ylc_imgui_oscilloscope(const char *label, const double *samples,
+                                       int frames, int layout) {
   add_signal(Kind::Oscilloscope, label, samples, frames, layout);
 }
 
@@ -2089,7 +2135,7 @@ extern "C" void ylc_imgui_oscilloscope_live(const char *label, int frames) {
 }
 
 extern "C" void ylc_imgui_meter(const char *label, const double *samples,
-                                 int frames, int layout) {
+                                int frames, int layout) {
   add_signal(Kind::Meter, label, samples, frames, layout);
 }
 
@@ -2102,22 +2148,35 @@ extern "C" void ylc_imgui_spectrum_live(const char *label, int frames) {
 }
 
 extern "C" void ylc_imgui_waveform(const char *label, const double *samples,
-                                    int frames, int layout, int sample_rate) {
+                                   int frames, int layout, int sample_rate) {
   add_signal(Kind::Waveform, label, samples, frames, layout, sample_rate);
 }
 
 extern "C" void ylc_imgui_matrix(const char *label, uint64_t matrix_desc,
-                                  double *matrix_data, int rows, int cols,
-                                  double min, double max,
-                                  YlcClosure callback) {
+                                 double *matrix_data, int rows, int cols,
+                                 double min, double max, YlcClosure callback) {
   _DoubleArray matrix = {(int32_t)matrix_desc, (int32_t)(matrix_desc >> 32),
                          matrix_data};
   if (!label || !matrix.data || rows <= 0 || cols <= 0 ||
       matrix.size < rows * cols || max <= min)
     return;
   __ylc_dup(matrix.data - matrix.offset);
-  item_list().push_back({Kind::Matrix, label, {}, {}, {}, {}, min, max, groups,
-                         callback, row_depth, -1, false, 0.f, false, 0.});
+  item_list().push_back({Kind::Matrix,
+                         label,
+                         {},
+                         {},
+                         {},
+                         {},
+                         min,
+                         max,
+                         groups,
+                         callback,
+                         row_depth,
+                         -1,
+                         false,
+                         0.f,
+                         false,
+                         0.});
   Item &item = item_list().back();
   item.flat_matrix = matrix;
   item.matrix_rows = rows;
@@ -2125,22 +2184,18 @@ extern "C" void ylc_imgui_matrix(const char *label, uint64_t matrix_desc,
 }
 
 extern "C" void ylc_imgui_markov(const char *label, uint64_t matrix_desc,
-                                   double *matrix_data,
-                                   int rows, int cols,
-                                   uint64_t choices_desc,
-                                   _String *choices_data,
-                                   uint64_t selected_desc,
-                                   int32_t *selected_data,
-                                   uint64_t dur_desc, double *dur_data,
-                                   uint64_t pitch_desc, double *pitch_data,
-                                   uint64_t vel_desc, double *vel_data,
-                                   uint64_t active_desc, int32_t *active_data,
-                                   YlcClosure callback) {
-  _DoubleArray matrix = {
-      (int32_t)matrix_desc, (int32_t)(matrix_desc >> 32),
-      matrix_data};
-  _StringArray choices = {
-      (int32_t)choices_desc, (int32_t)(choices_desc >> 32), choices_data};
+                                 double *matrix_data, int rows, int cols,
+                                 uint64_t choices_desc, _String *choices_data,
+                                 uint64_t selected_desc, int32_t *selected_data,
+                                 uint64_t dur_desc, double *dur_data,
+                                 uint64_t pitch_desc, double *pitch_data,
+                                 uint64_t vel_desc, double *vel_data,
+                                 uint64_t active_desc, int32_t *active_data,
+                                 YlcClosure callback) {
+  _DoubleArray matrix = {(int32_t)matrix_desc, (int32_t)(matrix_desc >> 32),
+                         matrix_data};
+  _StringArray choices = {(int32_t)choices_desc, (int32_t)(choices_desc >> 32),
+                          choices_data};
   int32_t selected_size = (int32_t)selected_desc;
   int32_t selected_offset = (int32_t)(selected_desc >> 32);
   _DoubleArray dur = {(int32_t)dur_desc, (int32_t)(dur_desc >> 32), dur_data};
@@ -2151,8 +2206,8 @@ extern "C" void ylc_imgui_markov(const char *label, uint64_t matrix_desc,
   int32_t active_offset = (int32_t)(active_desc >> 32);
   if (!label || !matrix.data || rows <= 0 || cols <= 0 ||
       matrix.size < rows * cols || !choices.data || choices.size <= 0 ||
-      !selected_data || selected_size < rows ||
-      !dur.data || !pitch.data || !vel.data || !active_data || active_size < 1)
+      !selected_data || selected_size < rows || !dur.data || !pitch.data ||
+      !vel.data || !active_data || active_size < 1)
     return;
   __ylc_dup(matrix.data - matrix.offset);
   __ylc_dup(choices.data - choices.offset);
@@ -2164,9 +2219,22 @@ extern "C" void ylc_imgui_markov(const char *label, uint64_t matrix_desc,
   markov_selection[label] = {selected_data, selected_size};
   markov_active[label] = {active_data, active_size};
   markov_controls[label] = {dur, pitch, vel};
-  item_list().push_back({Kind::Markov, label, {}, {}, choices, {}, 0.,
-                         1., groups, callback, row_depth, -1, false, 0.f,
-                         false, 0.});
+  item_list().push_back({Kind::Markov,
+                         label,
+                         {},
+                         {},
+                         choices,
+                         {},
+                         0.,
+                         1.,
+                         groups,
+                         callback,
+                         row_depth,
+                         -1,
+                         false,
+                         0.f,
+                         false,
+                         0.});
   Item &item = item_list().back();
   item.flat_matrix = matrix;
   item.matrix_rows = rows;
@@ -2180,34 +2248,45 @@ extern "C" void ylc_imgui_markov(const char *label, uint64_t matrix_desc,
 }
 
 extern "C" void ylc_imgui_dropdown(const char *label, uint64_t choices_desc,
-                                    _String *choices_data,
-                                    uint64_t selected_desc,
-                                    double *selected_data,
-                                    YlcClosure callback) {
-  _StringArray choices = {
-      (int32_t)choices_desc, (int32_t)(choices_desc >> 32), choices_data};
-  _DoubleArray selected = {
-      (int32_t)selected_desc, (int32_t)(selected_desc >> 32), selected_data};
+                                   _String *choices_data,
+                                   uint64_t selected_desc,
+                                   double *selected_data, YlcClosure callback) {
+  _StringArray choices = {(int32_t)choices_desc, (int32_t)(choices_desc >> 32),
+                          choices_data};
+  _DoubleArray selected = {(int32_t)selected_desc,
+                           (int32_t)(selected_desc >> 32), selected_data};
   if (!label || !choices.data || choices.size <= 0 || !selected.data ||
       selected.size <= 0)
     return;
   __ylc_dup(choices.data - choices.offset);
   __ylc_dup(selected.data - selected.offset);
-  item_list().push_back({Kind::Dropdown, label, selected, {}, choices, {}, 0.,
-                         choices.size - 1., groups, callback, row_depth, -1,
-                         false, 0.f, false, 0.});
+  item_list().push_back({Kind::Dropdown,
+                         label,
+                         selected,
+                         {},
+                         choices,
+                         {},
+                         0.,
+                         choices.size - 1.,
+                         groups,
+                         callback,
+                         row_depth,
+                         -1,
+                         false,
+                         0.f,
+                         false,
+                         0.});
 }
 
-extern "C" void ylc_imgui_dropdown_at(const char *label,
-                                        uint64_t choices_desc,
-                                        _String *choices_data,
-                                        uint64_t selected_desc,
-                                        double *selected_data, int32_t index,
-                                        YlcClosure callback) {
-  _StringArray choices = {
-      (int32_t)choices_desc, (int32_t)(choices_desc >> 32), choices_data};
-  _DoubleArray selected = {
-      (int32_t)selected_desc, (int32_t)(selected_desc >> 32), selected_data};
+extern "C" void ylc_imgui_dropdown_at(const char *label, uint64_t choices_desc,
+                                      _String *choices_data,
+                                      uint64_t selected_desc,
+                                      double *selected_data, int32_t index,
+                                      YlcClosure callback) {
+  _StringArray choices = {(int32_t)choices_desc, (int32_t)(choices_desc >> 32),
+                          choices_data};
+  _DoubleArray selected = {(int32_t)selected_desc,
+                           (int32_t)(selected_desc >> 32), selected_data};
   if (!label || !choices.data || choices.size <= 0 || !selected.data ||
       index < 0 || index >= selected.size)
     return;
@@ -2216,38 +2295,65 @@ extern "C" void ylc_imgui_dropdown_at(const char *label,
   selected.data += index;
   selected.size = 1;
   selected.offset = 0;
-  item_list().push_back({Kind::Dropdown, label, selected, {}, choices, {}, 0.,
-                         choices.size - 1., groups, callback, row_depth, -1,
-                         false, 0.f, false, 0.});
+  item_list().push_back({Kind::Dropdown,
+                         label,
+                         selected,
+                         {},
+                         choices,
+                         {},
+                         0.,
+                         choices.size - 1.,
+                         groups,
+                         callback,
+                         row_depth,
+                         -1,
+                         false,
+                         0.f,
+                         false,
+                         0.});
 }
 
 extern "C" void ylc_imgui_envelope(const char *label, _DoubleArray data,
-                                    double min, double max,
-                                    YlcClosure callback) {
+                                   double min, double max,
+                                   YlcClosure callback) {
   add(Kind::Envelope, label, data, min, max, callback);
 }
 
 extern "C" void ylc_imgui_adshr(const char *label, _DoubleArray data,
-                                 YlcClosure callback) {
+                                YlcClosure callback) {
   if (!label || !data.data || data.size < 8)
     return;
   add(Kind::ADSR, label, data, 0., 1., callback);
 }
 
 extern "C" void ylc_imgui_adshr_values(const char *label, _DoubleArray data,
-                                        YlcClosure callback) {
+                                       YlcClosure callback) {
   if (!label || !data.data || data.size < 8)
     return;
   add(Kind::ADSRValues, label, data, 0., 1., callback);
 }
 
-extern "C" void ylc_imgui_dynamic_envelope(
-    const char *label, _ListArray list, double min, double max,
-    YlcClosure callback) {
+extern "C" void ylc_imgui_dynamic_envelope(const char *label, _ListArray list,
+                                           double min, double max,
+                                           YlcClosure callback) {
   if (!label || !list.data || list.size <= 0 || max <= min)
     return;
-  item_list().push_back({Kind::DynamicEnvelope, label, {}, {}, {}, list, min, max,
-                         groups, callback, row_depth, -1, false, 0.f, false, 0.});
+  item_list().push_back({Kind::DynamicEnvelope,
+                         label,
+                         {},
+                         {},
+                         {},
+                         list,
+                         min,
+                         max,
+                         groups,
+                         callback,
+                         row_depth,
+                         -1,
+                         false,
+                         0.f,
+                         false,
+                         0.});
 }
 
 extern "C" void ylc_imgui_group(const char *label, YlcClosure build) {
@@ -2291,7 +2397,7 @@ void build_items(YlcClosure build, std::vector<Item> &target) {
 }
 
 extern "C" void ylc_imgui_monitor_window(const char *title, int width,
-                                           int height, YlcClosure build) {
+                                         int height, YlcClosure build) {
   WindowSpec spec;
   spec.title = title ? title : "Monitoring";
   spec.width = width;
@@ -2306,18 +2412,21 @@ extern "C" void ylc_imgui_row(YlcClosure build) {
   row_depth--;
 }
 
-extern "C" void ylc_imgui_column(YlcClosure build) {
-  call(build);
-}
+extern "C" void ylc_imgui_column(YlcClosure build) { call(build); }
 
 void imgui_loop(YlcHostTickFn tick, void *tick_ctx) {
-  if (!main_window_registered || !SDL_Init(SDL_INIT_VIDEO))
+  if (!main_window_registered)
     return;
 
-  SDL_Window *window = SDL_CreateWindow(main_window.title.c_str(),
-                                        main_window.width, main_window.height,
-                                        SDL_WINDOW_RESIZABLE);
-  SDL_Renderer *renderer = window ? SDL_CreateRenderer(window, nullptr) : nullptr;
+  SDL_SetHint(SDL_HINT_APP_ID, app_id);
+  if (!SDL_Init(SDL_INIT_VIDEO))
+    return;
+
+  SDL_Window *window =
+      SDL_CreateWindow(main_window.title.c_str(), main_window.width,
+                       main_window.height, SDL_WINDOW_RESIZABLE);
+  SDL_Renderer *renderer =
+      window ? SDL_CreateRenderer(window, nullptr) : nullptr;
   if (!window || !renderer)
     return;
 
@@ -2348,9 +2457,9 @@ void imgui_loop(YlcHostTickFn tick, void *tick_ctx) {
 
       ImGui::SetNextWindowPos(ImVec2(column_x, column_y - scroll),
                               ImGuiCond_Always);
-      ImGui::SetNextWindowSize(ImVec2((float)main_window.width,
-                                     (float)main_window.height),
-                               ImGuiCond_FirstUseEver);
+      ImGui::SetNextWindowSize(
+          ImVec2((float)main_window.width, (float)main_window.height),
+          ImGuiCond_FirstUseEver);
       bool main_visible = ImGui::Begin(main_window.title.c_str());
       if (main_visible)
         draw_main_items();
@@ -2360,8 +2469,9 @@ void imgui_loop(YlcHostTickFn tick, void *tick_ctx) {
       for (WindowSpec &extra : extra_windows) {
         ImGui::SetNextWindowPos(ImVec2(column_x, column_y - scroll),
                                 ImGuiCond_Always);
-        ImGui::SetNextWindowSize(ImVec2((float)extra.width, (float)extra.height),
-                                 ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowSize(
+            ImVec2((float)extra.width, (float)extra.height),
+            ImGuiCond_FirstUseEver);
         bool extra_visible = ImGui::Begin(extra.title.c_str());
         if (extra_visible)
           draw_items(extra.items);
@@ -2369,8 +2479,8 @@ void imgui_loop(YlcHostTickFn tick, void *tick_ctx) {
         ImGui::End();
       }
       float content_height = column_y + 8.f;
-      float max_scroll = std::max(
-          0.f, content_height - ImGui::GetMainViewport()->WorkSize.y);
+      float max_scroll =
+          std::max(0.f, content_height - ImGui::GetMainViewport()->WorkSize.y);
       if (ImGui::GetIO().MouseWheel != 0.f && max_scroll > 0.f &&
           !signal_wheel_consumed)
         stack_scroll = std::max(
@@ -2378,9 +2488,9 @@ void imgui_loop(YlcHostTickFn tick, void *tick_ctx) {
                           stack_scroll - ImGui::GetIO().MouseWheel * 48.f));
       draw_stack_scrollbar(content_height);
     } else {
-      ImGui::SetNextWindowSize(ImVec2((float)main_window.width,
-                                     (float)main_window.height),
-                               ImGuiCond_FirstUseEver);
+      ImGui::SetNextWindowSize(
+          ImVec2((float)main_window.width, (float)main_window.height),
+          ImGuiCond_FirstUseEver);
       bool main_visible = ImGui::Begin(main_window.title.c_str());
       keep_window_visible();
       if (main_visible)
@@ -2388,8 +2498,9 @@ void imgui_loop(YlcHostTickFn tick, void *tick_ctx) {
       ImGui::End();
 
       for (WindowSpec &extra : extra_windows) {
-        ImGui::SetNextWindowSize(ImVec2((float)extra.width, (float)extra.height),
-                                 ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowSize(
+            ImVec2((float)extra.width, (float)extra.height),
+            ImGuiCond_FirstUseEver);
         bool extra_visible = ImGui::Begin(extra.title.c_str());
         if (extra_visible)
           draw_items(extra.items);
@@ -2418,7 +2529,7 @@ void imgui_loop(YlcHostTickFn tick, void *tick_ctx) {
 }
 
 extern "C" void ylc_imgui_open(const char *title, int width, int height,
-                                YlcClosure build) {
+                               YlcClosure build) {
   main_window.title = title ? title : "YLC";
   main_window.width = width;
   main_window.height = height;
