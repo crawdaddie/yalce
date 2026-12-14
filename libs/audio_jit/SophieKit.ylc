@@ -276,20 +276,22 @@ let Sophie = module () ->
       + 0.047 * sin_osc (6.012 * pitch);
     let edge = 0.059 * sin_osc (6.96 * pitch) + 0.028 * sin_osc (9.02 * pitch)
       + 0.026 * sin_osc (10.03 * pitch);
-    let pick = fm_op (7.13 * hz) (0.9 * sin_osc (3.61 * hz));
+    let pick = fm_op (8.02 * pitch) ((0.18 + 0.60 * decay 0.020 hit) * sin_osc (3.01 * pitch));
     let gate = rect length hit |> asr 0.001 1. 0.022 |> kill_on_end;
     # In the chorus the octave and the bright string modes sit on opposite sides.
-    let bright = wire * decay (1. / 7.) hit + edge * decay (1. / 21.) hit
-      + 0.16 * pick * decay (1. / 230.) hit;
-    level * 1.12 * gate * (pan 2 body_pan body + pan 2 (1. - body_pan) bright)
+    let bright = 1.10 * wire * decay (1. / 7.) hit + 1.35 * edge * decay (1. / 16.) hit
+      + 0.10 * pick * decay 0.044 hit;
+    level * 1.04 * gate * (pan 2 body_pan body + pan 2 (1. - body_pan) bright)
   ;;
 
   # B returns with the same pitches voiced as a driven bass.
   let bass_hook = @Audio fn hz length level ->
     let hit = trig 0.;
     let gate = rect length hit |> asr 0.003 1. 0.026 |> kill_on_end;
-    let buzz = saw_osc hz |> Filter.lpf (280. + 1800. * decay (1. / 16.) hit) 1.1;
-    level * gate * Math.tanh (1.4 * sin_osc hz + 1.7 * buzz)
+    let attack = decay 0.070 hit;
+    let buzz = saw_osc hz |> Filter.lpf (430. + 3400. * attack) 1.05;
+    let rasp = fm_op (19. * hz) ((0.4 + 1.9 * attack) * sin_osc (7. * hz));
+    level * gate * Math.tanh (1.4 * sin_osc hz + 1.7 * buzz + 0.32 * attack * rasp)
   ;;
 
   # The eighth harmonic shimmers above the octave as both pitches drift together.
@@ -312,13 +314,13 @@ let Sophie = module () ->
     let spread = 1.021;
     let left = saw_osc (pitch / spread) + 0.65 * saw_osc (2.012 * pitch);
     let right = saw_osc (pitch * spread) + 0.65 * saw_osc (1.988 * pitch);
-    let cutoff = 1250. + 2600. * attack;
-    let l = left |> Filter.hpf 145. 0.7 |> Filter.lpf cutoff 0.85;
-    let r = right |> Filter.hpf 145. 0.7 |> Filter.lpf cutoff 0.85;
+    let cutoff = 1550. + 4200. * attack;
+    let l = Math.tanh (1.6 * left) |> Filter.hpf 145. 0.7 |> Filter.lpf cutoff 0.95;
+    let r = Math.tanh (1.6 * right) |> Filter.hpf 145. 0.7 |> Filter.lpf cutoff 0.95;
     let swarm = pan 2 0.12 l + pan 2 0.88 r;
     let sub = pan 2 0.5 (sin_osc hz);
     let gate = rect length hit |> asr 0.004 1. 0.032 |> kill_on_end;
-    level * gate * (0.87 * sub + 0.63 * swarm)
+    level * gate * (0.74 * sub + 0.57 * swarm)
   ;;
 
   # Ponyboy voices
