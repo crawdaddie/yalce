@@ -1,0 +1,100 @@
+open libs/audio_jit/SophieKit;
+import Tracker;
+import Sampler;
+import libs/audio_jit/SF;
+import std/Arrays;
+
+let bpm = 84.;
+let tick = 60. / bpm / 8.;
+
+let param = fn params key fallback ->
+  let value = [|fallback|];
+  for i = 0 .. array_size params in (
+    let (name, n) = params[i];
+    if name == key then value[0] := n
+  );
+  value[0]
+;;
+
+# Plate and slam presets keep the inharmonic frequency pairs together.
+let plates = [|(829., 2.), (2630., 0.557), (1046.5, 2.), (1568., 1.5), (1396.9, 2.)|];
+let slams = [|(683., 583.), (1356., 800.), (1397., 800.)|];
+
+# Source start and length in tracker steps. The stem leads its first downbeat by 30 ms.
+let vocal_ranges = [|
+  (0, 32), (288, 32), (256, 32), (352, 32), (376, 8), (328, 8),
+  (128, 128), (384, 32), (96, 32), (64, 32), (32, 32), (272, 16)
+|];
+
+let vocals = Arrays.map (fn (start, steps) ->
+  let begin = 0.030 + Double start * tick;
+  let length = Double steps * tick;
+  let buffer = SF.load_ref_sel_opt "~/Downloads/HARD acapella.mp3" begin (begin + length);
+  (buffer, length)
+) vocal_ranges;
+
+let play_hit = fn ctx dur note instr params ->
+  let get = param params;
+  let tuning = get 't' 0;
+  let hz = midi_freq (Double note);
+  let length = Double (get 'l' 0) * tick;
+  let gate = if length > 0. then length else dur;
+  let pan = Double (get 'p' 50) / 100.;
+  let level = Double (get 'v' 100) / 100.;
+  match instr with
+  | 0 -> (Sophie.hard_kick (Double (get 't' 39)) (gate - 0.009) |> play_node; ())
+  | 1 -> (Sophie.hard_snare 0.94 (0.92 + 0.055 * Double tuning) |> play_node; ())
+  | 2 -> (
+    let (rim, plate) = slams[tuning % array_size slams];
+    Sophie.verse_slam rim plate |> play_node; ()
+  )
+  | 3 -> (
+    let (root, ratio) = plates[tuning % array_size plates];
+    Sophie.metal_plate root ratio |> play_node; ()
+  )
+  | 4 -> (Sophie.hat (0.5 * level) |> play_node; ())
+  | 5 -> (Sophie.whip pan |> play_node; ())
+  | 6 -> (
+    let root = Math.floor (hz + 0.5) + Double (get 'u' 0 - get 'b' 0);
+    Sophie.bent_tom root pan |> play_node; ()
+  )
+  | 7 -> (Sophie.pluck hz gate level pan |> play_node; ())
+  | 8 -> (Sophie.bass_hook hz gate level |> play_node; ())
+  | 9 -> (Sophie.twinkle hz gate level |> play_node; ())
+  | 10 -> (Sophie.hoover hz gate level |> play_node; ())
+  | 11 -> (
+    let slice = get 's' 0;
+    if slice < array_size vocals then (
+      let (sample, duration) = vocals[slice];
+      match sample with
+      | Some buffer -> (Sampler.shaped_stereo buffer duration 1. 0. level 0.001 0. 1. 0.002 |> play_node; ())
+      | None -> print "could not load HARD acapella slice\n"
+    ) else ()
+  )
+  | _ -> ()
+;;
+
+let hard = fn sections: (Array of (Array of (Int, Tracker.Atom))) ->
+  yield 0.016;
+  for i = 0 .. array_size sections in (
+    let section = sections[i];
+    if array_size section > 0 then (
+      let ctx = (bpm: bpm, spl: tick, logical_time: 0., plist: []);
+      yield (Tracker.pattern_cor_ctx ctx 0 section |> cor_map (Tracker.handle_ev_ctx play_hit));
+      ()
+    )
+  );
+  yield 0.064
+;;
+
+let open_file = extern fn String -> String -> Option of Ptr;
+let read_bytes = extern fn Ptr -> String;
+let fclose = extern fn Ptr -> ();
+match open_file "./HARD.csv" "rb" with
+| Some fd -> (
+  let sections = read_bytes fd |> Tracker.CSV.split_pats |> Arrays.map Tracker.parse_pattern;
+  fclose fd;
+  hard sections |> play_pattern 0.;
+  ()
+)
+| None -> print "could not open HARD.csv\n"

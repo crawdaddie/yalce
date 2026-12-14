@@ -200,9 +200,7 @@ let euclid_dur_from = fn pulses steps rotation index step_dur ->
 
 let euclid_dur = fn pulses steps rotation step_dur ->
   let active = if pulses > steps then steps else pulses;
-
-  yield euclid_dur_from active steps rotation 0 step_dur;
-  ()
+  yield euclid_dur_from active steps rotation 0 step_dur
 ;;
 
 

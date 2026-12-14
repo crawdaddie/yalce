@@ -1,0 +1,405 @@
+# MIT, see Sophie.LICENSE. Adapted from mestela/schwung-sophie, abd132d.
+open DSP;
+import std/Math;
+
+let Sophie = module () ->
+  let fuse = 0.;
+  let stack = 1.;
+  let split = 2.;
+  let shard = 3.;
+  let pipe = 4.;
+  let boom = 5.;
+  let raw = 0.;
+  let smooth = 1.;
+  let output_gain = 0.24;
+  let tau = 2. * Math.PI;
+
+  let unit = fn percent -> Math.clamp 0. 1. (percent * 0.01);;
+  let clip = fn x -> x / (1. + Math.max x (0. - x));;
+
+  # Advance before sampling, as in the original operators.
+  let phase = @Audio fn hz ->
+    let cycles = phasor hz + hz * spf;
+    tau * (cycles - Math.floor cycles)
+  ;;
+
+  let topology = fn model kick c sub upper detuned m1 m2 m3 index color metal fb bright noise ->
+    if kick then (
+      let body = Math.sin c;
+      let folded = Math.sin (body * (1. + color * 2.2));
+      let texture = Math.sin (c + m2 * (0.18 + fb * 1.35));
+      let extra = if model == stack then 0.16 * Math.sin (upper + m1 * (0.4 + metal * 2.))
+        else if model == split then 0.14 * Math.sin (sub - m2 * (0.3 + metal * 1.5))
+        else if model == shard then 0.12 * Math.sin (Math.floor (c / tau * 24.) * tau / 24. + m1 * (0.5 + metal * 2.))
+        else 0.;
+      body * (0.86 - color * 0.08) + folded * (0.14 + color * 0.08)
+        + texture * metal * 0.18 * bright + noise * (0.012 + metal * 0.035) + extra
+    ) else if model == stack then
+      0.56 * (Math.sin (c + index * 0.62 * m1)
+        + 0.55 * Math.sin (sub + index * 0.35 * m2)
+        + 0.32 * Math.sin (upper + index * 0.22 * m3))
+    else if model == split then
+      0.62 * Math.sin (c + index * m1) + 0.38 * Math.sin (detuned - index * 0.71 * m2) + 0.18 * m3
+    else if model == shard then
+      Math.sin (Math.floor (c / tau * 32.) * tau / 32. + index * 0.55 * m1) * (0.85 - metal * 0.25)
+        + noise * metal * 0.42 * bright
+    else if model == pipe then (
+      let body = Math.sin (c + index * m1);
+      let mix = 0.3125 + metal * 0.5 + bright * 0.125;
+      body * (1. - mix + mix * m1) * 1.25
+    ) else if model == boom then (
+      let edge = 0.0625 + metal * bright * 0.5;
+      Math.sin c * (1. - edge) + Math.sin (c + index * m1) * edge
+    ) else Math.sin (c + index * (m2 * 0.72 + m1 * 0.28))
+  ;;
+
+  # Note is MIDI pitch; only note 36 uses the legacy kick topology.
+  let operators = @Audio fn model note tune color metal feedback sweep_pct metal_ms mode t ->
+    let kick = note == 36. && model < pipe;
+    let pitch = Math.exp ((0. - t) / (if kick then 0.075 else 0.028));
+    let shaped = metal_ms > 0. || model >= pipe;
+    let brightness = if shaped then Math.exp ((0. - t) /
+      (if metal_ms > 0. then Math.clamp 5. 2000. metal_ms * 0.001 else 0.135)) else pitch;
+    let base = Math.clamp 20. 10000. (440. * Math.pow 2. ((note - 69. + Math.clamp -24. 24. tune) / 12.));
+    let hz = Math.clamp 18. 18000. (base * Math.pow 2.
+      (Math.clamp -100. 100. sweep_pct * 0.01 * (if kick then 2.5 else 4.5) * pitch));
+    let r1 = if model == pipe then 1.31 + color * 6.
+      else if model == boom then 0.6 + color * 4.2 else 0.47 + color * color * 7.6;
+
+    let state = [|0., 0.|];
+    let fb = if mode == smooth then feedback * feedback else feedback;
+    let c = phase hz;
+    let m1 = Math.sin (phase (hz * r1) + state[0] * fb * (2. + metal * 10.));
+    let hit = trig 0.;
+    let m2 = Math.sin (phase (hz * (1.31 + color * 11.17)) + rand_trig -0.12 0.12 hit + m1 * metal * 2.5);
+    let m3 = Math.sin (phase (hz * (2.07 + (1. - color) * 15.73)) + rand_trig -0.08 0.08 hit);
+    let depth = metal * metal * (2. + 24. * (0.25 + brightness * 0.75));
+    let index = if mode == smooth then Math.min depth
+      (Math.max 100. (0.45 / spf - hz) / Math.max 1. (hz * r1 * (1. + metal * 2.5))) else depth;
+
+    let sub_ratio = if kick then 0.503 else 0.501;
+    let upper_ratio = if kick then 2.01 else 1.997;
+    let sub = if mode == smooth then phase (hz * sub_ratio) else c * sub_ratio;
+    let upper = if mode == smooth then phase (hz * upper_ratio) else c * upper_ratio;
+    let detuned = if mode == smooth then phase (hz * 1.003) else c * 1.003;
+    let noise = state[1] + (white () - state[1]) * (if kick then 0.32 else 0.02 + color * 0.35);
+    state[1] := noise;
+    let out = topology model kick c sub upper detuned m1 m2 m3 index color metal fb
+      (if shaped then brightness else 1.) (if kick then noise * pitch else noise);
+    let next = clip (out * 1.4);
+    state[0] := (if mode == smooth then next + (state[0] - next) * Math.pow 0.875 (24000. * spf) else next);
+    out
+  ;;
+
+  let crusher = @Audio fn amount x ->
+    let count = 1. + Math.floor (amount * amount * 31.);
+    let levels = Math.pow 2. (15. - amount * 12.);
+    let state = [|0., 0.|];
+    let refresh = state[0] <= 0.;
+    let held = if refresh then x else state[1];
+    state[1] := held;
+    state[0] := (if refresh then count else state[0]) - 1.;
+    if amount < 0.005 then x else Math.floor (held * levels + 0.5) / levels
+  ;;
+
+  let distort = fn drive x ->
+    let hot = Math.max 0. (2. * drive - 1.);
+    let units = if drive <= 0.5 then drive * 100. else 50. + 250. * Math.pow hot 1.5;
+    let gain = 1. + units * 0.075;
+    let norm = clip gain;
+    clip (x * gain) / (norm + (1. - norm) * 0.72 * hot)
+  ;;
+
+  # Per-hit damped feedback delay; read the wet tap before writing feedback.
+  let ring = @Audio fn ms feedback mix tone dry ->
+    let wet = [|0.|];
+    let samples = Math.clamp 0.5 30. ms * 0.001 / spf;
+    delay_proc (fn w buf x ->
+      let tap = tabread_samp buf (Double w - samples);
+      let damped = wet[0] + (0.02 + 0.98 * unit tone) * (tap - wet[0]);
+      wet[0] := damped;
+      Math.clamp -1. 1. (x + damped * Math.min 0.95 (unit feedback))
+    ) (delay_line 0.031) dry;
+    dry + unit mix * (wet[0] - dry)
+  ;;
+
+  # Filter modes in preset order: low, high, notch, DJ sweep, band.
+  let filter = @Audio fn kind cutoff resonance x ->
+    let pos = unit cutoff;
+    let f = Math.clamp 0.001 0.95 (2. * Math.sin (Math.PI * 40. * Math.pow 400. pos * spf));
+    let state = [|0., 0.|];
+    let low = state[0] + f * state[1];
+    let high = x - low - (1. - unit resonance * 0.9) * state[1];
+    let band = state[1] + f * high;
+    state[0] := low;
+    state[1] := band;
+    if kind == 1. then high else if kind == 2. then high + low
+      else if kind == 4. then band else if kind == 3. then
+        (if pos < 0.5 then low + 2. * pos * (band - low)
+         else band + (2. * pos - 1.) * (high - band))
+      else low
+  ;;
+
+  # One node per hit. Decay in seconds, velocity 0..1, panel controls in percent.
+  let voice = @Audio fn model note tune color metal fb sweep_pct seconds crush drive metal_ms mode level velocity ->
+    let dur = Math.clamp 0.03 4. seconds;
+    let t = sweep 1. 0. + spf;
+    let amp = Math.pow 0.00012 (t / dur) * (1. - Math.pow 0.915 (t / spf));
+    let gate = rect dur (trig 0.) |> asr 0. 1. 0. |> kill_on_end;
+    operators model note tune (unit color) (unit metal) (unit fb) sweep_pct metal_ms mode t
+      |> (*) (amp * unit level)
+      |> crusher (unit crush)
+      |> distort (unit drive)
+      |> (*) (gate * Math.clamp 0. 1. velocity)
+  ;;
+
+  # Factory hits use raw feedback, full level, bypassed ring and open lowpass.
+  let hit = @Audio fn model note tune color metal fb sweep_pct seconds crush drive velocity ->
+    voice model note tune color metal fb sweep_pct seconds crush drive 0. raw 100. velocity
+      |> filter 0. 100. 0.
+      |> (*) output_gain
+  ;;
+  let kick = @Audio fn velocity -> hit fuse 36. -5. 24. 8. 6. 55. 0.28 0. 58. velocity;;
+  let rim = @Audio fn velocity -> hit shard 37. 0. 76. 72. 34. 16. 0.09 48. 58. velocity;;
+  let snare = @Audio fn velocity -> hit shard 38. 0. 52. 76. 18. 28. 0.24 30. 52. velocity;;
+  let clap = @Audio fn velocity -> hit split 39. 0. 84. 88. 42. -8. 0.19 56. 68. velocity;;
+  let snare2 = @Audio fn velocity -> hit stack 40. 0. 63. 82. 28. 24. 0.18 38. 58. velocity;;
+  let low_tom = @Audio fn velocity -> hit fuse 41. 0. 24. 44. 16. 58. 0.42 8. 48. velocity;;
+  let closed_hat = @Audio fn velocity -> hit shard 42. 0. 94. 98. 58. 0. 0.055 52. 62. velocity;;
+  let floor_tom = @Audio fn velocity -> hit fuse 43. 0. 31. 48. 20. 54. 0.47 10. 50. velocity;;
+  let pedal_hat = @Audio fn velocity -> hit shard 44. 0. 88. 94. 50. 2. 0.10 46. 58. velocity;;
+  let mid_tom = @Audio fn velocity -> hit fuse 45. 0. 38. 52. 22. 48. 0.36 12. 52. velocity;;
+  let open_hat = @Audio fn velocity -> hit shard 46. 0. 91. 96. 62. -4. 0.48 42. 60. velocity;;
+  let low_mid_tom = @Audio fn velocity -> hit fuse 47. 0. 45. 56. 25. 44. 0.31 14. 54. velocity;;
+  let high_mid_tom = @Audio fn velocity -> hit fuse 48. 0. 51. 60. 28. 40. 0.27 16. 56. velocity;;
+  let crash = @Audio fn velocity -> hit stack 49. 0. 78. 92. 72. -12. 1.65 28. 54. velocity;;
+  let high_tom = @Audio fn velocity -> hit fuse 50. 0. 58. 64. 30. 36. 0.23 18. 58. velocity;;
+  let ride = @Audio fn velocity -> hit split 51. 0. 69. 86. 66. -6. 1.15 22. 52. velocity;;
+
+  # HARD voices
+  let drum_gain = 0.65;
+
+  # The fast pitch drop exposes a second, slower fall in the tail.
+  let hard_kick = @Audio fn root length ->
+    let hit = trig 0.;
+    let pitch = root + 12. * decay (1. / 2.4) hit + 145. * decay (1. / 35.) hit;
+    let body = sin_osc pitch;
+    let shell = Math.tanh (2.1 * body);
+    let gate = rect length hit |> asr 0.002 1. 0.009 |> kill_on_end;
+    drum_gain * 0.66 * gate * shell * decay (1. / 1.6) hit
+  ;;
+
+  # The low snare falls into an 82 Hz body under several ringing metal modes.
+  let hard_snare = @Audio fn velocity tuning ->
+    let hit = trig 0.;
+    let drop = decay (1. / 48.) hit;
+    let body = sin_osc (82. + 300. * drop) * decay (1. / 7.) hit;
+    let ring = fm_op ((708. + 230. * drop) * tuning) (0.46 * sin_osc 107.)
+      + 0.55 * sin_osc ((895. + 110. * drop) * tuning) + 0.37 * sin_osc (1431. * tuning);
+    let air = white () |> Filter.bpf 2600. 0.7;
+    let gate = rect 0.48 hit |> asr 0.002 1. 0.018 |> kill_on_end;
+    drum_gain * velocity * gate * (0.40 * body + 0.21 * ring * decay (1. / 7.5) hit
+      + 0.24 * air * decay (1. / 27.) hit)
+  ;;
+
+  # The verse alternates a bright steel strike and a lower, buckling plate.
+  let verse_slam = @Audio fn rim plate ->
+    let hit = trig 0.;
+    let strike = decay (1. / 50.) hit;
+    let tail = decay (1. / 5.5) hit;
+    let body = sin_osc (82. + 270. * strike);
+    let edge = fm_op (rim * (1. - 0.035 * strike))
+      ((0.12 + 1.6 * strike) * sin_osc (0.63 * rim));
+    # The low strike has closely spaced modes above the plate that settle into one ring.
+    let bend = decay (1. / 18.) hit;
+    let shell = if rim < 1000. then
+      fm_op (plate + 211. + 62. * bend) ((0.014 + 0.65 * bend) * sin_osc 32.)
+      + 0.58 * sin_osc (plate + 26.) + 0.34 * sin_osc (plate + 337.) * decay (1. / 14.) hit
+      else sin_osc (plate + 205. * bend);
+    let chatter = white () |> Filter.bpf (3200. + 3500. * strike) 0.85;
+    let gate = rect 0.49 hit |> asr 0.001 1. 0.015 |> kill_on_end;
+    drum_gain * gate * (0.41 * body * tail + 0.25 * edge * decay (1. / 8.) hit
+      + 0.25 * shell * tail + 0.48 * chatter * decay (1. / 17.) hit)
+  ;;
+
+  # The two higher backbeats ring at different pitches as the kick register changes.
+  let metal_plate = @Audio fn hz ratio ->
+    let hit = trig 0.;
+    let attack = decay (1. / 25.) hit;
+    let attack_tone = fm_op (hz * (1. + 0.06 * attack))
+      (0.9 * attack * sin_osc (hz * ratio));
+    let ring = sin_osc (hz * ratio) + 0.38 * sin_osc (hz * 1.93);
+    let gate = rect 0.48 hit |> asr 0.001 1. 0.018 |> kill_on_end;
+    drum_gain * gate * (0.24 * attack_tone * decay (1. / 6.5) hit + 0.18 * ring * decay (1. / 8.) hit)
+  ;;
+
+  let hat = @Audio fn velocity ->
+    let hit = trig 0.;
+    let air = white () |> Filter.hpf 7150. 0.65;
+    let gate = rect 0.073 hit |> asr 0.001 1. 0.006 |> kill_on_end;
+    drum_gain * velocity * air * gate * decay (1. / 53.) hit
+  ;;
+
+  # A rising swish breaks into a short crack. Its reflection crosses the stereo field.
+  let whip = @Audio fn side ->
+    let hit = trig 0.;
+    let t = sweep 1. 0.;
+    let swish_time = 0.021;
+    let rise = Math.min 1. (t / swish_time);
+    let hold = rect swish_time hit;
+    let fall = hold + decay (1. / 44.) (1. - hold);
+    let swish = white () |> Filter.bpf (1500. + 5500. * rise * fall) 0.95;
+    let snap = fm_op (1700. + 1600. * fall) (1.3 * sin_osc 1117.);
+    let dry = (0.50 * swish + 0.13 * snap * fall) * rise * rise * fall;
+    let gate = rect 0.19 hit |> asr 0.001 1. 0.008 |> kill_on_end;
+    drum_gain * gate * (pan 2 side dry + pan 2 (1. - side) (0.19 * delay 0.026 0.03 dry))
+  ;;
+
+  # The head bends down while an inharmonic rim dies away.
+  let bent_tom = @Audio fn root side ->
+    let hit = trig 0.;
+    let bend = decay (1. / 29.) hit;
+    let hz = root * (1. + 0.85 * bend);
+    let head = fm_op hz ((0.09 + 0.63 * bend) * sin_osc (1.58 * hz));
+    let rim = sin_osc (2.43 * hz) * decay (1. / 28.) hit;
+    let gate = rect 0.32 hit |> asr 0.002 1. 0.014 |> kill_on_end;
+    pan 2 side (drum_gain * gate * decay (1. / 9.) hit * (0.33 * head + 0.12 * rim))
+  ;;
+
+  # The octave rings loudest. The pick and upper string modes die away first.
+  let pluck = @Audio fn hz length level body_pan ->
+    let hit = trig 0.;
+    let pitch = hz * (0.996 + 0.012 * decay (1. / 75.) hit);
+    let octave = 0.17 * sin_osc (2. * pitch) + 0.055 * sin_osc (2.007 * pitch);
+    let body = (0.046 * sin_osc pitch + octave) * decay (1. / 5.8) hit;
+    let wire = 0.087 * sin_osc (2.978 * pitch) + 0.094 * sin_osc (4.008 * pitch)
+      + 0.047 * sin_osc (6.012 * pitch);
+    let edge = 0.059 * sin_osc (6.96 * pitch) + 0.028 * sin_osc (9.02 * pitch)
+      + 0.026 * sin_osc (10.03 * pitch);
+    let pick = fm_op (7.13 * hz) (0.9 * sin_osc (3.61 * hz));
+    let gate = rect length hit |> asr 0.001 1. 0.022 |> kill_on_end;
+    # In the chorus the octave and the bright string modes sit on opposite sides.
+    let bright = wire * decay (1. / 7.) hit + edge * decay (1. / 21.) hit
+      + 0.16 * pick * decay (1. / 230.) hit;
+    level * 1.12 * gate * (pan 2 body_pan body + pan 2 (1. - body_pan) bright)
+  ;;
+
+  # B returns with the same pitches voiced as a driven bass.
+  let bass_hook = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let gate = rect length hit |> asr 0.003 1. 0.026 |> kill_on_end;
+    let buzz = saw_osc hz |> Filter.lpf (280. + 1800. * decay (1. / 16.) hit) 1.1;
+    level * gate * Math.tanh (1.4 * sin_osc hz + 1.7 * buzz)
+  ;;
+
+  # The eighth harmonic shimmers above the octave as both pitches drift together.
+  let twinkle = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch = hz * (1. + 0.0045 * sin_osc 5.6);
+    let root = sin_osc pitch * decay (1. / 5.) hit;
+    let glass = (sin_osc (2. * pitch) + 0.24 * sin_osc (2.006 * pitch)) * decay (1. / 5.) hit;
+    let shimmer = sin_osc (8. * pitch) * decay (1. / 5.5) hit;
+    let headroom = Math.clamp 0. 1. ((0.5 - 8. * hz * spf) / 0.05);
+    let gate = rect length hit |> asr 0.003 1. 0.055 |> kill_on_end;
+    level * gate * (0.135 * root + 0.279 * glass + 0.198 * headroom * shimmer)
+  ;;
+
+  # Keep the sub centered while the detuned saw pairs beat across the stereo field.
+  let hoover = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let attack = decay (1. / 12.) hit;
+    let pitch = hz * (1. + 0.045 * attack);
+    let spread = 1.021;
+    let left = saw_osc (pitch / spread) + 0.65 * saw_osc (2.012 * pitch);
+    let right = saw_osc (pitch * spread) + 0.65 * saw_osc (1.988 * pitch);
+    let cutoff = 1250. + 2600. * attack;
+    let l = left |> Filter.hpf 145. 0.7 |> Filter.lpf cutoff 0.85;
+    let r = right |> Filter.hpf 145. 0.7 |> Filter.lpf cutoff 0.85;
+    let swarm = pan 2 0.12 l + pan 2 0.88 r;
+    let sub = pan 2 0.5 (sin_osc hz);
+    let gate = rect length hit |> asr 0.004 1. 0.032 |> kill_on_end;
+    level * gate * (0.87 * sub + 0.63 * swarm)
+  ;;
+
+  # Ponyboy voices
+  # The sub gets louder as it falls. A retrigger interrupts the fall.
+  let stomp = @Audio fn length sweep_hz ->
+    let t = sweep 1. 0.;
+    let drop = Math.exp (-15. * t);
+    let pitch = 40. + sweep_hz * drop;
+    let body = sin_osc pitch;
+    let dirt = Math.tanh (3.4 * body + 1.1 * drop * white ())
+      |> Filter.hpf 85. 0.65
+      |> Filter.lpf (280. + 2200. * drop) 0.75;
+    let gate = rect length (trig 0.) |> asr 0.002 1. 0.008 |> kill_on_end;
+    gate * (body * (0.68 - 0.37 * drop) + dirt * 0.19)
+  ;;
+
+  # Two resonances open upwards into the hole at the end of each bass phrase.
+  let hinge = @Audio fn shift length ->
+    let t = sweep 1. 0.;
+    let rise = 1. - Math.exp (-13. * t);
+    let hz = shift * (422. + 142. * rise);
+    let scrape = (1. - rise) * (3.4 + 1.5 * sin_osc 28.);
+    let reed = fm_op hz (scrape * sin_osc (hz * 1.89));
+    let steel = reed + 0.36 * sin_osc (hz * 1.89) + 0.3 * sin_osc (hz * 0.92);
+    let gate = rect length (trig 0.) |> asr 0.012 1. 0.044 |> kill_on_end;
+    steel * gate * (0.21 + 0.18 * rise)
+  ;;
+
+  let crack = @Audio fn velocity ->
+    let t = sweep 1. 0.;
+    let snap = white () |> Filter.bpf (1450. + 1780. * (1. - Math.exp (-22. * t))) 1.1;
+    let gate = rect 0.16 (trig 0.) |> asr 0.001 1. 0.01 |> kill_on_end;
+    gate * velocity * (0.7 * snap * Math.exp (-12. * t) + 0.5 * rim 0.8)
+  ;;
+
+  let tick_metal = @Audio fn hz level ->
+    let env = rect 0.10 (trig 0.) |> asr 0.002 1. 0.026 |> kill_on_end;
+    (sin_osc hz + 0.4 * sin_osc (1.19 * hz)) * env * level
+  ;;
+
+  # Distort the pitched shell in parallel so the falling sub keeps its weight.
+  let driven_stomp = @Audio fn length drive level ->
+    let t = sweep 1. 0.;
+    let fall = Math.exp (-15. * t);
+    let hz = 40. + 40. * fall;
+    let sub = sin_osc hz;
+    let shell = fm_op (4.6 * hz) ((0.75 + 2.8 * fall) * sin_osc (3.1 * hz));
+    let bite = white () * Math.exp (-65. * t);
+    let grit = Math.tanh (drive * (0.65 * shell + sub + 0.7 * bite))
+      |> Filter.hpf 110. 0.75 |> Filter.lpf (1700. + 2800. * fall) 0.8;
+    let gate = rect length (trig 0.) |> asr 0.002 1. 0.012 |> kill_on_end;
+    level * gate * ((0.59 - 0.30 * fall) * sub + 0.31 * grit)
+  ;;
+
+  # Two ringing modes outlast the last kick.
+  let ring_tail = @Audio fn hz length level ->
+    let t = sweep 1. 0.;
+    let pitch = hz * (1. - 0.075 * Math.exp (-1.6 * t));
+    let ring = sin_osc pitch + 0.62 * sin_osc (1.89 * pitch) + 0.18 * sin_osc (2.93 * pitch);
+    let gate = rect length (trig 0.) |> asr 0.018 1. 0.08 |> kill_on_end;
+    level * gate * ring * Math.exp (-0.65 * t)
+  ;;
+
+  # Three inharmonic modes give the upper percussion a pitched, rattling attack.
+  let struck_metal = @Audio fn hz length level ->
+    let t = sweep 1. 0.;
+    let attack = Math.exp (-36. * t);
+    let edge = fm_op (hz * (1. + 0.03 * attack)) (1.4 * attack * sin_osc (2.31 * hz));
+    let ring = 0.65 * sin_osc (1.42 * hz) + 0.48 * sin_osc (1.62 * hz);
+    let gate = rect length (trig 0.) |> asr 0.001 1. 0.028 |> kill_on_end;
+    level * gate * (0.50 * edge + 0.43 * ring) * Math.exp (-9. * t)
+  ;;
+
+  # The beater lands behind the stomp; its two steel modes ring into the gap.
+  let kick_metal = @Audio fn hz lag level ->
+    let age = Math.max 0. (sweep 1. 0. - lag);
+    let impact = Math.exp (-75. * age);
+    let edge = fm_op (hz * (1. + 0.09 * impact)) ((0.24 + 2.8 * impact) * sin_osc (1.43 * hz));
+    let ring = sin_osc (1.96 * hz) + 0.55 * sin_osc (2.91 * hz);
+    let gate = rect (lag + 0.21) (trig 0.) |> asr 0.001 1. 0.012 |> kill_on_end;
+    gate * level * Math.min 1. (age * 1250.) * (0.32 * edge * Math.exp (-24. * age)
+      + 0.20 * ring * Math.exp (-17. * age))
+  ;;
+;
