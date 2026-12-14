@@ -1,0 +1,75 @@
+open SophieKit;
+
+let bpm = 140.;
+let step = 60. / bpm / 4.;
+
+# The sub lands first. The brighter layer bends up into it.
+let bass = @Audio fn note length velocity ->
+  let sub = Sophie.hit Sophie.boom note 0. 22. 16. 5. 24. length 0. 32. velocity;
+  let skin = Sophie.hit Sophie.fuse (note + 12.) 0. 34. 42. 8. -35. 0.11 0. 24. velocity;
+  sub + skin * 0.43
+;;
+
+# A fast descending chirp gives each bubble a pitched attack.
+let bubble = @Audio fn note velocity ->
+  Sophie.voice Sophie.pipe note 0. 24. 27. 5. 48. 0.105 0. 18. 22. Sophie.smooth 100. velocity
+    |> Sophie.filter 0. 74. 14.
+    |> (*) Sophie.output_gain
+;;
+
+# A short noise burst under the clap sounds like escaping pressure.
+let fizz = @Audio fn velocity ->
+  let hit = trig 0.;
+  white () |> Filter.hpf 5400. 0.7
+    |> (*) (asr 0.003 1. 0.075 (rect 0.018 hit) |> kill_on_end)
+    |> (*) (0.075 * velocity)
+;;
+
+let hook = fn () ->
+  bass 34. 0.27 1. |> play_node;
+  yield (3. * step);
+  bubble 77. 0.65 |> play_node;
+  yield step;
+  Sophie.clap 0.77 |> play_node;
+  yield (2. * step);
+  bass 34. 0.12 0.76 |> play_node;
+  yield step;
+  bass 46. 0.10 0.65 |> play_node;
+  yield (3. * step);
+  bubble 72. 0.64 |> play_node;
+  yield (2. * step);
+  Sophie.clap 0.80 |> play_node;
+  fizz 0.85 |> play_node;
+  yield (4. * step)
+;;
+
+let answer = fn () ->
+  # The same bass pickup opens into a longer low note.
+  bass 34. 0.27 1. |> play_node;
+  yield (3. * step);
+  bubble 77. 0.52 |> play_node;
+  yield step;
+  Sophie.clap 0.74 |> play_node;
+  yield (3. * step);
+  bass 29. 0.38 0.96 |> play_node;
+  yield (5. * step)
+;;
+
+let demo = fn () ->
+  yield hook ();
+  yield answer ();
+  Sophie.clap 0.8 |> play_node;
+  yield (2. * step);
+  bubble 79. 0.48 |> play_node;
+  yield (step / 2.);
+  bubble 84. 0.32 |> play_node;
+  yield (1.5 * step);
+
+  yield hook ();
+  yield answer ();
+  # Cut the drums for the last beat and leave one high pop hanging.
+  bubble 89. 0.58 |> play_node;
+  yield (4. * step)
+;;
+
+demo () |> play_pattern 0.;

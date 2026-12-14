@@ -1,0 +1,2081 @@
+# HARD and Ponyboy voices plus the HYPERVAULT bank.
+open libs/audio_jit/DSP;
+import std/Math;
+
+let DissonantWitchcraft = module () ->
+  # Two phase-shaped oscillators give the noise burst a pitched underside.
+  let wave_whip = @Audio fn level side ->
+    let hit = trig 0.;
+    let bend = decay 0.016 hit;
+    let pitch = 360. + 990. * bend;
+    let body = fm_op pitch (0.25 * sin_osc (2.03 * pitch))
+      + 0.55 * saw_osc (1.017 * pitch);
+    let air = white () |> Filter.bpf (1800. + 2300. * bend) 0.9;
+    let gate = rect 0.14 hit |> asr 0.0015 1. 0.012 |> kill_on_end;
+    let stroke = 0.44 * body * bend + 1.2 * air * decay 0.028 hit;
+    pan 2 side (0.35 * level * gate * Math.tanh (2.2 * stroke))
+  ;;
+
+  # The FM whips share a drum body. The longer stroke leaves the wire audible.
+  let fm_whip = @Audio fn tail center level side ->
+    let hit = trig 0.;
+    let strike = decay 0.013 hit;
+    let body = fm_op 355. ((0.11 + 0.76 * strike) * sin_osc 826.);
+    let wire = white () |> Filter.bpf (center * (0.74 + strike)) 1.25;
+    let gate = rect (4. * tail) hit |> asr 0.0007 1. 0.012 |> kill_on_end;
+    let stroke = 0.58 * strike * body + wire * decay tail hit;
+    pan 2 side (0.20 * level * gate * Math.tanh (2.8 * stroke))
+  ;;
+
+  let short_whip = @Audio fn level side -> fm_whip 0.024 2900. level side;;
+  let long_whip = @Audio fn level side -> fm_whip 0.047 2100. level side;;
+
+  # A swept band of noise carries the accent. A short comb gives its FM edge teeth.
+  let swish = @Audio fn level side ->
+    let hit = trig 0.;
+    let stroke = 0.058;
+    let rise = Math.min 1. (sweep 1. 0. / stroke);
+    let band = 510. + 6200. * rise * rise;
+    let air = white () |> Filter.bpf band 1.8;
+    let edge = fm_op (0.53 * band) (0.43 * sin_osc (0.79 * band));
+    let teeth = comb 0.0014 0.002 0.33 edge;
+    let gate = rect stroke hit |> asr 0.003 1. 0.017 |> kill_on_end;
+    pan 2 side (0.74 * level * gate * Math.tanh (1.9 * air + 0.25 * rise * teeth))
+  ;;
+
+  # Drive each side of the swarm separately to retain the moving stereo harmonics.
+  let swarm_side = @Audio fn pitch spread ->
+    let outer = saw_osc (pitch * (1. + spread * (1. + 0.13 * sin_osc 2.8)));
+    let middle = saw_osc (pitch * (1. + spread * (0.56 + 0.19 * sin_osc 4.3)));
+    let inner = saw_osc (pitch * (1. + spread * (0.21 + 0.11 * sin_osc 6.7)));
+    let swarm = Math.tanh (2.1 * outer + 1.65 * middle + 1.1 * inner);
+    swarm + 0.9 * Filter.hpf 1650. 0.74 swarm
+  ;;
+
+  let hard_bass = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let bite = decay 0.029 hit;
+    let pull = decay 0.090 hit;
+    let pitch = hz * (1. + 0.93 * bite - 0.32 * pull);
+    # Keep the main oscillator one octave below the six animated voices.
+    let upper = 2. * pitch * (1. + lfnoise 83. -0.003 0.003);
+    let cutoff = 4200. + 3900. * pull;
+    let l = Filter.lpf cutoff 0.9 (swarm_side upper -0.026) + 0.38 * sin_osc (0.984 * hz);
+    let r = Filter.lpf cutoff 0.9 (swarm_side upper 0.026) + 0.38 * sin_osc (1.016 * hz);
+    let core = Math.tanh (2.2 * sin_osc hz + 0.8 * saw_osc hz);
+    let gate = rect length hit |> asr 0.003 1. 0.024 |> kill_on_end;
+    0.71 * level * gate * (0.55 * pan 2 0.5 core + 0.80 * (pan 2 0.09 l + pan 2 0.91 r))
+  ;;
+
+  # The FM pick falls away quickly, leaving the octave and fourth harmonic ringing.
+  let hook_chime = @Audio fn hz length level side ->
+    let hit = trig 0.;
+    let pick = decay 0.032 hit;
+    let pitch = hz * (1. + 0.009 * pick);
+    let modulator = sin_osc (2.01 * pitch);
+    let body = (0.046 + 0.20 * pick) * sin_osc pitch
+      + 0.20 * fm_op (2. * pitch) (0.046 * pick * modulator);
+    let wire = 0.18 * fm_op (4.006 * pitch) ((0.04 + 0.17 * pick) * modulator)
+      + 0.10 * sin_osc (2.986 * pitch) + 0.069 * sin_osc (6.012 * pitch);
+    let strike = 0.11 * fm_op (7.02 * pitch) (0.19 * sin_osc (2.01 * pitch))
+      + 0.043 * sin_osc (8.02 * pitch);
+    let gate = rect length hit |> asr 0.001 1. 0.032 |> kill_on_end;
+    0.86 * level * gate * (pan 2 side (body * decay 0.17 hit)
+      + pan 2 (1. - side) (wire * decay 0.15 hit + strike * decay 0.054 hit))
+  ;;
+
+  # Separate the high glass partial from the body so it can shimmer after the attack.
+  let glass_chime = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch = hz * (1. + 0.004 * sin_osc 5.6);
+    let octave = 2. * pitch;
+    let safe = Math.clamp 0. 1. ((0.49 - 8. * hz * spf) / 0.05);
+    let body = 0.16 * sin_osc pitch + 0.26 * fm_op octave (0.012 * sin_osc pitch);
+    let glass = safe * (0.25 * sin_osc (8. * pitch) + 0.075 * sin_osc (8.024 * pitch));
+    let ring = glass * decay 0.23 hit;
+    let gate = rect length hit |> asr 0.003 1. 0.068 |> kill_on_end;
+    level * gate * (body * decay 0.19 hit + ring + 0.15 * delay 0.019 0.022 ring)
+  ;;
+
+  # One hard strike excites several rings. Their tuning changes on the second backbeat.
+  let hard_clank = @Audio fn body rim plate ->
+    let hit = trig 0.;
+    let strike = decay 0.022 hit;
+    let tail = decay 0.095 hit;
+    let clang = fm_op body ((0.022 + 0.54 * strike) * sin_osc (0.52 * body));
+    let rings = sin_osc rim + 0.45 * sin_osc plate;
+    let wire = white () |> Filter.bpf (1.7 * rim) 0.95;
+    let gate = rect 0.41 hit |> asr 0.001 1. 0.015 |> kill_on_end;
+    0.78 * gate * (0.23 * clang * tail + 0.18 * rings * decay 0.070 hit + 0.22 * wire * strike)
+  ;;
+
+  # A13 layers a low FM drum with separate crushed accents.
+  let pony_body = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let knock = decay 0.021 hit;
+    let pitch = hz * (1. + 2.8 * knock);
+    let skin = fm_op pitch ((0.15 + 0.92 * knock) * sin_osc (2.06 * pitch));
+    let gate = rect length hit |> asr 0.001 1. 0.021 |> kill_on_end;
+    level * gate * Math.tanh (3.4 * skin + 0.46 * knock * white ()) * decay 0.22 hit
+  ;;
+
+  let crunch = @Audio fn hz level ->
+    let hit = trig 0.;
+    let bite = decay 0.036 hit;
+    let grain = fm_op (2. * hz) ((0.55 + bite) * sin_osc (7.2 * hz));
+    let noise = white () |> Filter.bpf (850. + 4100. * bite) 0.78;
+    let gate = rect 0.20 hit |> asr 0.001 1. 0.013 |> kill_on_end;
+    level * gate * bite * Math.tanh (4.1 * grain + 1.6 * noise)
+  ;;
+
+  # Separate the hollow snare head from the late wire layer of each flam.
+  let pony_snare = @Audio fn hz cutoff level ->
+    let hit = trig 0.;
+    let strike = decay 0.021 hit;
+    let body = fm_op (hz * (1. + 1.4 * strike)) (0.62 * sin_osc (1.64 * hz));
+    let wires = white () |> Filter.bpf cutoff 1.2;
+    let gate = rect 0.19 hit |> asr 0.001 1. 0.012 |> kill_on_end;
+    level * gate * Math.tanh (2.4 * body * strike + 2.0 * wires * decay 0.049 hit)
+  ;;
+
+  # Inharmonic sidebands change with the locked timbre on the metal rolls.
+  let clank = @Audio fn hz ratio length level side ->
+    let hit = trig 0.;
+    let strike = decay 0.027 hit;
+    let shell = fm_op hz ((0.12 + 0.85 * strike) * sin_osc (ratio * hz));
+    let ring = comb (1. / (1.47 * hz)) 0.018 0.42 shell;
+    let gate = rect length hit |> asr 0.001 1. 0.046 |> kill_on_end;
+    pan 2 side (level * gate * decay 0.097 hit * Math.tanh (1.8 * ring))
+  ;;
+
+  let trill = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let bow = decay 0.051 hit;
+    let l = saw_osc (0.989 * hz) + 0.48 * saw_osc (2.02 * hz);
+    let r = saw_osc (1.013 * hz) + 0.48 * saw_osc (1.985 * hz);
+    let gate = rect length hit |> asr 0.006 1. 0.027 |> kill_on_end;
+    let cutoff = 570. + 1850. * bow;
+    level * gate * (pan 2 0.25 (Filter.lpf cutoff 0.9 l) + pan 2 0.75 (Filter.lpf cutoff 0.9 r))
+  ;;
+
+  # A14's four-note stabs need short FM attacks and a softer sustained octave.
+  let pony_organ = @Audio fn hz length tail level ->
+    let hit = trig 0.;
+    let bite = decay tail hit;
+    let reed = fm_op hz ((0.03 + 0.26 * bite) * sin_osc (2. * hz));
+    let pipe = sin_osc (2.002 * hz) + 0.36 * sin_osc (3. * hz);
+    let gate = rect length hit |> asr 0.006 1. 0.056 |> kill_on_end;
+    level * gate * (0.53 + 0.47 * bite) * Math.tanh (reed + 0.48 * pipe)
+  ;;
+
+  # HYPERVAULT. CATN_FXBUBBL1 becomes fxbubbl1 261.63 0.2 0.7 (Hz, seconds, gain).
+  # Use middle C for the programmed tuning. Tempo-synced modulation assumes 120 BPM.
+  # shortcut: approximate waveform and time curves until hardware captures are available.
+  let middle_c = 261.625565;
+  let unit = fn x -> Math.clamp 0. 1. x;;
+  let tune = @Audio fn hz semitones -> hz * Math.pow 2. (semitones / 12.);;
+  let blend = fn amount a b -> a + amount * (b - a);;
+
+  # Delay the decay trigger until the end of the hold.
+  let fall = @Audio fn hold tail ->
+    let held = rect hold (trig 0.);
+    held + decay tail (1. - held)
+  ;;
+
+  let contour = @Audio fn attack tail sustain ->
+    let rise = unit (sweep 1. 0. / Math.max spf attack);
+    rise * blend (fall attack tail) sustain 1.
+  ;;
+
+  let note = @Audio fn length attack tail sustain release ->
+    let hold = rect (Math.max length spf) (trig 0.);
+    let gate = asr attack 1. release hold |> kill_on_end;
+    gate * blend (fall attack tail) sustain 1.
+  ;;
+
+  let strike = @Audio fn hold attack tail ->
+    adshr attack 0. 1. (Math.max spf hold) tail 0. 0. -1.6 (trig 0.) |> kill_on_end
+  ;;
+
+  let cutoff = @Audio fn key position ->
+    Math.clamp 22. (0.445 / spf) (tune (18. * key) position)
+  ;;
+
+  # Keep a narrow passband when the width envelope closes.
+  let window = @Audio fn base width input ->
+    let lower = cutoff 1. base;
+    let upper = cutoff 1. (base + Math.max 12. width);
+    input |> Filter.hpf lower 0.71 |> Filter.lpf upper 0.71
+  ;;
+
+  let multimode = @Audio fn freq q mode input ->
+    let low = Filter.lpf freq q input;
+    let band = Filter.bpf freq q input;
+    let high = Filter.hpf freq q input;
+    blend (unit (mode - 1.)) (blend (unit mode) low band) high
+  ;;
+
+  let resonator = @Audio fn freq feedback damping input ->
+    let damped = Filter.lpf (cutoff 1. damping) 0.71 input;
+    let ring = comb (1. / Math.max 25. freq) 0.041 (Math.clamp -0.97 0.97 feedback) damped;
+    input + ring - damped
+  ;;
+
+  let triangle_hit = @Audio fn rate offset cycles ->
+    fold2 (4. * (offset + Math.min cycles (sweep rate 0.))) 1.
+  ;;
+
+  let sine_hit = @Audio fn rate offset cycles ->
+    Math.sin (2. * Math.PI * (offset + Math.min cycles (sweep rate 0.)))
+  ;;
+
+  let wobble = @Audio fn rate offset ->
+    fold2 (4. * (offset + phasor rate)) 1.
+  ;;
+
+  let drive = fn amount input -> Math.tanh (amount * input);;
+
+  let crush = @Audio fn steps input ->
+    Math.floor (steps * input + 0.5) / steps
+  ;;
+
+  let output = @Audio fn gain envelope input ->
+    gain * envelope * Math.tanh (Filter.hpf 18. 0.71 input)
+  ;;
+
+  # The FM Tone B control crossfades two modulation indices.
+  let tone = @Audio fn routing c a b1 b2 depth_a depth_b balance feedback harmonics mix ->
+    let algo = Math.clamp 1. 8. (Math.floor (routing + 0.5));
+    let b1_depth = depth_b * (0.5 + 0.5 * fold2 (6. * unit balance - 1.) 1.);
+    let b2_depth = depth_b * unit (3. * balance - 1.);
+    let memory = [|0.|];
+    let fb = feedback * memory[0];
+    let first = fm_op a fb;
+    let top = fm_op b2 (if algo == 3. then depth_a * first else if algo == 4. then fb else 0.);
+    let right_mod = if algo == 5. || algo == 8. then fb
+      else if algo == 3. || algo == 7. then depth_a * first + b2_depth * top
+      else b2_depth * top;
+    let right = fm_op b1 right_mod;
+    let branch = b1_depth * right;
+    let left_mod = if algo == 4. then branch
+      else if algo == 5. then branch + b2_depth * top
+      else if algo == 6. then fb + b2_depth * top else fb;
+    let left = fm_op a left_mod;
+    memory[0] := if algo == 4. then top
+      else if algo == 5. || algo == 8. then right else left;
+    let cross = if algo == 1. || algo == 7. then branch
+      else if algo == 6. then b2_depth * top else 0.;
+    let carrier = fm_op c (depth_a * left + cross);
+    let x = fold2 (carrier * (1. + Math.max 0. harmonics)) 1.;
+    let y = if algo == 4. || algo == 5. then left
+      else if algo == 8. then right + b2_depth * top else right;
+    blend (unit mix) x (fold2 (y * (1. - Math.min 0. harmonics)) 1.)
+  ;;
+
+  # FM Drum routes B directly to the mix in algorithms 5–7.
+  let drum = @Audio fn algo pitch ratio_a ratio_b depth_a depth_b feedback color shape phase ->
+    let memory = [|0.|];
+    let fb = feedback * memory[0];
+    let b = fm_op (pitch * ratio_b) (if algo == 1. || algo == 6. then fb else 0.);
+    let mod_b = depth_b * fold2 (b * color) 1.;
+    let stack = if algo == 1. || algo == 3. then mod_b else 0.;
+    let a = fm_op (pitch * ratio_a) (stack + (if algo == 2. || algo == 5. then fb else 0.));
+    let mod_a = depth_a * fold2 (a * color) 1.;
+    let parallel = if algo == 2. || algo == 4. then mod_b else 0.;
+    let self_mod = if algo == 3. || algo == 4. || algo == 7. then fb else 0.;
+    let carrier = fm_op pitch (phase + mod_a + parallel + self_mod);
+    memory[0] := if algo == 1. || algo == 6. then b
+      else if algo == 2. || algo == 5. then a else carrier;
+    let direct = if algo >= 5. then 0.6 * mod_b else 0.;
+    fold2 (carrier * shape) 1. + direct
+  ;;
+
+  # Wavetone bends the midpoint of the cycle before interpolating waveforms.
+  let wave = @Audio fn phase shape midpoint ->
+    let pivot = Math.clamp 0.035 0.965 midpoint;
+    let p = if phase < pivot then 0.5 * phase / pivot
+      else 0.5 + 0.5 * (phase - pivot) / (1. - pivot);
+    let sine = Math.sin (2. * Math.PI * p);
+    let triangle = fold2 (4. * p) 1.;
+    let saw = 2. * p - 1.;
+    let square = if p < 0.5 then -1. else 1.;
+    let round_wave = blend (unit shape) sine triangle;
+    let ramp = blend (unit (shape - 1.)) round_wave saw;
+    blend (unit (shape - 2.)) ramp square
+  ;;
+
+  let wavetone = @Audio fn pitch shape midpoint drift ->
+    let hz = pitch * (1. + drift * lfnoise 3. -1. 1.);
+    wave (phasor (Math.max 0.1 hz)) shape midpoint
+  ;;
+
+  # Animate each detuned pair at a separate rate.
+  let pair = @Audio fn hz shape spread motion rate ->
+    let detune = spread * (1. + motion * sin_osc rate);
+    wave (phasor (hz * (1. - detune))) shape 0.5
+      + wave (phasor (hz * (1. + detune))) shape 0.5
+  ;;
+
+  let swarmer = @Audio fn pitch octave main shape spread motion jitter mix ->
+    let root = wave (phasor (pitch * octave)) main 0.5;
+    let hz = pitch * (1. + jitter * lfnoise 83. -1. 1.);
+    let voices = pair hz shape spread motion 2.8
+      + pair hz shape (spread * 0.56) motion 4.3
+      + pair hz shape (spread * 0.21) motion 6.7;
+    blend mix root (voices / 3.)
+  ;;
+
+  # Bass
+  let basscold1 = @Audio fn hz length level ->
+    let source = swarmer hz 1. 1.475 1.625 0.02616 0.048 0.00264 0.34646;
+    let freq = cutoff (hz / middle_c) 24.26562;
+    let amp = note length 0.03383 0.01474 0.75591 0.05143;
+    source |> window 0. 96.
+      |> Filter.hpf freq 0.85397 |> drive 7.
+      |> output (0.55 * level) amp
+  ;;
+
+  let basscold2 = @Audio fn hz length level ->
+    let depth_a = 0.30878;
+    let depth_b = 0.76;
+    let source = tone 6. (0.5 * hz) (0.99527 * hz) (2.00424 * hz) (4. * hz)
+      depth_a depth_b 0.3937 0.13924 0.43099 0.14961;
+    let freq = cutoff (hz / middle_c) 23.95703;
+    let amp = note length 0.0079 0.01474 0.75591 0.05143;
+    source |> crush 578.898 |> window 0. 80.
+      |> Filter.hpf freq 0.93255 |> drive 1.48211
+      |> output (0.55 * level) amp
+  ;;
+
+  let bassfm = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch = tune hz (2. * decay 0.01478 hit);
+    let depth_a = 0.39419 * contour 0.00045 0.06964 0.;
+    let depth_b = 0.76 * contour 0.00045 0.01117 0.;
+    let source = tone 7. pitch (1.00943 * pitch) (1.99783 * pitch) (1.98856 * pitch)
+      depth_a depth_b 0.59055 0.01512 0. 0.51181;
+    let freq = cutoff (hz / middle_c) 48.00391;
+    let amp = note length 0.0009 0.01741 0.24409 0.12312;
+    source |> Filter.hpf freq 0.74515 |> drive 7.
+      |> output (0.35512 * level) amp
+  ;;
+
+  let bassgel = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch = (tune hz (-11.01953 + 7.38281 * decay 0.00298 hit)) * (1. + 1.59573 * decay 0.01727 hit);
+    let depth_a = 0.4118 * decay 0.8936 hit;
+    let depth_b = 0.54989 * decay 2.59461 hit;
+    let skin = drum 1. pitch (2.001 + 0.98438 * decay 0.00167 hit) 1. depth_a depth_b
+      0. 1. 1. 0.24167;
+    let noise = 0.05512 * window 0. 127. (white ())
+      * decay 0.08694 hit;
+    let source = skin + noise;
+    let freq = cutoff 1. (45.21875 + 94.5 * contour 0.002 0.08225 0.);
+    let amp = note length 0.00434 0.01474 0.75591 0.18566;
+    source |> drive 1.02381
+      |> Filter.lpf freq 0.71
+      |> output (0.55 * level) amp
+  ;;
+
+  let bassgnrl = @Audio fn hz length level ->
+    let pitch2 = 0.125 * hz + (6.29688 * lfnoise0 12. -1. 1.);
+    let osc1 = wavetone (0.125 * hz) 1.075 0.5 0.00184;
+    let osc2 = wavetone pitch2 1.325 0.5 0.00184;
+    let noise = 0.62205 * window 68. 14. (white ());
+    let source = osc1 * osc2 + noise;
+    let freq = cutoff (hz / middle_c) 40.54688;
+    let amp = strike length 0.00045 0.07958;
+    source |> window 38. 53.
+      |> Filter.peak freq 0.45 13.86 |> drive 7.
+      |> output (0.47638 * level) amp
+  ;;
+
+  let basshard_patch = @Audio fn hz length level attack tail sustain release
+      bend bend_time shape spread motion jitter mix position q gain saturation ->
+    let pitch = tune hz (bend * decay bend_time (trig 0.));
+    let source = swarmer pitch 0.25 0. shape spread motion jitter mix;
+    let freq = cutoff (hz / middle_c) position;
+    let amp = note length attack tail sustain release;
+    source |> window 0. 112.
+      |> Filter.peak freq q gain |> drive saturation
+      |> output (0.55 * level) amp
+  ;;
+
+  let basshard = @Audio fn hz length level ->
+    basshard_patch hz length level 0.00169 0.01474 0.75591 0.05143
+      9.23438 0.00211 1.575 0.02686 0.204 0.00323 0.37795 66.80469 0.45 -14.08 7.
+  ;;
+
+  let bassjust = @Audio fn hz length level ->
+    let osc1 = wavetone (0.25 * hz) 2. 0.5 0.00352;
+    let osc2 = wavetone (0.25 * hz + 0.43984) 2. 0.5 0.00352;
+    let source = 0.7874 * osc1 + 0.7874 * osc2;
+    let freq = cutoff 1. (0. + 84. * contour 0.00045 0.26355 0.);
+    let amp = note length 0.00141 0.01474 0.75591 1.17887;
+    source |> drive 7.
+      |> Filter.lpf freq 0.71 |> Filter.lpf freq 0.71
+      |> output (0.35945 * level) amp
+  ;;
+
+  let bassplspwm = @Audio fn hz length level ->
+    let osc1 = wavetone hz 3. 0.5 0.00256;
+    let osc2 = wavetone (hz + 2.) 3. 0.5 0.00256;
+    let source = 0.7874 * osc1 * osc2;
+    let freq = cutoff 1. (95.55859 + 16.40625 * lfnoise0 0.01332 -1. 1.);
+    let amp = note length 0.00045 0.01395 1. 0.02924;
+    source |> multimode freq 1.25921 0.07874 |> window 30. 127. |> drive 7.
+      |> output (0.43307 * level) amp
+  ;;
+
+  let basspwr1 = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch = tune hz (20.27344 * decay 0.00042 hit + 26.85156 * decay 0.00085 hit);
+    let depth_a = 0.00249 * blend (decay 0.0025 hit) 0.50394 1.;
+    let depth_b = 0.4118;
+    let skin = drum 7. pitch 2. 1.041 depth_a depth_b
+      0.12671 1.22323 1.3083 (0.04444 + 0.02422 * rand_trig -1. 1. hit);
+    let noise = 0.59843 * window 0. 102. (white ()) * skin;
+    let source = fold2 (3.38301 * skin) 1. + noise;
+    let freq = cutoff 1. (16.52734 + 90. * contour 0.00045 0.36758 0.);
+    let amp = strike length 0.00045 0.0756;
+    source |> multimode freq 0.71 0.07874 |> drive 4.21743
+      |> output (0.43307 * level) amp
+  ;;
+
+  let basspwr2 = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch = tune hz (0.84375 * decay 0.0017 hit + 20.27344 * decay 0.00042 hit);
+    let source = swarmer pitch 0.5 3. 2. (0.00984 + 0.07039 * decay 0.00265 hit) 0.216 0.00306 1.;
+    let freq = cutoff (hz / middle_c) 62.45312;
+    let amp = strike length 0.00045 0.05013;
+    source |> Filter.peak freq 0.45 -14.08 |> drive 7.
+      |> output (0.55 * level) amp
+  ;;
+
+  let bassshred = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let depth_a = 0.71995;
+    let depth_b = 0.14281;
+    let skin = drum 1. hz 0.499 1.505 depth_a depth_b
+      0. 3.13035 2.50694 0.;
+    let noise = 0.08661 * window 0. 127. (white ())
+      * decay 0.08694 hit;
+    let source = fold2 (5.80918 * skin) 1. + noise;
+    let freq = cutoff 1. 77.02734;
+    let amp = note length 0.00267 0.01474 0.75591 0.05143;
+    source |> Filter.lpf freq 2.5636 |> window 0. (17. + 91.60156 * decay 0.17791 hit)
+      |> drive 7.
+      |> output (0.23386 * level) amp
+  ;;
+
+  let bassspire = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let depth_a = 0.68876;
+    let depth_b = 0.76;
+    let source = tone 1. (0.25 * hz) (0.2544 * hz) (1.01526 * hz) (0.99948 * hz)
+      depth_a depth_b 0.17323 (0.0233 + 0.04796 * sine_hit 0.375 0.10938 1.) -0.23698 0.2126;
+    let freq = cutoff (hz / middle_c) 29.62109;
+    let amp = note length 0.00232 0.01474 0.75591 0.07756;
+    source |> window 0. 94.
+      |> Filter.hpf freq (1.36412 + 3.69344 * decay 0.00333 hit) |> drive 7.
+      |> output (0.47638 * level) amp
+  ;;
+
+  let bassthnk = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch = (0.54921 * hz) * (1. + 11. * decay 0.0057 hit);
+    let depth_a = 0.82 * decay 0.00917 hit;
+    let depth_b = 0.82 * decay 0.01003 hit;
+    let skin = drum 4. pitch 6.5 2.5 depth_a depth_b
+      0. 1. 1. 0.;
+    let source = fold2 ((2.31973 + 1.06992 * decay 0.00667 hit + 2.35625 * decay 0.00083 hit) * skin * decay 0.27137 hit) 1.;
+    let freq = cutoff (hz / middle_c) (10.30859 + 75. * contour 0.00045 0.04228 0.);
+    let amp = note length 0.00067 0.01474 0.75591 0.08165;
+    source |> window 27. 127.
+      |> Filter.lpf freq 2.09152 |> drive 1.12053
+      |> output (0.40276 * level) amp
+  ;;
+
+  # Kicks and layers
+  let bd1 = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch = (tune hz (-30.08203 + 5.58594 * decay 0.00333 hit)) * (1. + 9.12499 * decay 0.00205 hit);
+    let depth_a = 0.82 * decay 0.0025 hit;
+    let depth_b = 0.11714 * blend (decay 0.0025 hit) 0.50394 1.;
+    let skin = drum 1. pitch 15.793 2. depth_a depth_b
+      0. 1. 1. 0.20278;
+    let source = skin * decay 0.23456 hit;
+    let freq = cutoff (hz / middle_c) 64.22266;
+    let amp = note length 0.00045 0.01474 0.75591 0.24;
+    source |> drive 2.8228 |> window 0. 110.
+      |> Filter.peak freq 1.64164 -14.08
+      |> output (0.55 * level) amp
+  ;;
+
+  let bd2a = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch = tune hz (41.21875 * decay 0.00068 hit);
+    let depth_a = 0.84 * contour 0.00045 0.00279 0.;
+    let depth_b = 0.76 * contour 0.00045 0.00295 0.;
+    let source = tone 1. (1.24042 * pitch) (3.38196 * pitch) (1.24048 * pitch) (1.46033 * pitch)
+      depth_a depth_b 0.85827 0. 0. 0.51181;
+    let freq = cutoff (hz / middle_c) 54.375;
+    let amp = strike 0.008 0.00045 0.18095;
+    source |> drive 1.00595 |> window 0. 110.
+      |> Filter.hpf freq 1.22692
+      |> output (0.41575 * level) amp
+  ;;
+
+  let bd2b = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch = tune hz (40.85938 * decay 0.01851 hit + 16.4375 * decay 0.00063 hit);
+    let depth_a = 0.84 * contour 0.00045 0.00279 0.;
+    let depth_b = 0.76 * contour 0.00045 0.00279 0.;
+    let source = tone 1. (1.27786 * pitch) (2.87326 * pitch) (1.27765 * pitch) (1.02759 * pitch)
+      depth_a depth_b 0.84252 0. 0. 0.51181;
+    let freq = cutoff (hz / middle_c) 56.03906;
+    let amp = strike 0.02111 0.00045 0.08818;
+    source |> drive 1.00595
+      |> Filter.hpf freq 0.9912
+      |> output (0.45039 * level) amp
+  ;;
+
+  let bd3 = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch1 = tune (0.15756 * hz) (21.71094 * decay 0.00206 hit);
+    let pitch2 = tune (0.33221 * hz) (21.71094 * decay 0.00206 hit);
+    let osc1 = wavetone pitch1 0. (1. - 0.6018 * decay 0.0012 hit) 0.00072;
+    let osc2 = wavetone pitch2 0. 0.5 0.00072;
+    let noise = 0.10236 * window 0. 86. (white ()) * fall length 0.0033;
+    let source = osc1 + (1. - 1.00787 * (1. - 2. * (Math.min 0.5 (sweep 71.40625 0.)))) * osc2 + noise;
+    let freq = cutoff (hz / middle_c) 46.01953;
+    let amp = note length 0.00045 0.02428 0.34646 0.02639;
+    source |> window 0. 85.
+      |> Filter.peak freq 0.51975 -14.08 |> drive 7.
+      |> output (0.55 * level) amp
+  ;;
+
+  let bd4bdy = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch = tune hz (1.92969 * (1. - 2. * (Math.min 0.5 (sweep 60.85938 0.))));
+    let ratio_c = 0.21262 + 0.26886 * decay 0.00109 hit;
+    let depth_a = 0.03255 * contour 0.02145 0.04469 0.;
+    let depth_b = 0.76 * contour 0.00045 0.00312 0.02362;
+    let source = tone 2. (ratio_c * pitch) (1.53793 * pitch) (0.72189 * pitch) (11. * pitch)
+      depth_a depth_b 0.8189 0. 0. 0.14173;
+    let freq = cutoff (hz / middle_c) 127.;
+    let amp = strike length 0.00114 0.05277;
+    source |> drive 7. |> window 0. 30.
+      |> Filter.lpf freq 0.72483
+      |> output (0.55 * level) amp
+  ;;
+
+  let bd4lyr = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch = tune hz (1.92969 * (1. - 2. * (Math.min 0.5 (sweep 60.85938 0.))) + 18.35938 * decay 0.00167 hit);
+    let ratio_c = 0.21262 + 0.26886 * decay 0.00109 hit;
+    let depth_a = 0.35019 * contour 0.00045 0.00574 0.00787;
+    let depth_b = 0.76 * contour 0.01031 2.86026 0.;
+    let source = tone 2. (ratio_c * pitch) (1.53793 * pitch) (0.72189 * pitch) (11. * pitch)
+      depth_a depth_b 0.64567 0.29 -0.05807 0.07087;
+    let freq = cutoff (hz / middle_c) 18.40625;
+    let amp = strike length 0.00114 0.05277;
+    source |> Filter.hpf freq 1.05933 |> window 93. 19. |> drive 7.
+      |> output (0.42008 * level) amp
+  ;;
+
+  let bd5meg808 = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch = (0.125 * hz) * (1. + 1.59573 * decay 0.01727 hit);
+    let depth_a = 0.18918 * blend (decay 0.0025 hit) 0.50394 1.;
+    let depth_b = 0.04886;
+    let source = drum 1. pitch 2.005 4. depth_a depth_b
+      0. 1. 1. 0.11667;
+    let freq = cutoff (hz / middle_c) (29.65625 + 22.5 * contour 0.00045 0.08694 0.);
+    let amp = note length 0.00434 0.01474 0.75591 0.05143;
+    source |> drive 7.
+      |> Filter.lpf freq 0.71
+      |> output (0.55 * level) amp
+  ;;
+
+  let bd6 = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch1 = tune hz (-36. + 17.28906 * (1. - 2. * (Math.min 0.5 (sweep 74.90625 0.))) + 27.78125 * decay 0.01318 hit);
+    let osc1 = wavetone pitch1 0. 0.5 0.00248;
+    let osc2 = wavetone (8. * hz) 3. 0. 0.00248;
+    let noise = (0.37008 + 0.37186 * decay 0.00064 hit) * window 35. 50. (white ()) * fall length 0.00435;
+    let source = osc1 + 0.18898 * osc2 + noise;
+    let freq = cutoff (hz / middle_c) (61.35156 - 1.5 * contour 0.00045 0.08694 0.);
+    let amp = note length 0.00169 0.01558 0.75591 0.02639;
+    source |> drive 7.
+      |> Filter.peak freq 2.05704 -14.08
+      |> output (0.42008 * level) amp
+  ;;
+
+  let bd7low = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch = (0.15745 * hz) * (1. + 3.67447 * decay 0.012 hit);
+    let depth_a = 0.;
+    let depth_b = 0.00733 * blend (decay 0.0025 hit) 0.45134 1.;
+    let skin = drum 1. pitch 0.001 6.999 depth_a depth_b
+      0. 1. 1. 0.25;
+    let noise = 0.23444 * window 40.39844 12.52734 (lfnoise0 496.06283 -1. 1.)
+      * fall 0.00391 0.11546;
+    let source = fold2 (1.42402 * skin * fall 0.0107 0.51268) 1. + noise;
+    let freq = cutoff 1. 31.00391;
+    let amp = strike 0.01213 0.00045 0.13998;
+    source |> drive 5.1798 |> window 0. 59.
+      |> Filter.hpf freq 0.78722
+      |> output (0.55 * level) amp
+  ;;
+
+  let bd7main = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch = tune hz (-35.00391 + 17.28906 * (1. - 2. * (Math.min 0.5 (sweep 96. 0.))) + 27.78125 * decay 0.03822 hit);
+    let depth_a = 0.52894 * decay 0.00619 hit;
+    let depth_b = 0.02689 * decay 0.00425 hit;
+    let skin = drum 1. pitch 4.15 2. depth_a depth_b
+      0. 1.42274 1.28675 0.;
+    let source = fold2 ((1. + 1.38906 * decay 0.03822 hit) * skin) 1.;
+    let freq = cutoff 1. 112.98047;
+    let amp = strike 0.00606 0.00045 0.12632;
+    source |> drive 7.
+      |> Filter.lpf freq 0.80645
+      |> output (0.35945 * level) amp
+  ;;
+
+  let bd7rmbl = @Audio fn hz length level ->
+    let pitch1 = tune hz (11.5 * wobble 1.5 0.67188);
+    let osc1 = wavetone pitch1 2.65 0.5 0.;
+    let source = 0.8189 * osc1;
+    let freq = cutoff (hz / middle_c) (66.92578 + 10.5 * contour 0.00594 0.01181 0.);
+    let amp = strike length 0.26898 0.04297;
+    source |> Filter.lpf freq 0.71 |> window 52. 127. |> drive 1.4557
+      |> output (0.55 * level) amp
+  ;;
+
+  let bd8scrtch = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch = (tune hz (-24. + 8.45312 * decay 0.00618 hit + 27.28125 * decay 0.01522 hit)) * (1. + 1.2733 * decay 0.00656 hit);
+    let depth_a = 0.82;
+    let depth_b = 0.82;
+    let skin = drum 4. pitch 1. 1. depth_a depth_b
+      0.02051 1.44719 1. 0.15;
+    let noise = 0.66929 * window 0. 84. (white ())
+      * decay 0.0039 hit * skin;
+    let source = fold2 (2.52344 * skin * decay 1.69704 hit) 1. + noise;
+    let freq = cutoff (hz / middle_c) 33.97656;
+    let amp = note length 0.00169 0.01474 0.80315 0.03591;
+    source |> drive 1.43003 |> window 0. 118.
+      |> Filter.hpf freq 1.19591
+      |> output (0.40709 * level) amp
+  ;;
+
+  let bdclick1 = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch = (0.0917 * hz) * (1. + 11. * decay 0.0015 hit);
+    let depth_a = 0.;
+    let depth_b = 0.67236 * decay 0.00275 hit;
+    let skin = drum 1. pitch 0.5 13.543 depth_a depth_b
+      0. 1. 1.28791 0.175;
+    let source = fold2 (4.33516 * skin * decay 0.00387 hit) 1.;
+    let freq = cutoff 1. (64.05469 - 3. * contour 0.00045 0.24933 0.);
+    let amp = strike length 0.00045 0.0648;
+    source |> crush 359.08684 |> drive 1.89317
+      |> Filter.lpf freq 2.34994 |> window 0. 105.
+      |> output (0.45472 * level) amp
+  ;;
+
+  let bdclick2 = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch = (tune hz (-33.00391 + 17.625 * decay 0.00661 hit)) * (1. + 6.567 * decay 0.00628 hit);
+    let depth_a = 0.22822 * blend (decay 0.00604 hit) 0.02027 1.;
+    let depth_b = 0.82;
+    let skin = drum 4. pitch 0.5 31.75 depth_a depth_b
+      0. 1. 1. 0.;
+    let noise = (0.44882 + 0.48376 * triangle_hit 238.875 0.375 1.) * window 57. 60. (lfnoise0 751.89065 -1. 1.);
+    let source = skin + noise;
+    let freq = cutoff (hz / middle_c) 22.00781;
+    let amp = note length 0.00067 0.01474 0. 0.015;
+    source |> Filter.hpf freq 0.88269
+      |> window (49.16406 * triangle_hit 119.4375 0.28125 1.) 104.
+      |> drive 7.
+      |> output (0.30315 * level) amp
+  ;;
+
+  let bdclick3 = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let ratio_b2 = Math.max 0.02 (0.25 + 0.03094 * rand_trig -1. 1. hit);
+    let depth_a = (0.71292 - 0.00093 * lfnoise0 0.375 -1. 1.) * contour 0.00045 0.00412 0.00787;
+    let depth_b = 0.76 * contour 0.00045 0.0132 0.15748;
+    let source = tone 4. hz (2.25 * hz) (0.25 * hz) (ratio_b2 * hz)
+      depth_a depth_b 0.71654 0. (0.46901 + 0.01719 * rand_trig -1. 1. hit) 0.;
+    let freq = cutoff 1. 23.17188;
+    let amp = strike 0.00606 0.00045 0.08818;
+    source |> drive 1.0372
+      |> Filter.hpf freq 0.88269 |> window 52. 59.
+      |> output (0.55 * level) amp
+  ;;
+
+  let bdcrunch1 = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let ratio_b1 = 0.25327 + 0.17261 * decay 0.00042 hit;
+    let depth_a = 0.;
+    let depth_b = 0.76 * contour 0.00045 0.06233 0.;
+    let source = tone 4. (0.58792 * hz) (16. * hz) (ratio_b1 * hz) (0.14368 * hz)
+      depth_a depth_b 0.48819 0.29 0.58437 0.50394;
+    let freq = cutoff 1. (96.46484 + 15. * contour 0.00045 0.15137 0.);
+    let amp = note length 0.00045 0.02567 0.53543 0.02041;
+    source |> Filter.lpf freq 0.728 |> window (77. + 34.07812 * decay 0.00337 hit) 127.
+      |> drive 7.
+      |> output (0.44173 * level) amp
+  ;;
+
+  let bdcrunch2 = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch = (tune hz (-33.00391 + 17.625 * decay 0.00041 hit)) * (1. + 0.71461 * decay 0.05092 hit);
+    let depth_a = 0.15943 * blend (decay 0.03756 hit) 0.04226 1.;
+    let depth_b = 0.82 * decay 0.27343 hit;
+    let skin = drum 4. pitch 0.5 31.75 depth_a depth_b
+      0. 1. 1. 0.;
+    let noise = (0.5748 + 0.48376 * wobble 238.875 0.375) * window 57. 60. (lfnoise0 1088.1882 -1. 1.);
+    let source = skin + noise;
+    let freq = cutoff 1. 35.82031;
+    let amp = note length 0.00067 0.00946 0.86614 0.21658;
+    source |> Filter.peak freq 0.45 13.86
+      |> window (93. + 49.16406 * wobble 119.4375 0.28125) 127. |> drive 7.
+      |> output (0.28583 * level) amp
+  ;;
+
+  let bdcrunch3 = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch = tune hz (56.05469 * decay 0.00667 hit);
+    let ratio_b1 = 0.25327 + 0.99988 * decay 0.00667 hit;
+    let depth_a = 0.84 * contour 0.00045 0.00349 0.;
+    let depth_b = 0.76;
+    let source = tone 4. (0.58792 * pitch) (0.25 * pitch) (ratio_b1 * pitch) (0.14368 * pitch)
+      depth_a depth_b 0.50394 0.29 0.42734 0.3622;
+    let position = 107.83594 + 7.5 * (contour 0.00045 1.83546 0. * (1. - decay 0.0046 hit));
+    let freq = cutoff 1. position;
+    let amp = strike length 0.00045 0.04524;
+    source |> window 23. (127.98438 * decay 0.02917 hit)
+      |> Filter.lpf freq 0.78722 |> drive 7.
+      |> output (0.34646 * level) amp
+  ;;
+
+  let bdponybdy = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch = (tune hz (-33.00781 + 12.38281 * decay 0.00083 hit)) * (1. + 0.71461 * decay 0.05098 hit);
+    let depth_a = 0.82;
+    let depth_b = 0.19543 * blend (decay 0.00779 hit) 0.22785 1.;
+    let skin = drum 1. pitch 3. 20.496 depth_a depth_b
+      0. 3.90538 4.15799 0.;
+    let noise = window 65. 127. (lfnoise0 187.97266 -1. 1.);
+    let source = 0.8189 * fold2 (4.07969 * skin) 1. + noise + 0.34 * sin_osc pitch;
+    let freq = cutoff (hz / middle_c) (20.48047 + 12. * contour 0.00045 0.01117 0.);
+    let amp = strike length 0.00067 0.12632;
+    source |> drive 7. |> window 0. 30.
+      |> Filter.hpf freq 0.9912
+      |> output (0.37677 * level) amp
+  ;;
+
+  let bdponyclk = @Audio fn hz length level ->
+    let ratio_c = Math.max 0.02 (0.5 + 2.58891 * (Math.pow 0.002 (0.14844 + phasor 0.01733)));
+    let depth_a = 0.84 * contour 0.00045 0.00264 0.;
+    let depth_b = 0.76 * contour 0.00045 0.26355 0.;
+    let source = tone 5. (ratio_c * hz) (1.75082 * hz) (0.36731 * hz) (1.28623 * hz)
+      depth_a depth_b 1. 0. 1.22135 0.22047;
+    let freq = cutoff 1. 127.;
+    let amp = strike 0.00174 0.00045 0.08818;
+    source |> Filter.lpf freq 0.71
+      |> output (0.30748 * level) amp
+  ;;
+
+  let bdponycrn = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch = (tune hz (-33.00781 + 12.38281 * decay 0.00083 hit)) * (1. + 0.71461 * decay 0.05098 hit);
+    let depth_a = 0.11714 * blend (decay 0.00485 hit) 0.18098 1.;
+    let depth_b = 0.07733 * blend (decay 0.01131 hit) 0.28516 1.;
+    let skin = drum 1. pitch 28.666 11. depth_a depth_b
+      0. 2.5965 3.68316 (0.11667 + 0.07426 * rand_trig -1. 1. hit);
+    let noise = 0.40157 * window 65. 127. (white ());
+    let source = 0.8189 * fold2 (1.99805 * skin) 1. + noise;
+    let freq = cutoff (hz / middle_c) (102.62109 + 12. * contour 0.00045 0.01117 0.);
+    let amp = strike length 0.00067 0.05848;
+    source |> crush 273.32776 |> drive 7.
+      |> Filter.peak freq 2.58559 4.4
+      |> window 68. (127. - 128. * triangle_hit 96. 0. 1.)
+      |> output (0.23819 * level) amp
+  ;;
+
+  let bdshopbdy = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch = tune hz (-37.875 + 2.26562 * (1. - 2. * (Math.min 0.5 (sweep 94.11719 0.))) + 23.54688 * decay 0.00231 hit);
+    let depth_a = 0.09843;
+    let depth_b = (0.82 - 0.832 * (1. - 2. * (Math.min 0.5 (sweep 111.71875 0.)))) * decay 0.68075 hit;
+    let skin = drum 7. pitch 1. 3.068 depth_a depth_b
+      0. 1. 1. 0.19722;
+    let source = skin * decay 2.76282 hit;
+    let freq = cutoff (hz / middle_c) 25.89844;
+    let amp = note length 0.00045 0.03784 0.62205 0.02381;
+    source |> drive 3.81567
+      |> Filter.hpf freq 1.22692 |> window 0. 77.
+      |> output (0.55 * level) amp
+  ;;
+
+  let bdshopclk = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch = tune hz (28.20312 * decay 0.02129 hit);
+    let depth_a = 0.84 * contour 0.00045 0.0025 0.;
+    let depth_b = 0.76 * fall length 0.0025;
+    let source = tone 3. (0.25 * pitch) pitch (0.9426 * pitch) (0.28864 * pitch)
+      depth_a depth_b 1. 0.00793 0. (0.51181 - 1.00787 * (Math.sin (2. * Math.PI * (0.15625 + phasor 72.78125))));
+    let position = 127. - 96. * (contour 0.00594 0.0025 1. * (1. - decay 0.12126 hit));
+    let freq = cutoff 1. position;
+    let amp = strike length 0.00045 0.05555;
+    source |> Filter.lpf freq 0.71
+      |> output (0.45472 * level) amp
+  ;;
+
+  let bdshopcrn = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let ratio_b1 = 0.50327 + 0.17261 * decay 0.00042 hit;
+    let depth_a = 0.84 * contour 0.00045 0.00678 0.;
+    let depth_b = 0.76 * contour 0.00045 0.04469 0.01575;
+    let source = tone 4. (1.58792 * hz) (1.00023 * hz) (ratio_b1 * hz) (0.88774 * hz)
+      depth_a depth_b 0.54331 (0.05842 - 0.14055 * decay 0.00083 hit) 0.0776 0.29921;
+    let freq = cutoff 1. (88.58984 + 13.5 * contour 0.00045 0.01741 0.);
+    let amp = strike length 0.00045 0.05277;
+    source |> window 0. 103.
+      |> Filter.hpf freq 0.71 |> drive 7.
+      |> output (0.55 * level) amp
+  ;;
+
+  # Metal
+  let clank1 = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch = (tune hz (33.92969 + 5.21094 * wobble 384. 0.)) * (1. + 0.00473 * decay 0.13845 hit);
+    let depth_a = 0.23508;
+    let depth_b = 0.82;
+    let skin = drum 7. pitch 3.456 (6.042 - 8.9707 * decay 0.00667 hit + 0.03125 * rand_trig -1. 1. hit) depth_a depth_b
+      0. 1.20558 1.2866 0.;
+    let source = fold2 (6.93418 * skin * decay 0.32132 hit) 1.;
+    let freq = cutoff 1. (19.66406 + 94.5 * contour 0.00045 1.73645 0.);
+    let amp = strike 0.00348 0.00045 0.21109;
+    source |> drive 2.66991
+      |> Filter.lpf freq 0.71
+      |> output (0.35512 * level) amp
+  ;;
+
+  let clank2 = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch = (tune hz (33.85938 + 8.01562 * wobble 338.1875 0.)) * (1. + 1.21212 * decay 0.00409 hit);
+    let depth_a = 0.82 * blend (decay 0.05246 hit) 0.42144 1.;
+    let depth_b = 0.82 * blend (decay 0.09775 hit) 0.00006 1.;
+    let skin = drum 7. pitch 5.434 5.652 depth_a depth_b
+      0. 1.29586 1.34361 0.18611;
+    let source = fold2 ((1. + 2.88047 * decay 0.00156 hit) * skin * decay 0.32132 hit) 1.;
+    let freq = cutoff 1. (25.34766 + 94.5 * contour 0.00045 0.02868 0.49606);
+    let amp = note length 0.00045 0.01558 0.33071 0.42218;
+    source |> Filter.lpf freq 0.73562 |> Filter.lpf freq 0.71 |> drive 7.
+      |> output (0.36811 * level) amp
+  ;;
+
+  let clank3 = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch = (tune hz (33.85938 + 8.01562 * wobble 338.1875 0.)) * (1. + 0.06218 * decay 1.30895 hit);
+    let depth_a = 0.82;
+    let depth_b = 0.82 * blend (decay 0.00571 hit) 0.36525 1.;
+    let skin = drum 7. pitch 5.434 5.652 depth_a depth_b
+      (0.00328 + 0.02541 * rand_trig -1. 1. hit) 2.67462 5.7037 0.;
+    let source = fold2 ((1. + 4.48555 * decay 0.00667 hit) * skin * decay 0.32132 hit) 1.;
+    let freq = cutoff 1. (35.69922 + 94.5 * contour 0.00045 0.0919 0.0315);
+    let amp = note length 0.00045 0.01558 0.33071 0.42218;
+    source |> Filter.lpf freq 0.73562 |> Filter.lpf freq 0.71 |> drive 7.
+      |> output (0.35079 * level) amp
+  ;;
+
+  let clank4a = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch = (tune hz (34.85547 + 7.6875 * wobble 384. 0.)) * (1. + 0.04351 * decay 0.02122 hit);
+    let depth_a = (0.82 + 0.27772 * triangle_hit 96. 0. 0.5) * blend (decay 0.05246 hit) 0.42144 1.;
+    let depth_b = 0.82 * blend (decay 0.09775 hit) 0.00006 1.;
+    let skin = drum 6. pitch 5.434 5.652 depth_a depth_b
+      0. 1.29586 1.34361 0.18611;
+    let source = fold2 ((1. + 2.88047 * decay 0.00156 hit) * skin * decay 0.32132 hit) 1.;
+    let freq = cutoff (hz / middle_c) (74.93359 + 30. * contour 0.00045 0.05278 0.49606);
+    let amp = note length 0.00045 0.01558 0.33071 0.42218;
+    source |> Filter.lpf freq 0.73562 |> Filter.lpf freq 0.71 |> drive 7.
+      |> output (0.31181 * level) amp
+  ;;
+
+  let clank4b = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch = (tune hz (33.85938 + 5.21094 * wobble 384. 0.)) * (1. + 0.04351 * decay 0.02122 hit);
+    let depth_a = 0.82 * blend (decay 0.05246 hit) 0.42144 1.;
+    let depth_b = 0.82 * blend (decay 0.09775 hit) 0.00006 1.;
+    let skin = drum 7. pitch 5.434 5.652 depth_a depth_b
+      0. 1.29586 1.34361 0.18611;
+    let source = fold2 ((1. + 2.88047 * decay 0.00156 hit) * skin * decay 0.32132 hit) 1.;
+    let freq = cutoff 1. (51.83984 + 30. * contour 0.00045 0.02868 0.49606);
+    let amp = note length 0.00045 0.01558 0.33071 0.42218;
+    source |> Filter.lpf freq 0.73562 |> Filter.lpf freq 0.71 |> drive 7.
+      |> output (0.36811 * level) amp
+  ;;
+
+  let clank4c = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch = (tune hz (33.85938 + 5.21094 * wobble 384. 0.)) * (1. + 0.04351 * decay 0.02122 hit);
+    let depth_a = (0.35024 + 0.27772 * triangle_hit 96. 0. 0.5) * blend (decay 0.1395 hit) 0.47561 1.;
+    let depth_b = 0.82 * blend (decay 0.07095 hit) 0.00006 1.;
+    let skin = drum 7. pitch 3.456 6.552 depth_a depth_b
+      0. 1.29586 1.34361 0.18611;
+    let source = fold2 ((1. + 2.88047 * decay 0.00156 hit) * skin * decay 0.32132 hit) 1.;
+    let freq = cutoff 1. (51.83984 + 30. * contour 0.00045 0.02868 0.49606);
+    let amp = note length 0.00045 0.01558 0.33071 0.42218;
+    source |> Filter.lpf freq 0.73562 |> Filter.lpf freq 0.71 |> drive 7.
+      |> output (0.32047 * level) amp
+  ;;
+
+  let clank5 = @Audio fn hz length level ->
+    let ratio_b1 = 0.87531 + 0.0495 * wobble 192. 0.;
+    let depth_a = 0.22004 * contour 0.0009 0.00847 0.40945;
+    let depth_b = 0.76 * contour 0.00045 0.00435 0.4252;
+    let source = tone 4. (0.77264 * hz) (2.92623 * hz) (ratio_b1 * hz) (1.88811 * hz)
+      depth_a depth_b 0.88189 0.29 -1.21589 0.55906;
+    let freq = cutoff (hz / middle_c) (0. + 94.5 * contour 0.00045 0.16912 0.);
+    let amp = strike 0.004 0.00045 0.10829;
+    source |> crush 222.73934
+      |> Filter.lpf freq 0.71 |> Filter.lpf freq 0.71 |> drive 1.68783
+      |> output (0.38543 * level) amp
+  ;;
+
+  let clank6 = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch = (6.80964 * hz) * (1. + 0.66555 * decay 0.00723 hit);
+    let depth_a = 0.42101;
+    let depth_b = 0.48827;
+    let skin = drum 7. pitch (8.909 + 1.32227 * decay 0.00667 hit) (7.043 + 11.42969 * decay 0.00667 hit) depth_a depth_b
+      0. 1.23032 1.16927 0.;
+    let source = fold2 (5.37227 * skin * decay 2.82761 hit) 1.;
+    let freq = cutoff 1. 74.33203;
+    let amp = note length 0.00045 0.00717 0.14961 0.06;
+    source |> drive 2.66991
+      |> resonator freq 0.53192 127.
+      |> output (0.35079 * level) amp
+  ;;
+
+  let clanklyrhi = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch = (tune hz (33.21094 + 2.89062 * wobble 293.0625 0.)) * (1. + 0.66555 * decay 0.00723 hit);
+    let depth_a = 0.42101;
+    let depth_b = 0.48827;
+    let skin = drum 7. pitch 8.909 7.043 depth_a depth_b
+      0. 1.23032 1.16927 0.;
+    let source = fold2 (5.44629 * skin * decay 2.82761 hit) 1.;
+    let freq = cutoff 1. 92.52344;
+    let amp = note length 0.00045 0.00717 0.14961 0.09048;
+    source |> drive 5.91971
+      |> window (54. - 128. * decay 0.00042 hit) (127.98438 * decay 0.01019 hit)
+      |> Filter.peak freq 3.9992 -10.34
+      |> output (0.45472 * level) amp
+  ;;
+
+  let clanklyrlo = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch = (0.32202 * hz) * (1. + 2.11969 * decay 0.01069 hit);
+    let depth_a = 0.03178 * decay 0.0159 hit;
+    let depth_b = 0.11231 * decay 0.0122 hit;
+    let skin = drum 1. pitch 0.668 2.616 depth_a depth_b
+      0. 1. 1. 0.;
+    let noise = 0.5748 * window 0. (127.98438 * decay 0.00488 hit) (white ())
+      * fall 0.00516 0.09373;
+    let source = skin * fall 0.01128 0.28198 + noise;
+    let freq = cutoff 1. 72.91797;
+    let amp = note length 0.00232 0.0184 0.27559 0.17637;
+    source |> drive 1.0372
+      |> Filter.peak freq 2.48391 -7.26
+      |> output (0.33346 * level) amp
+  ;;
+
+  let clankm1 = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch = (4.5183 * hz) * (1. + 0.00473 * decay 0.13845 hit);
+    let depth_a = 0.82;
+    let depth_b = 0.47835;
+    let skin = drum 3. pitch (2.012 + 0.75586 * rand_trig -1. 1. hit) (5.232 - 32. * decay 0.00667 hit) depth_a depth_b
+      0. 2.71441 1.2866 0.;
+    let source = fold2 (7.35 * skin * decay 0.48325 hit) 1.;
+    let freq = cutoff 1. (65.58203 + 12. * contour 0.00045 0.01057 0.);
+    let amp = strike 0.004 0.00045 0.31831;
+    source |> drive 4.21743 |> window 0. (117.55469 * decay 0.04881 hit)
+      |> Filter.peak freq 0.45 9.46
+      |> output (0.19921 * level) amp
+  ;;
+
+  let clankm2a = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let ratio_c = 0.96902 + 0.28705 * rand_trig -1. 1. hit;
+    let ratio_a = Math.max 0.02 (3.04442 + 1.03875 * rand_trig -1. 1. hit);
+    let depth_a = 0.38518 * contour 0.0009 0.11472 0.;
+    let depth_b = 0.76 * contour 0.00045 0.06964 0.;
+    let source = tone 4. (ratio_c * hz) (ratio_a * hz) (0.62531 * hz) (0.49449 * hz)
+      depth_a depth_b 0.86614 0. 1.05599 0.;
+    let freq = cutoff (hz / middle_c) (67.37891 + 18. * contour 0.00045 0.00312 0.);
+    let amp = strike 0.004 0.00045 0.10829;
+    source |> window 57. (127.98438 * decay 0.00942 hit)
+      |> resonator freq -0.48239 127. |> drive 1.04501
+      |> output (0.2471 * level) amp
+  ;;
+
+  let clankm2b = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let ratio_c = 0.96902 + 0.02429 * rand_trig -1. 1. hit;
+    let ratio_a = Math.max 0.02 (3.02141 + 1.03875 * rand_trig -1. 1. hit);
+    let depth_a = 0.45044 * contour 0.0009 0.0919 0.;
+    let depth_b = 0.76 * contour 0.00045 0.17877 0.;
+    let source = tone 4. (ratio_c * hz) (ratio_a * hz) (0.60345 * hz) (1.93289 * hz)
+      depth_a depth_b 0.86614 0. 1.05599 0.;
+    let freq = cutoff (hz / middle_c) (67.37891 + 18. * contour 0.00045 0.00312 0.);
+    let amp = strike 0.004 0.00045 0.31831;
+    source |> window 57. (127.98438 * decay 0.01885 hit)
+      |> resonator freq -0.48239 127. |> drive 1.04501
+      |> output (0.27283 * level) amp
+  ;;
+
+  let clankm3 = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let ratio_c = 1.0033 + 0.19385 * rand_trig -1. 1. hit;
+    let depth_a = 0.29295 * contour 0.0009 0.02428 0.62205;
+    let depth_b = 0.76 * contour 0.00045 0.23588 0.;
+    let source = tone 4. (ratio_c * hz) (2.90109 * hz) (0.91376 * hz) (0.7499 * hz)
+      depth_a depth_b 0.87402 0.01728 1.24323 0.25984;
+    let position = (47.46875 + 3.0625 * rand_trig -1. 1. hit) + 3. * contour 0.00045 0.00574 0.;
+    let freq = cutoff (hz / middle_c) position;
+    let amp = note length 0.00045 0.0132 0.00787 1.18932;
+    source |> drive 7. |> window 28. (127.98438 * decay 0.01423 hit)
+      |> resonator freq -0.59674 124.
+      |> output (0.24277 * level) amp
+  ;;
+
+  let clankm4 = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let ratio_c = 6.03354 - 0.47437 * rand_trig -1. 1. hit + 0.99988 * decay 0.00083 hit;
+    let depth_a = 0.84 * contour 0.00045 0.03031 0.01575;
+    let depth_b = 0.76;
+    let source = tone 1. (ratio_c * hz) (4.94211 * hz) (9.08331 * hz) (2.83504 * hz)
+      depth_a depth_b 0.7874 0.04317 -0.24635 0.;
+    let freq = cutoff (hz / middle_c) (27.50781 + 37.5 * contour 0.00045 0.00642 0.);
+    let amp = note length 0.00045 0.01181 0.3622 0.22877;
+    source |> window 0. (127.98438 * decay 0.04956 hit)
+      |> resonator freq 0.52508 127. |> drive 1.82175
+      |> output (0.2815 * level) amp
+  ;;
+
+  let clankm5a = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let ratio_b1 = 0.58331 + 0.11493 * rand_trig -1. 1. hit;
+    let depth_a = 0.0602 * contour 0.00045 2.86026 0.;
+    let depth_b = 0.76 * contour 0.00045 0.01248 0.;
+    let source = tone 1. (4.03354 * hz) (2.8643 * hz) (ratio_b1 * hz) (0.19208 * hz)
+      depth_a depth_b 1. 0.22959 -0.24635 0.3622;
+    let freq = cutoff (hz / middle_c) (27.50781 + 40.5 * contour 0.00045 0.00642 0.);
+    let amp = note length 0.00045 0.01181 0.3622 0.05143;
+    source |> window 0. (127.98438 * decay 0.04956 hit)
+      |> resonator freq 0.52508 127.
+      |> output (0.2815 * level) amp
+  ;;
+
+  let clankm5b = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let ratio_b1 = 0.58331 + 0.2182 * rand_trig -1. 1. hit;
+    let depth_a = 0.26254 * contour 0.00045 0.00369 0.35433;
+    let depth_b = 0.76 * contour 0.00045 0.01248 0.;
+    let source = tone 1. (4.03354 * hz) (2.8643 * hz) (ratio_b1 * hz) (0.19208 * hz)
+      depth_a depth_b 1. 0.18706 -0.24635 0.46457;
+    let freq = cutoff (hz / middle_c) (23.42578 + 51. * contour 0.00045 0.05278 0.59055);
+    let amp = note length 0.00045 0.02567 0.3622 0.10026;
+    source |> window 0. (127. + 127.98438 * decay 0.00619 hit)
+      |> Filter.lpf freq 0.76346
+      |> output (0.27283 * level) amp
+  ;;
+
+  let clankm6 = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch = (tune hz (39.9375 + 5.625 * wobble 384. 0.)) * (1. + 0.21955 * decay 0.0015 hit);
+    let depth_a = 0.35873 * blend (decay 0.00877 hit) 0.67843 1.;
+    let depth_b = 0.6264 * blend (decay 0.00924 hit) 0.71838 1.;
+    let skin = drum 7. pitch (3.456 + 0.41797 * rand_trig -1. 1. hit) 6.042 depth_a depth_b
+      0. 1.08261 1.1849 0.;
+    let source = fold2 ((1. + 6.39922 * decay 0.00333 hit) * skin * decay 0.54533 hit) 1.;
+    let freq = cutoff 1. (7.39453 + 93. * contour 0.00045 0.04469 0.80315);
+    let amp = note length 0.00045 0.02056 0. 0.29763;
+    source |> drive 7.
+      |> Filter.lpf freq 0.71 |> Filter.lpf freq 0.71
+      |> output (0.31614 * level) amp
+  ;;
+
+  let clankrev1 = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let ratio_c = 1.93256 + 0.00873 * rand_trig -1. 1. hit;
+    let depth_a = 0.45044 * contour 0.0009 0.0919 0.;
+    let depth_b = 0.76 * contour 0.00045 0.17877 0.;
+    let source = tone 4. (ratio_c * hz) (4.74168 * hz) (0.5112 * hz) (1.93289 * hz)
+      depth_a depth_b 0.86614 0. 1.05599 0.;
+    let freq = cutoff (hz / middle_c) (67.37891 + 18. * contour 0.00045 0.00312 0.);
+    let amp = strike length 0.00045 0.04297;
+    source |> window 0. (127. - 128. * (1. - 2. * (Math.min 1. (sweep 63.79688 0.))))
+      |> resonator freq -0.48239 127. |> drive 1.04501
+      |> output (0.26417 * level) amp
+  ;;
+
+  let clankrev2 = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let ratio_c = 8.04666 + 0.00549 * rand_trig -1. 1. hit;
+    let depth_a = 0.25519 * contour 0.01834 0.0919 0.;
+    let depth_b = 0.76 * contour 0.01834 0.17877 0.;
+    let source = tone 4. (ratio_c * hz) (4.33613 * hz) (4.82812 * hz) (6.04867 * hz)
+      depth_a depth_b 0.43307 0. 1.05599 (0.59129 * sin_osc 48.);
+    let freq = cutoff (hz / middle_c) (67.37891 + 18. * contour 0.00045 0.00312 0.);
+    let amp = strike length 0.00045 0.07958;
+    source |> window 0. (127. - 128. * (1. - 2. * (Math.min 1. (sweep 63.79688 0.))))
+      |> resonator freq -0.48239 127. |> drive 1.04501
+      |> output (0.2815 * level) amp
+  ;;
+
+  # Drums
+  let drmhh = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch = tune hz (-16.12109 + 8.45312 * decay 0.00667 hit);
+    let depth_a = 0.82;
+    let depth_b = 0.82;
+    let skin = drum 1. pitch 12.796 0.001 depth_a depth_b
+      0. 3.21108 3.16363 0.;
+    let source = fold2 (7.35 * skin) 1.;
+    let freq = cutoff 1. 59.42578;
+    let amp = strike 0.00348 0.00045 0.09772;
+    source |> window 0. 109.
+      |> multimode freq 0.71 1.54331
+      |> output (0.55 * level) amp
+  ;;
+
+  let drmhtom1 = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch = tune hz (31.66406 - 47. * triangle_hit 68.98438 0. 0.5);
+    let depth_a = 0.27093 * decay 0.00617 hit;
+    let depth_b = 0.7079 * decay 0.14749 hit;
+    let source = drum 1. pitch 0.78 0.458 depth_a depth_b
+      0.06435 1. 1. 0.;
+    let freq = cutoff 1. 127.;
+    let amp = strike 0.14703 0.00067 0.05013;
+    source |> drive 1.3348
+      |> Filter.lpf freq 0.71
+      |> output (0.30748 * level) amp
+  ;;
+
+  let drmhtom2 = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch = (0.25011 * hz) * (1. + 11. * decay 0.00294 hit);
+    let depth_a = 0.25628;
+    let depth_b = 0.593;
+    let skin = drum 5. pitch 1.497 (5.754 + 29.74805 * decay 0.00083 hit) depth_a depth_b
+      (0.26877 * decay 0.00333 hit) 1.54051 1. 0.;
+    let noise = 0.6063 * window 0. 127. (white ())
+      * decay 1.9159 hit;
+    let source = fold2 ((3.09238 + 6.39922 * decay 0.00167 hit) * skin * decay 2.57334 hit) 1. + noise;
+    let freq = cutoff 1. (0. + 76.5 * contour 0.00045 1.73645 0.);
+    let amp = note length 0.00045 0.0132 0.67717 1.44764;
+    source |> Filter.lpf freq 0.71 |> window 72. 127.
+      |> output (0.42441 * level) amp
+  ;;
+
+  let drmhtom3 = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch = (hz) * (1. + 2.96762 * decay 0.00935 hit);
+    let depth_a = 0.07733 * decay 0.02669 hit;
+    let depth_b = 0.82;
+    let skin = drum 7. pitch 4.458 (0.001 + 10.63281 * decay 0.00153 hit) depth_a depth_b
+      0.03114 1.78139 1. 0.24722;
+    let noise = window 0. 82. (white ())
+      * decay 0.5545 hit * skin;
+    let source = fold2 (2.92148 * skin * decay 0.22662 hit) 1. + noise;
+    let freq = cutoff 1. 127.;
+    let amp = note length 0.00045 0.01558 0.53543 1.60419;
+    source |> drive 7. |> window 38. 127.
+      |> Filter.lpf freq 0.71
+      |> output (0.30315 * level) amp
+  ;;
+
+  let drmhtom4 = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let depth_a = 0.84 * contour 0.00045 0.0039 0.35433;
+    let depth_b = 0.76 * contour 0.00045 0.1741 0.;
+    let source = tone 2. (0.25067 * hz) (1.01183 * hz) (3.00635 * hz) (0.74112 * hz)
+      depth_a depth_b 0.66142 0.29 0.7151 0.3937;
+    let freq = cutoff (Math.pow (hz / middle_c) 0.31) (24.96094 + 24.48438 * rand_trig -1. 1. hit);
+    let amp = strike 0.00348 0.00169 0.15512;
+    source |> resonator freq -0.81782 32.
+      |> window (73. + 27.64062 * lfnoise0 17.07031 -1. 1.) 3. |> drive 7.
+      |> output (0.55 * level) amp
+  ;;
+
+  let drmrs = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch = (1.0597 * hz) * (1. + 5.25111 * decay 0.0015 hit);
+    let depth_a = 0.31729 * decay 0.0235 hit;
+    let depth_b = 0.25628 * decay 0.00491 hit;
+    let skin = drum 7. pitch 2.973 8.084 depth_a depth_b
+      0. 3.75174 3.08536 0.11667;
+    let source = fold2 (2.53184 * skin * decay 0.0033 hit) 1.;
+    let freq = cutoff (hz / middle_c) 47.00391;
+    let amp = strike 0.00459 0.00045 0.08818;
+    source |> window 0. (26. + 127.98438 * decay 0.02917 hit)
+      |> Filter.hpf freq 1.52368 |> drive 7.
+      |> output (0.47638 * level) amp
+  ;;
+
+  let drmsnpny = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch = (0.82735 * hz) * (1. + 6.11616 * decay 0.00154 hit);
+    let depth_a = 0.11231;
+    let depth_b = 0.82 * blend (decay 0.00434 hit) 0.60821 1.;
+    let skin = drum 3. pitch 4.662 1.231 depth_a depth_b
+      (0.26877 * decay 0.0007 hit) 1. 1.76418 0.;
+    let noise = 0.44882 * window 88. 0. (white ())
+      * decay 0.05839 hit;
+    let source = fold2 ((6.57773 - 3.86211 * decay 0.02485 hit) * skin) 1. + noise;
+    let freq = cutoff 1. (91.55078 + 13.5 * contour 0.00045 0.08694 0.);
+    let amp = strike 0.00528 0.00045 0.13998;
+    source |> drive 7. |> window 0. (127.98438 * decay 0.01486 hit)
+      |> Filter.peak freq 2.05704 13.86
+      |> output (0.19282 * level) amp
+  ;;
+
+  let drmsnpnyly = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let source = window 0. 127. (white ())
+      * fall 0.00098 0.04192;
+    let freq = cutoff 1. 97.56641;
+    let amp = strike 0.00528 0.00045 0.10829;
+    source |> drive 7. |> window 0. (127.98438 * decay 0.01486 hit)
+      |> Filter.hpf freq 2.21704
+      |> output (0.25345 * level) amp
+  ;;
+
+  let drmsnpop = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch1 = tune hz (-12.01172 + 36.40625 * decay 0.00143 hit);
+    let osc1 = wavetone pitch1 0. 0.5 0.00264;
+    let osc2 = wavetone (0.54636 * hz) 0. 0.5 0.00264;
+    let noise = 0.80315 * window 0. 127. (lfnoise0 743.25445 -1. 1.) * decay 0.0358 hit;
+    let source = osc1 * osc2 + 0.34646 * osc2 + noise;
+    let freq = cutoff 1. (84.41797 + 18. * contour 0.00045 0.10267 0.);
+    let amp = strike 0.0023 0.00045 0.13998;
+    source |> crush 169.54352 |> window 0. 117.
+      |> Filter.lpf freq 0.82863 |> drive 7.
+      |> output (0.3248 * level) amp
+  ;;
+
+  let drmsnpoply = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let source = window 0. 127. (lfnoise0 858.72103 -1. 1.);
+    let freq = cutoff 1. 80.72266;
+    let amp = note length 0.00045 0.0132 0.81102 0.13644;
+    source |> crush 2.82843 |> window 0. (127.98438 * decay 0.05003 hit)
+      |> multimode freq 1.52368 (1.19685 + 0.10445 * decay 0.00167 hit)
+      |> drive (3.0925 + 5.33566 * decay 0.00055 hit)
+      |> output (0.34646 * level) amp
+  ;;
+
+  let drmsnwhip1 = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch1 = tune hz (-24. + 29.82812 * decay 0.00167 hit);
+    let osc1 = wavetone pitch1 3. 0.5 0.;
+    let osc2 = wavetone (0.45418 * hz) 3. 1. 0.;
+    let noise = 0.49606 * window 84. 127. (white ());
+    let source = osc1 + osc2 + noise;
+    let freq = cutoff 1. (94.82422 + 4.5 * contour 0.00232 0.08694 0.);
+    let amp = strike 0.00696 0.00114 0.08818;
+    source |> multimode freq 0.82863 (1.00787 + 2.0155 * decay 0.00042 hit) |> drive 7.
+      |> output (0.55 * level) amp
+  ;;
+
+  let whip_skin = @Audio fn hz hit ->
+    let depth_a = 0.58207 * blend (decay 0.0025 hit) 0.50381 1.;
+    let depth_b = 0.82 * blend (decay 0.0025 hit) 0.50394 1.;
+    let skin = drum 1. hz 0.972 2.349 depth_a depth_b
+      0.04527 1.46586 1.43142 0.;
+    let noise = 0.76378 * window 0. 127. (white ());
+    0.82677 * fold2 (7.35 * skin * fall 0.00026 0.01919) 1. + noise
+  ;;
+
+  let drmsnwhip2 = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let source = whip_skin hz hit;
+    let position = (94.8125 - 128. * decay 0.01333 hit) - 6. * contour 0.00045 0.01057 0.;
+    let freq = cutoff 1. position;
+    let amp = strike 0.016 0.00045 0.07181;
+    source |> window 26. (127.98438 * decay 0.01304 hit)
+      |> multimode freq 0.93255 1.25984 |> drive 7.
+      |> output (0.37677 * level) amp
+  ;;
+
+  let drmsnwhip3 = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let source = whip_skin hz hit;
+    let position = (85.92578 - 128. * decay 0.01333 hit + 15.95312 * rand_trig -1. 1. hit) - 6. * contour 0.00045 0.01248 0.;
+    let freq = cutoff 1. position;
+    let amp = strike 0.016 0.00045 0.31831;
+    source |> window 26. (127.98438 * decay 0.01304 hit)
+      |> multimode freq 1.08427 1.00787 |> drive 4.35731
+      |> output (0.39843 * level) amp
+  ;;
+
+  let drmsnwire = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let ratio_a = Math.max 0.02 (7.36533 + 0.27563 * sin_osc 384.);
+    let depth_a = 0.61876 * contour 0.0079 0.26355 0.;
+    let depth_b = 0.76 * contour 0.00045 2.86026 0.;
+    let source = tone 5. (0.92456 * hz) (ratio_a * hz) (2. * hz) (0.4753 * hz)
+      depth_a depth_b 1. 0.02735 1.14531 0.59843;
+    let freq = cutoff 1. (37.91016 + 31.5 * contour 0.00045 0.00895 0.);
+    let amp = strike 0.004 0.00067 0.24624;
+    source |> drive 7. |> window 0. (126.27344 * decay 0.01681 hit)
+      |> Filter.peak freq 2.90551 12.1
+      |> output (0.22953 * level) amp
+  ;;
+
+  # Effects
+  let dubmrph = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch = tune hz (1.00781 * decay 0.00933 hit);
+    let depth_a = (0.20824 + 0.28752 * wobble 0.09375 0.);
+    let depth_b = (0.1271 + 0.16798 * sin_osc 0.125);
+    let skin = drum 1. pitch 4. 2. depth_a depth_b
+      0. 1. 1. 0.;
+    let noise = 0.16535 * window 0. 113. (lfnoise0 375.94532 -1. 1.);
+    let source = skin + noise;
+    let freq = cutoff 1. (124.65234 + 94.5 * contour 0.00345 0.08694 1.);
+    let amp = strike length 0.002 0.05848;
+    source |> drive 2.08475 |> window 0. 118.
+      |> Filter.lpf freq 0.71
+      |> output (0.44173 * level) amp
+  ;;
+
+  let fxacid = @Audio fn hz length level ->
+    let osc1 = wave (phasor_sinc (0.08859 * hz) (trig (0.1982 * hz))) 2. 1.;
+    let osc2 = wavetone (0.1982 * hz) 2. 1. 0.;
+    let source = osc1 + osc2;
+    let position = (119.59375 + 13.99219 * (1. - 2. * phasor 48.)) - 81. * contour 0.00865 0.01741 0.;
+    let freq = cutoff 1. position;
+    let amp = note length 0.00267 0.01474 0.75591 0.05143;
+    source |> window 81. 127.
+      |> Filter.lpf freq 9.71 |> drive 1.53717 |> crush 208.05013
+      |> output (0.47638 * level) amp
+  ;;
+
+  let fxacidpls = @Audio fn hz length level ->
+    let source = wavetone (0.5 * hz) 2.4 1. 0.;
+    let position = (22.35547 + 19.69531 * lfnoise0 0.02011 -1. 1.) + 30. * contour 0.00045 0.00847 0.;
+    let freq = cutoff 1. position;
+    let amp = note length 0.00169 0.01558 0. 0.02778;
+    source |> Filter.lpf freq 2.71587 |> drive 1.50927
+      |> output (0.55 * level) amp
+  ;;
+
+  let fxbln1 = @Audio fn hz length level ->
+    let pitch1 = tune hz (31.11719 + 2.53125 * lfnoise0 192. -1. 1.);
+    let pitch2 = tune hz (-27.65234 + 2.28125 * lfnoise0 384. -1. 1.) - 0.00469;
+    let osc1 = wavetone pitch1 2. 1. 0.00168;
+    let osc2 = fold2 ((wavetone pitch2 0. 0. 0.00168) * 1.7) 1.;
+    let noise = 0.3622 * window 98. 122. (white ());
+    let source = 0.55118 * osc1 + osc2 + noise;
+    let freq = cutoff 1. 85.42578;
+    let amp = strike length 0.00232 0.05277;
+    source |> drive 3.0925
+      |> Filter.peak freq 0.50239 -14.08
+      |> output (0.47638 * level) amp
+  ;;
+
+  let fxbln2 = @Audio fn hz length level ->
+    let pitch1 = tune hz (31.11719 + 2.53125 * lfnoise0 192. -1. 1.);
+    let pitch2 = tune hz (-28.60156 + 2.28125 * lfnoise0 384. -1. 1.) - 0.00469;
+    let osc1 = wavetone pitch1 2. 1. 0.00168;
+    let osc2 = fold2 ((wavetone pitch2 0. 0.45 0.00168) * 1.7) 1.;
+    let noise = 0.59843 * window 83. 11. (white ());
+    let source = 0.51181 * osc1 + 0.85827 * osc2 + noise;
+    let freq = cutoff 1. 85.42578;
+    let amp = strike length 0.00232 0.05277;
+    source |> drive 2.38421
+      |> Filter.peak freq 0.50239 -14.08
+      |> output (0.47638 * level) amp
+  ;;
+
+  let fxbubbl1 = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch = 0.25 * hz;
+    let depth_a = 0.82 * decay 1.96465 hit;
+    let depth_b = 0.82;
+    let skin = drum 3. pitch 1. 1. depth_a depth_b
+      (0.06644 + 0.00235 * wobble 51.8125 0.) 1.08796 3.43764 (0.01667 + 0.00323 * rand_trig -1. 1. hit);
+    let noise = 0.0315 * window 100. 127. (lfnoise0 5743.49177 -1. 1.) * skin;
+    let source = fold2 (7.23965 * skin * decay 0.04724 hit) 1. + noise;
+    let freq = cutoff (hz / middle_c) (6.01953 + 94.5 * contour 0.00594 0.01117 0.);
+    let amp = note length 0.00169 0.01474 0.80315 0.02381;
+    source |> window 0. 118.
+      |> Filter.lpf freq 8.68831 |> drive 1.06287
+      |> output (0.55 * level) amp
+  ;;
+
+  let fxbubbl2 = @Audio fn hz length level ->
+    let osc1 = wavetone (0.44025 * hz) 2.975 1. 0.;
+    let osc2 = wavetone (0.14649 * hz) 3. 1. 0.;
+    let source = osc1 * osc2 + 0.8 * osc2;
+    let freq = cutoff (hz / middle_c) (31.69141 + lfnoise0 0.125 0. 66.);
+    let amp = note length 0.00267 0.01474 0.75591 0.03591;
+    source |> Filter.lpf freq 9.71 |> window 36. 127.
+      |> output (0.44606 * level) amp
+  ;;
+
+  let fxcat = @Audio fn hz length level ->
+    let vibrato = 7.00781 * sin_osc 46.39844 + 3.98438 * phasor 12.;
+    let pitch1 = tune hz (27.4961 - vibrato + 8.25781 * triangle_hit 96. 0. 1.);
+    let source = fold2 ((wavetone pitch1 0.95 0.94 0.) * 2.84) 1.;
+    let freq = cutoff 1. 40.32422;
+    let amp = strike length 0.00267 0.08377;
+    source |> resonator freq -0.47498 127.
+      |> output (0.4374 * level) amp
+  ;;
+
+  let fxcavi = @Audio fn hz length level ->
+    let pitch1 = tune hz (8.65234 + 29.72656 * sine_hit 1.5 0. 0.5);
+    let osc1 = wavetone pitch1 3. 0.94 0.;
+    let osc2 = wavetone (0.05136 * middle_c) 3. 0.96 0.;
+    let source = 0.7874 * osc1 * osc2;
+    let freq = cutoff 1. 127.;
+    let amp = note length 0.00267 0.01474 0.75591 0.02149;
+    source |> drive 7.
+      |> Filter.lpf freq 0.71
+      |> output (0.36378 * level) amp
+  ;;
+
+  let fxdrip1 = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch = (0.125 * hz) * (1. + 3.58304 * decay 0.01064 hit);
+    let depth_a = 0.82 * decay 0.00434 hit;
+    let depth_b = 0.82 * decay 0.0037 hit;
+    let skin = drum 1. pitch 0.75 0.25 depth_a depth_b
+      (0.03241 + 0.05713 * rand_trig -1. 1. hit) 1. 1. 0.;
+    let noise = 0.28346 * window 40. 16. (lfnoise0 3454.7822 -1. 1.)
+      * decay 0.08675 hit * skin;
+    let source = skin * decay 0.01522 hit + noise;
+    let freq = cutoff 1. (106.35547 + 8.36719 * rand_trig -1. 1. hit);
+    let amp = note length 0.00045 0.01474 0.75591 0.05143;
+    source |> window 23. 127.
+      |> Filter.lpf freq 4.02097 |> drive 1.0837
+      |> output (0.37677 * level) amp
+  ;;
+
+  let fxdrip2 = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch = (0.0625 * hz) * (1. + 3.58304 * decay 0.01064 hit);
+    let depth_a = 0.82 * decay 0.00434 hit;
+    let depth_b = 0.82 * decay 0.0037 hit;
+    let skin = drum 1. pitch 0.75 0.25 depth_a depth_b
+      (0.03241 + 0.05713 * rand_trig -1. 1. hit) 1. 1.46889 0.;
+    let noise = 0.28346 * window 40. 16. (lfnoise0 3454.7822 -1. 1.)
+      * decay 0.08675 hit * skin;
+    let source = fold2 ((6.83691 + 1.57031 * rand_trig -1. 1. hit) * skin * decay 0.01522 hit) 1. + noise;
+    let freq = cutoff 1. (106.35547 + 8.36719 * rand_trig -1. 1. hit);
+    let amp = note length 0.00045 0.01474 0.75591 0.05143;
+    source |> window 23. 127.
+      |> Filter.lpf freq 4.72002 |> drive 1.04501
+      |> output (0.39409 * level) amp
+  ;;
+
+  let fxelectr = @Audio fn hz length level ->
+    let pitch1 = tune hz (0. - 38.32812 * sine_hit 192. 0.24219 1.);
+    let osc1 = wavetone pitch1 3. 1. 0.;
+    let osc2 = wavetone (hz + 1.90391) 0. 0.99 0.;
+    let source = 0.74016 * osc1 * osc2;
+    let position = (93.78906 + 18.75781 * lfnoise0 3.95703 -1. 1.) - 21. * contour 0.00945 0.00946 0.;
+    let freq = cutoff 1. position;
+    let amp = strike length 0.00169 0.04524;
+    source |> drive 2.7711
+      |> Filter.hpf freq 0.76346
+      |> output (0.55 * level) amp
+  ;;
+
+  let fxgltch1 = @Audio fn hz length level ->
+    let pitch = 1.20243 * hz;
+    let depth_a = 0.82;
+    let depth_b = 0.64918;
+    let skin = drum 4. pitch 22.247 12.919 depth_a depth_b
+      0. 1.68953 1.88325 0.;
+    let noise = window 127. 120. (white ())
+      * decay 0.00274 (trig 0.);
+    let source = fold2 (7.35 * skin * decay 0.00278 (trig 0.)) 1. + noise;
+    let freq = cutoff (hz / middle_c) (17.17578 + 26.17188 * lfnoise0 1. -1. 1.);
+    let amp = strike length 0.0009 0.04524;
+    source |> resonator freq -0.965 127. |> drive 7.
+      |> output (0.24252 * level) amp
+  ;;
+
+  let fxgltch2 = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch = 1.55234 * hz;
+    let depth_a = 0.82;
+    let depth_b = 0.77464 * blend (decay 0.0025 hit) 0.85827 1.;
+    let skin = drum 1. pitch 15.378 10.421 depth_a depth_b
+      0. 2.52156 1.97164 0.;
+    let noise = window 126.8125 5.48828 (white ())
+      * decay 0.00761 hit;
+    let source = fold2 (7.35 * skin * decay 0.00868 hit) 1. + noise;
+    let position = 14.79688 + 26.17188 * lfnoise0 1. -1. 1. + 8.4375 * wobble 1. 0.;
+    let freq = cutoff 1. position;
+    let amp = strike length 0.00045 0.06156;
+    source |> window 62. 127.
+      |> resonator freq -0.96081 127.
+      |> output (0.29882 * level) amp
+  ;;
+
+  let fxgrwl = @Audio fn hz length level ->
+    let ratio_a = Math.max 0.02 (0.75 + 3.2475 * lfnoise0 188.23438 -1. 1.);
+    let ratio_b1 = Math.max 0.02 (8. + 3.47156 * lfnoise0 11.76465 -1. 1.);
+    let ratio_b2 = Math.max 0.02 (0.5 + 15.35812 * lfnoise0 14.11328 -1. 1.);
+    let depth_a = 0.63017 * contour 0.00045 0.00349 0.;
+    let depth_b = 0.76 * contour 0.00045 0.0033 0.;
+    let source = tone 4. (0.25 * hz) (ratio_a * hz) (ratio_b1 * hz) (ratio_b2 * hz)
+      depth_a depth_b 0.72441 0. (-0.44167 + 8.53229 * lfnoise0 14.11328 -1. 1.) 0.;
+    let freq = cutoff (hz / middle_c) 24.00781;
+    let amp = strike length 0.00045 0.04297;
+    source |> crush 4481.98237
+      |> resonator freq -0.965 65.
+      |> output (0.55 * level) amp
+  ;;
+
+  let fxhail = @Audio fn hz length level ->
+    let osc1 = wave (phasor (0.06534 * hz)) 2.975 0.08;
+    let osc2 = wavetone (0.13552 * hz) 3. 1. 0.;
+    let source = osc1 * osc2 + 0.8 * osc2;
+    let rate = lfnoise0 5. 3. 15.;
+    let position = 72.46875 + 95. * (1. - 2. * phasor rate);
+    let freq = cutoff (hz / middle_c) position;
+    let amp = note length 0.00267 0.01474 0.75591 0.03591;
+    source |> multimode freq 9.71 1.00787 |> window 18. 127.
+      |> output (0.44606 * level) amp
+  ;;
+
+  let fxlava = @Audio fn hz length level ->
+    let pitch = 0.125 * hz;
+    let depth_a = 0.82;
+    let depth_b = 0.82;
+    let skin = drum 4. pitch 0.25 0.25 depth_a depth_b
+      0.01132 (2.41565 + 0.77112 * lfnoise0 128. -1. 1.) (3.4443 + 1.91117 * lfnoise0 96. -1. 1.) 0.;
+    let noise = 0.07874 * window 127. 0. (lfnoise0 2871.74589 -1. 1.) * skin;
+    let source = fold2 (4.0043 * skin) 1. + noise;
+    let freq = cutoff (hz / middle_c) (107.14062 + 18.86719 * lfnoise0 114.14062 -1. 1.);
+    let amp = note length 0.00434 0.01474 0.80315 0.02262;
+    source |> Filter.lpf freq 0.8679
+      |> output (0.55 * level) amp
+  ;;
+
+  let fxplastic = @Audio fn hz length level ->
+    let pitch1 = tune hz (44.92969 * lfnoise0 192. -1. 1.);
+    let pitch2 = tune hz (43.14062 * lfnoise0 96. -1. 1.);
+    let osc1 = wavetone pitch1 2. 1. 0.;
+    let osc2 = wavetone pitch2 2. 1. 0.;
+    let source = osc1 * osc2 + osc2;
+    let position = (91.89062 + 32.5625 * lfnoise0 192. -1. 1.) + 27. * contour 0.00305 0.26355 0.;
+    let freq = cutoff 1. position;
+    let amp = note length 0.00267 0.01474 0.75591 0.02507;
+    source |> multimode freq 1.16617 1.00787 |> drive 7.
+      |> output (0.55 * level) amp
+  ;;
+
+  let fxpny1 = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch = tune hz (0. - 8.97656 * decay 0.0599 hit);
+    let depth_a = 0.13546;
+    let depth_b = 0.76;
+    let source = tone 5. (0.3562 * pitch) (0.26069 * pitch) (8.72888 * pitch) (3.8867 * pitch)
+      depth_a depth_b (0.35433 + 0.219 * triangle_hit 0.1093 0.90625 1.) 0.06473 0.30156 (0.53543 + 1.00775 * triangle_hit 5.56445 0. 1.);
+    let freq = cutoff 1. 51.79297;
+    let amp = strike length 0.00267 0.08377;
+    source |> resonator freq 0.54538 127. |> window 44. 127. |> drive 7.
+      |> output (0.25118 * level) amp
+  ;;
+
+  let fxpny2 = @Audio fn hz length level ->
+    let pitch = tune hz (9.41406 * triangle_hit 11.12891 0.5 1. + 3.50781 * sine_hit 152.10938 0. 1.);
+    let depth_a = 0.13546;
+    let depth_b = 0.76;
+    let source = tone 5. (0.3562 * pitch) (0.26069 * pitch) (8.72888 * pitch) (3.8867 * pitch)
+      depth_a depth_b (0.35433 + 0.29374 * triangle_hit 0.2186 0.90625 1.) 0.06473 0.30156 0.50394;
+    let freq = cutoff 1. (47.05078 + 6. * contour 0.00045 0.03387 0.);
+    let amp = strike length 0.00267 0.05555;
+    source |> resonator freq 0.57154 127. |> window 44. 127. |> drive 7.
+      |> output (0.25118 * level) amp
+  ;;
+
+  let fxpong = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch = tune hz (24. - 80.77344 * decay 0.03044 hit);
+    let depth_a = 0.;
+    let depth_b = 0.07341 * blend (decay 0.0025 hit) 0.50394 1.;
+    let skin = drum 1. pitch 0.5 2. depth_a depth_b
+      0. 1. 1. 0.;
+    let noise = 0.03937 * window 0. 74. (lfnoise0 342.75781 -1. 1.)
+      * decay 0.08694 hit;
+    let source = fold2 (1.53574 * skin * fall 0.04059 0.0056) 1. + noise;
+    let freq = cutoff (hz / middle_c) (40.39062 - 0.04688 * wobble 192. 0.70312);
+    let amp = note length 0.00114 0.01474 0.75591 1.65;
+    source |> window 42. 127.
+      |> resonator freq -0.56509 127.
+      |> output (0.37244 * level) amp
+  ;;
+
+  let fxslurp = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch1 = tune hz (-28.85156 + 100.10156 * (Math.pow 0.002 (phasor 42.59375)));
+    let pitch2 = tune hz (-30.62109 + 13.21875 * rand_trig -1. 1. hit + 22.60156 * wobble 21.29688 0.42969);
+    let osc1 = wavetone pitch1 2.15 0.63 0.;
+    let osc2 = wavetone pitch2 2.175 0.23 0.;
+    let source = 0.87402 * osc1 * osc2 + osc2;
+    let freq = cutoff 1. (125.62109 - 28.5 * contour 0.00865 0.01057 1.);
+    let amp = strike length 0.00045 0.13298;
+    source |> crush 2.82843 |> drive 7.
+      |> multimode freq 2.87627 1.74803 |> window 0. 103.
+      |> output (0.44606 * level) amp
+  ;;
+
+  let fxspit = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let ratio_a = Math.max 0.02 (2.31381 + 1.69219 * rand_trig -1. 1. hit);
+    let depth_a = (0.27753 + 0.41441 * lfnoise0 0.375 -1. 1.);
+    let depth_b = 0.76;
+    let source = tone 4. (0.81116 * hz) (ratio_a * hz) (0.81293 * hz) (0.80673 * hz)
+      depth_a depth_b 0.53543 0.03481 0.46901 0.;
+    let freq = cutoff 1. (94.75391 + 48.82812 * lfnoise0 0.06799 -1. 1.);
+    let amp = strike length 0.00141 0.0648;
+    source |> multimode freq 0.8679 1.00787 |> window 74. 127.
+      |> output (0.55 * level) amp
+  ;;
+
+  let fxswsh = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch = (tune hz (-36.38672 + 39.09375 * wobble 4.00146 0.29688)) * (1. + 0.44058 * decay 1.30895 hit);
+    let depth_a = 0.25628;
+    let depth_b = 0.37601;
+    let skin = drum 1. pitch 31.75 3.134 depth_a depth_b
+      0. 1.77271 1.44575 0.;
+    let source = fold2 (4.36016 * skin) 1.;
+    let freq = cutoff (hz / middle_c) 36.23438;
+    let amp = strike length 0.00141 0.05013;
+    source |> window 39. 127.
+      |> resonator freq 0.32948 99. |> drive 6.17974
+      |> output (0.25984 * level) amp
+  ;;
+
+  let fxvyz = @Audio fn hz length level ->
+    let pitch1 = tune hz (-34.33203 + 25.88281 * wobble 96. 0.);
+    let osc1 = wavetone pitch1 3. 1. 0.;
+    let source = 0.7874 * osc1;
+    let freq = cutoff 1. (126.49609 - 26.35156 * wobble 96. 0.);
+    let amp = note length 0.00267 0.01474 0.75591 0.05143;
+    source |> crush 80.05029
+      |> Filter.lpf freq 0.89838 |> drive 7.
+      |> output (0.47638 * level) amp
+  ;;
+
+  let fxwater = @Audio fn hz length level ->
+    let pitch1 = tune hz (-36.89844 + 12.67969 * lfnoise0 47.03125 -1. 1.);
+    let pitch2 = tune middle_c (-60. + 16.94531 * lfnoise0 2. -1. 1.);
+    let osc1 = wavetone pitch1 3. 1. 0.00272;
+    let osc2 = wavetone pitch2 3. 1. 0.00272;
+    let source = osc1 * osc2 + osc2;
+    let freq = cutoff 1. (127. + 52.25 * lfnoise0 2. -1. 1.);
+    let amp = strike length 0.00045 0.04297;
+    source |> window 71. 127.
+      |> Filter.hpf freq 2.95958 |> drive 4.42836
+      |> output (0.47638 * level) amp
+  ;;
+
+  let fxwndw = @Audio fn hz length level ->
+    let pitch1 = tune hz (24. - 15.20312 * sin_osc 96. + 9.53906 * lfnoise0 372.03125 -1. 1.);
+    let osc1 = wavetone pitch1 2.025 0.5 0.;
+    let osc2 = wavetone (0.03125 * hz) 2. 0.5 0.;
+    let source = osc1 * osc2;
+    let position = (51.32812 - 5.64844 * sin_osc 48.) + 3. * contour 0.00045 0.08694 0.;
+    let freq = cutoff 1. position;
+    let amp = strike length 0.00169 0.04297;
+    source |> resonator freq -0.48239 127. |> window 40. 127.
+      |> output (0.47638 * level) amp
+  ;;
+
+  let fxzap = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let depth_a = 0.;
+    let depth_b = 0.76 * contour 0.00045 0.00895 0.;
+    let source = tone 1. (0.25 * hz) (0.25 * hz) (0.25 * hz) (0.25 * hz)
+      depth_a depth_b 1. 0. 0. 0.;
+    let sweep_depth = lfnoise0 221.25 24. 68.;
+    let position = rand_trig 17. 51. hit + sweep_depth * contour 0.00045 0.0132 0.;
+    let freq = cutoff (hz / middle_c) position;
+    let amp = note length 0.00114 0.01474 0. 0.02041;
+    source |> multimode freq 9.71 1.00787 |> window 18. 127. |> drive 3.8
+      |> output (0.44606 * level) amp
+  ;;
+
+  # Leads and bells
+  let ldblip = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch = tune hz (36.00391 + 3.50781 * wobble 338.1875 0.);
+    let depth_a = 0.03178 * decay 0.02184 hit;
+    let depth_b = 0.593 * blend (decay 0.01157 hit) 0.00006 1.;
+    let skin = drum 7. pitch 1.713 5.652 depth_a depth_b
+      0. 3.54847 3.81221 0.;
+    let source = fold2 ((1. + 6.39922 * decay 0.00156 hit) * skin * decay 0.0449 hit) 1.;
+    let freq = cutoff 1. (25.95312 + 94.5 * contour 0.00045 0.09714 0.);
+    let amp = note length 0.00045 0.01558 0.33071 0.38098;
+    source |> Filter.lpf freq 0.71 |> Filter.lpf freq 0.71 |> drive 7.
+      |> output (0.24685 * level) amp
+  ;;
+
+  let ldbrssy = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch1 = tune hz (-24. + 7.75781 * wobble 96. 0.);
+    let osc1 = wavetone pitch1 2. 0.86 0.;
+    let osc2 = wavetone (0.125 * hz + 0.99375) 0. 1. 0.;
+    let source = osc1 * osc2;
+    let freq = cutoff (hz / middle_c) (16.42188 + 0.33594 * rand_trig -1. 1. hit);
+    let amp = note length 0.00267 0.01474 0.62992 0.04409;
+    source |> crush 2.82843
+      |> resonator freq 0.53868 127. |> window 29. (127.98438 * decay 0.01458 hit)
+      |> drive 7.
+      |> output (0.47638 * level) amp
+  ;;
+
+  let ldbrth = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch = 1.90744 * hz;
+    let depth_a = 0.18302 * decay 0.90157 hit;
+    let depth_b = 0.7079 * decay 0.63503 hit;
+    let skin = drum 7. pitch (5.478 + 1.72852 * wobble 249. 0.) 12.783 depth_a depth_b
+      0. 3.62486 1.58666 0.;
+    let noise = 0.25197 * window 44. 64. (white ());
+    let source = fold2 (6.20234 * skin) 1. + noise;
+    let freq = cutoff (hz / middle_c) 70.94141;
+    let amp = note length 0.00169 0.01741 0.22047 0.08595;
+    source |> crush (Math.pow 2. (lfnoise0 38. 2. 8.)) |> drive 1.0837 |> window 72. 45.
+      |> resonator freq (-0.70627 + 0.9728 * decay 0.00129 hit) 127.
+      |> output (0.34213 * level) amp
+  ;;
+
+  let ldcold1 = @Audio fn hz length level ->
+    let pitch = tune hz (0.23438 * wobble 129.0625 0.);
+    let source = swarmer pitch 0.25 2. 1.475 0.04933 0.132 0.00213 1.;
+    let freq = cutoff (hz / middle_c) (35.22656 + 31.5 * contour 0.00232 0.329 0.31496);
+    let amp = strike length 0.00067 3.3;
+    source |> Filter.lpf freq 0.75678
+      |> output (0.3248 * level) amp
+  ;;
+
+  let ldcold2 = @Audio fn hz length level ->
+    let pitch1 = tune hz (0.17969 * wobble 129.0625 0.) - 0.52344;
+    let pitch2 = tune hz (0.01562 + 0.19531 * wobble 83.64062 0.) + 0.55234;
+    let osc1 = fold2 ((wavetone pitch1 1.575 0.92 0.00672) * 3.59) 1.;
+    let osc2 = fold2 ((wavetone pitch2 0.825 0.21 0.00672) * 2.69) 1.;
+    let noise = 0.31496 * window 0. 127. (white ()) * decay 0.01248 (trig 0.);
+    let source = 0.73228 * osc1 + 0.74016 * osc2 + noise;
+    let freq = cutoff 1. (30.97266 + 64.5 * contour 0.0072 0.10853 0.);
+    let amp = strike length 0.0079 3.3;
+    source |> Filter.lpf freq 0.75678 |> window 0. 115. |> drive 1.89317
+      |> output (0.27283 * level) amp
+  ;;
+
+  let ldcreep = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let source = swarmer hz 0.25 2. 2. 0.03203 0.156 0.00136 1.;
+    let freq = cutoff 1. (116.41797 + 1.42188 * lfnoise0 0.375 -1. 1.);
+    let amp = note length 0.00114 0.01395 0.14961 0.06316;
+    source |> crush 7735.73594 |> drive 5.91971
+      |> Filter.lpf freq (0.75069 + 4.2375 * decay 0.0054 hit)
+      |> output (0.27283 * level) amp
+  ;;
+
+  let lddiam = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch = tune hz (0.00781 - 0.97656 * decay 0.01769 hit);
+    let source = swarmer pitch 0.25 0.1 2.825 0.02757 0.348 0.00621 1.;
+    let freq = cutoff 1. (0. + 91.5 * contour 0.00045 1.1143 0.);
+    let amp = note length 0.002 0.01474 0.75591 0.0324;
+    source |> crush 15303.50828 |> drive 1.21427 |> window 65. 127.
+      |> Filter.lpf freq 0.71
+      |> output (0.42874 * level) amp
+  ;;
+
+  let ldgel = @Audio fn hz length level ->
+    let osc1 = wavetone (2. * hz) 3. 0.5 0.002;
+    let osc2 = wavetone (2. * hz + 1.04922) 3. 0.5 0.002;
+    let source = osc1 + 0.66929 * osc2;
+    let position = 83.41016 + 15.35938 * wobble 16.77539 0.27344 + 19.23438 * lfnoise0 90.84375 -1. 1.;
+    let freq = cutoff 1. position;
+    let amp = note length 0.00345 0.01474 0.75591 0.08165;
+    source |> window 66. 127.
+      |> Filter.lpf freq 0.9912 |> drive 1.10751
+      |> output (0.48937 * level) amp
+  ;;
+
+  let ldhrn1 = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch = tune hz (-1.00391 + 0.14844 * (2. * (Math.min 0.5 (sweep 96. 0.))));
+    let depth_a = 0.43972;
+    let depth_b = 0.19543 * blend (decay 0.0025 hit) 0.99997 1.;
+    let source = drum 1. pitch (2.051 - 1.95117 * decay 0.00061 hit) 7.252 depth_a depth_b
+      0. (1. + 0.07465 * (2. * (Math.min 0.5 (sweep 96. 0.)))) 1. 0.;
+    let freq = cutoff (hz / middle_c) (4.54297 + 39. * contour 0.00305 0.08694 1.);
+    let amp = strike length 0.0009 0.18095;
+    source |> Filter.lpf freq 9.71 |> window 64. 127. |> drive 7.
+      |> output (0.51102 * level) amp
+  ;;
+
+  let ldhrn2 = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch = tune hz (0.14844 * (2. * (Math.min 0.5 (sweep 96. 0.))));
+    let ratio_a = 0.9979 - 1. * decay 0.00083 hit;
+    let depth_a = 0.51044;
+    let depth_b = 0.76;
+    let source = tone 6. (6.01108 * pitch) (ratio_a * pitch) (6.00406 * pitch) (4.04185 * pitch)
+      depth_a depth_b 0.55906 0.01124 0. 0.41732;
+    let freq = cutoff 1. (1.78125 + 94.5 * contour 0.00305 2.86026 1.);
+    let amp = strike length 0.00654 0.21109;
+    source |> Filter.lpf freq 0.71 |> window 83. 127. |> drive 6.71988
+      |> output (0.2815 * level) amp
+  ;;
+
+  let ldhrn3 = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let ratio_a = Math.max 0.02 (0.99719 + 0.07373 * wobble 130.76562 0.);
+    let ratio_b2 = Math.max 0.02 (2.04478 - 0.07373 * wobble 130.76562 0.);
+    let depth_a = 0.51044 * contour 0.00067 0.94353 0.89764;
+    let depth_b = 0.76 * contour 0.00045 0.79893 0.83465;
+    let source = tone (6. - 7.04 * decay 0.00042 hit) (3.01108 * hz) (ratio_a * hz) (3.00406 * hz) (ratio_b2 * hz)
+      depth_a depth_b 0.55906 0.01124 0. 0.41732;
+    let freq = cutoff 1. 110.19531;
+    let amp = note length 0.00654 0.01474 0.74803 0.0378;
+    source |> window 0. (127.98438 * (1. - 2. * (Math.min 1. (sweep 81.23438 0.))))
+      |> Filter.peak freq 0.45 13.86 |> drive 6.71988
+      |> output (0.23386 * level) amp
+  ;;
+
+  let ldjust = @Audio fn hz length level ->
+    let pitch = tune hz (12. + 0.21094 * lfnoise0 24. -1. 1.);
+    let source = swarmer pitch 0.5 2.075 2. 0.02616 0.336 0.00111 1.;
+    let freq = cutoff 1. (114.79688 + 1.50781 * lfnoise0 384. -1. 1.);
+    let amp = note length 0.00345 0.00717 0.75591 0.04642;
+    source |> drive 7. |> window 0. 119.
+      |> Filter.peak freq 1.35396 4.18
+      |> output (0.21654 * level) amp
+  ;;
+
+  let ldjustlyr = @Audio fn hz length level ->
+    let source = swarmer hz 0.5 2. 2. 0.01458 0.12 0.00162 0.3937;
+    let position = (112.03516 + 8.13281 * lfnoise0 384. -1. 1.) + 3. * contour 0.00045 0.08694 0.;
+    let freq = cutoff 1. position;
+    let amp = strike length 0.00045 0.07181;
+    source |> drive 1.0372
+      |> Filter.peak freq 1.35396 10.34
+      |> output (0.2122 * level) amp
+  ;;
+
+  let ldrub = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch = tune hz (0. - 11.82812 * decay 0.01916 hit);
+    let depth_a = 0.39419;
+    let depth_b = 0.76 * contour 0.00305 2.86026 0.;
+    let source = tone 4. (0.99615 * pitch) (0.99894 * pitch) (1.00162 * pitch) (1.00295 * pitch)
+      depth_a depth_b (0.68504 + 0.07167 * wobble 96. 0.) 0.06473 0.23698 0.46457;
+    let freq = cutoff 1. 51.23438;
+    let amp = note length 0.01123 0.06233 0. 0.0324;
+    source |> window 97. 124.
+      |> resonator freq 0.42012 127. |> drive 4.35731
+      |> output (0.45906 * level) amp
+  ;;
+
+  let ldtrumpet = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let source = swarmer hz 0.25 2. 2. (0.01458 + 0.07039 * decay 0.00205 hit) 0. 0.0017 1.;
+    let freq = cutoff (hz / middle_c) 89.0625;
+    let amp = strike length 0.027 0.09772;
+    source |> drive 1.13429 |> window 29. 127.
+      |> Filter.peak freq 0.89764 13.86
+      |> output (0.2815 * level) amp
+  ;;
+
+  let lsbling1 = @Audio fn hz length level ->
+    let depth_a = (0.26998 + 0.8447 * lfnoise0 177.21875 -1. 1.) * contour 0.01442 0.02428 0.;
+    let depth_b = 0.76 * contour (0.0702 + 0.01014 * lfnoise0 2.76904 -1. 1. + 0.00952 * lfnoise0 1.5 -1. 1.) 0.03204 0.;
+    let source = tone 8. hz (5.0097 * hz) (3. * hz) (5.98837 * hz)
+      depth_a depth_b 0.26772 0. 0. 0.26772;
+    let freq = cutoff (Math.pow (hz / middle_c) 0.5) (73.82812 + 61.5 * contour 0.01031 0.08694 0.);
+    let amp = strike length 0.00232 0.12;
+    source |> Filter.lpf freq 1.75714 |> drive 1.01339
+      |> output (0.33346 * level) amp
+  ;;
+
+  let lsbling2 = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let depth_a = (0.13546 + 0.56074 * decay 0.00134 hit) * contour 0.00045 1.73645 0.;
+    let depth_b = 0.76 * contour 0.00045 0.04228 0.;
+    let source = tone 3. (4. * hz) (12.10347 * hz) (2. * hz) (12.8879 * hz)
+      depth_a depth_b 0.95276 0.0052 1.23281 0.47244;
+    let freq = cutoff 1. 115.50391;
+    let amp = note length 0.00114 0.01558 0.25984 0.40105;
+    source |> window 0. (125.90625 * decay 0.10185 hit)
+      |> Filter.lpf freq (0.71 + 3.97438 * decay 0.00167 hit) |> Filter.lpf freq 0.71
+      |> output (0.36378 * level) amp
+  ;;
+
+  let lsbling3 = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let depth_a = 0.22004 * contour 0.00045 0.38854 0.;
+    let depth_b = 0.76 * contour 0.00045 1.31599 0.;
+    let source = tone 8. hz (5.0097 * hz) (3. * hz) (5.98837 * hz)
+      depth_a depth_b 0.85039 0. 0. 0.53543;
+    let freq = cutoff 1. (0. + 94.5 * contour 0.00045 0.13548 0.);
+    let amp = note length 0.00114 0.01558 0.25984 0.40105;
+    source |> window 0. (125.90625 * decay 0.20369 hit)
+      |> Filter.lpf freq (0.71 + 1.41094 * decay 0.00167 hit) |> drive 1.01339
+      |> output (0.31614 * level) amp
+  ;;
+
+  let lsbling4 = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let depth_a = 0.53127 * contour 0.00045 1.73645 0.;
+    let depth_b = 0.76 * contour 0.00045 0.04228 0.;
+    let source = tone (3. - 0.1332 * decay 0.01071 hit) (3.90216 * hz) (11.60645 * hz) (2.02945 * hz) (9.70504 * hz)
+      depth_a depth_b 1. 0.02461 -0.40573 0.65354;
+    let freq = cutoff 1. 108.70312;
+    let amp = note length 0.00141 0.01558 0.44094 0.02381;
+    source |> drive 7. |> window 0. (125.90625 * decay 0.04049 hit)
+      |> Filter.peak freq 0.45 (1.1 + 8.66422 * decay 0.00167 hit)
+      |> output (0.24252 * level) amp
+  ;;
+
+  # Pads, SID and stabs
+  let padfairy = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let ratio_a = Math.max 0.02 (2.12441 + 0.00534 * lfnoise0 6.4541 -1. 1.);
+    let ratio_b2 = Math.max 0.02 ((Math.max 0.02 (3.75162 + 3.81187 * lfnoise0 1.5 -1. 1.)) - 0.00534 * lfnoise0 6.4541 -1. 1.);
+    let depth_a = 0.;
+    let depth_b = 0.76 * contour 0.00945 0.1432 0.47244;
+    let source = tone 7. (1.00021 * hz) (ratio_a * hz) (2. * hz) (ratio_b2 * hz)
+      depth_a depth_b 0. 0.00583 (0.06406 + 2.11771 * lfnoise0 1.5 -1. 1.) 0.48819;
+    let position = (78.83203 + 14.74219 * rand_trig -1. 1. hit) + 46.5 * contour 0.01328 0.0184 0.;
+    let freq = cutoff 1. position;
+    let amp = strike length 0.00865 0.18095;
+    source |> Filter.lpf freq 0.91499
+      |> output (0.22953 * level) amp
+  ;;
+
+  let padsteow = @Audio fn hz length level ->
+    let source = swarmer hz 0.25 2. 2. (0.04838 + 0.00664 * lfnoise0 0.375 -1. 1.) 0.06 0.00493 1.;
+    let freq = cutoff 1. (82.57031 + 27.79688 * lfnoise0 0.75 -1. 1.);
+    let amp = strike length 0.00114 0.05555;
+    source |> drive 2.62044 |> window 60. 127.
+      |> Filter.peak freq 2.74276 -14.08
+      |> output (0.55 * level) amp
+  ;;
+
+  let padsttrill = @Audio fn hz length level ->
+    let pitch = 2. * hz;
+    let source = swarmer pitch 0.25 2. 2. 0.01407 1.164 0. 1.;
+    let freq = cutoff (Math.pow (hz / middle_c) 0.53) 100.33203;
+    let amp = strike length 0.03139 0.20052;
+    source |> drive 1.0837 |> window 82. 127.
+      |> Filter.lpf freq 1.36412 |> Filter.lpf freq 0.71
+      |> output (0.44606 * level) amp
+  ;;
+
+  let sid1 = @Audio fn hz length level ->
+    let source = wavetone (0.99977 * hz) 3. 0.55 0.;
+    let freq = cutoff 1. 127.;
+    let amp = note length 0.00045 0.01474 0.75591 0.015;
+    source |> Filter.peak freq 0.45 0.
+      |> output (0.46772 * level) amp
+  ;;
+
+  let sid2 = @Audio fn hz length level ->
+    let osc1 = wavetone (1.33544 * hz) 3. 0.5 0.;
+    let osc2 = wavetone hz 3. 0.5 0.;
+    let noise = window 0. 127. (sq_osc 2892.);
+    let source = 0.68504 * osc1 + 0.71654 * osc2 + noise;
+    let freq = cutoff 1. 127.;
+    let amp = note length 0.00267 0.01474 0.75591 0.05143;
+    source |> Filter.lpf freq 0.71 |> drive 2.87526
+      |> output (0.47638 * level) amp
+  ;;
+
+  let stabras = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let pitch = tune hz (0.02344 * rand_trig -1. 1. hit - 47.15625 * decay 0.04367 hit);
+    let depth_a = 0.84 * contour 0.00045 0.01474 0.;
+    let depth_b = 0.76 * contour 0.00945 0.00574 0.;
+    let source = tone 1. (0.25 * pitch) (1.75 * pitch) (12. * pitch) (5. * pitch)
+      depth_a depth_b 0.19685 0.03481 0. 0.;
+    let freq = cutoff 1. 113.37891;
+    let amp = strike length 0.00141 0.07181;
+    source |> window 39. 127.
+      |> Filter.peak freq 1.02319 4.62
+      |> output (0.40709 * level) amp
+  ;;
+
+  let stbln = @Audio fn hz length level ->
+    let pitch1 = tune hz (31.11719 + 0.375 * lfnoise0 192. -1. 1.);
+    let pitch2 = tune hz (-28.60156 + 0.60156 * lfnoise0 384. -1. 1.) - 0.00469;
+    let osc1 = wavetone pitch1 2. 1. 0.00168;
+    let osc2 = fold2 ((wavetone pitch2 0. 0.47 0.00168) * 1.7) 1.;
+    let source = 0.5748 * osc1 + 0.85827 * osc2;
+    let freq = cutoff 1. 85.42578;
+    let amp = strike length 0.00232 0.05277;
+    source |> crush 255.30235 |> drive 7.
+      |> Filter.peak freq 0.50239 -14.08
+      |> output (0.55 * level) amp
+  ;;
+
+  let stdreamy = @Audio fn hz length level ->
+    let depth_a = 0.0752 * contour 0.002 0.04993 0.;
+    let depth_b = 0.76 * contour 0.002 0.04228 0.;
+    let source = tone 2. hz hz (1.75 * hz) (5.99905 * hz)
+      depth_a depth_b 0.30709 0. 0.1474 0.14173;
+    let freq = cutoff (hz / middle_c) 50.96484;
+    let amp = strike length 0.00169 0.07958;
+    source |> window 0. 105.
+      |> resonator freq 0.76876 127. |> drive 1.05357
+      |> output (0.2685 * level) amp
+  ;;
+
+  let stpnyorgn = @Audio fn hz length level ->
+    let depth_a = 0.15754 * contour 0.00045 0.0132 0.43307;
+    let depth_b = 0.76 * contour 0.00045 0.01741 0.65354;
+    let source = tone 6. (0.62506 * hz) (3. * hz) (15. * hz) (8.99728 * hz)
+      depth_a depth_b 0.55118 0. -1.20208 0.50394;
+    let freq = cutoff (hz / middle_c) (2.81641 + 82.5 * contour 0.00067 0.43411 0.32283);
+    let amp = strike 0.02786 0.00434 0.14736;
+    source |> drive 1.48211
+      |> Filter.lpf freq 0.71
+      |> output (0.38976 * level) amp
+  ;;
+
+  let stsacred = @Audio fn hz length level ->
+    let depth_a = 0.25519;
+    let depth_b = 0.76;
+    let source = tone 8. (1.00027 * hz) (0.50006 * hz) (2.99945 * hz) (0.25003 * hz)
+      depth_a depth_b 0. 0.00951 0.42865 0.33858;
+    let freq = cutoff (hz / middle_c) 86.26172;
+    let amp = strike length 0.00045 0.05555;
+    source |> Filter.peak freq 2.14756 13.86 |> crush 871.7173
+      |> output (0.3811 * level) amp
+  ;;
+;

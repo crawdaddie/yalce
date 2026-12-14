@@ -1,0 +1,50 @@
+open libs/functional_ui/Ui;
+open libs/functional_ui/ImGui;
+
+let state = [| initial |];
+let model = state[0];
+let sub = [| model.sub |];
+let cutoff = [| model.cutoff |];
+let enabled = [| if model.enabled then 1. else 0. |];
+
+let set_sub = fn value: (Double) ->
+  let model = state[0];
+  state[0] := update (SetSub value) model;
+  ()
+;;
+
+let set_cutoff = fn value: (Double) ->
+  let model = state[0];
+  state[0] := update (SetCutoff value) model;
+  ()
+;;
+
+let set_enabled = fn value: (Bool) ->
+  let model = state[0];
+  state[0] := update (SetEnabled value) model;
+  ()
+;;
+
+let reset = fn () ->
+  let model = state[0];
+  state[0] := update Reset model;
+  sub[0] := 0.7;
+  cutoff[0] := 0.35;
+  enabled[0] := 1.;
+  ()
+;;
+
+let oscillator = fn () ->
+  row (fn () ->
+    slider "Sub" sub 0. 1. set_sub;
+    knob "Cutoff" cutoff 0. 1. set_cutoff
+  );
+  checkbox "Enabled" enabled set_enabled
+;;
+
+let build = fn () ->
+  group "Oscillator" oscillator;
+  button "Reset" reset
+;;
+
+window "Functional UI" 640 360 build;

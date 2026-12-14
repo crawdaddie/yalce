@@ -1,0 +1,30 @@
+open SophieKit;
+
+let bpm = 108.;
+let step = 60. / bpm / 4.;
+
+# Sixteenth-note transcription. Digits give bass gate length in steps.
+let bass_a = "11112.2.4.......";
+let bass_b = "14....2.4.......";
+let pulse = fn i ->
+  let pos = i % 16;
+  let bar = i / 16;
+  let bass = if bar % 2 == 0 then bass_a else bass_b;
+  match bass[pos] with
+  | '1' -> (Sophie.stomp step 59. |> play_node; ())
+  | '2' -> (Sophie.stomp (2. * step) 59. |> play_node; ())
+  | '4' -> (Sophie.stomp (3.94 * step) 59. |> play_node; ())
+  | _ -> ();
+  if pos == 8 then (Sophie.crack 0.9 |> play_node; ()) else ();
+  if pos == 12 then (Sophie.hinge (if bar % 2 == 0 then 1. else 0.97) 0.29 |> play_node; ()) else ();
+  if pos == 4 || pos == 10 then (Sophie.tick_metal 4134. 0.072 |> play_node; ()) else ();
+  if bar >= 2 && pos % 4 == 2 then (Sophie.tick_metal 1755. 0.072 |> play_node; ()) else ();
+  step
+;;
+
+let beat = fn () ->
+  for i = 0 .. 64 in (yield (pulse i));
+  yield 0.02
+;;
+
+beat () |> play_pattern 0.;

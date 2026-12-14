@@ -1,0 +1,19 @@
+open libs/functional_ui/Ui;
+
+let model0 = initial;
+let model1 = update (SetSub 0.25) model0;
+let model2 = update (SetCutoff 0.8) model1;
+let model3 = update (SetEnabled false) model2;
+
+let test = module () ->
+  let test_messages =
+    model3.sub == 0.25
+    && model3.cutoff == 0.8
+    && model3.enabled == false;
+
+  let reset = update Reset model3;
+  let test_reset =
+    reset.sub == 0.7
+    && reset.cutoff == 0.35
+    && reset.enabled == true;
+;

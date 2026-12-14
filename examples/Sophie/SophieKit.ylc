@@ -1,5 +1,5 @@
 # MIT, see Sophie.LICENSE. Adapted from mestela/schwung-sophie, abd132d.
-open DSP;
+open libs/audio_jit/DSP;
 import std/Math;
 
 let Sophie = module () ->

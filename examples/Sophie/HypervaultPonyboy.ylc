@@ -1,0 +1,127 @@
+# HYPERVAULT's Ponyboy-like A13 drum pattern and A14 organ break.
+open DissonantWitchcraft;
+
+let step = 60. / (12962. / 120.) / 4.;
+let pulses = 24;
+# Position in 1/384 notes, hardware track, MIDI note, velocity, gate in steps, tone.
+
+let drums = [|
+  (0, 1, 60, 127, 3.000, 64),
+  (0, 4, 55, 94, 1.000, 64),
+  (0, 12, 76, 127, 1.630, 64),
+  (0, 13, 51, 98, 0.125, 15),
+  (24, 4, 55, 94, 1.000, 64),
+  (48, 4, 55, 89, 1.000, 64),
+  (72, 3, 60, 127, 1.000, 64),
+  (72, 4, 55, 90, 1.000, 64),
+  (96, 4, 55, 85, 1.000, 64),
+  (120, 4, 55, 86, 1.000, 64),
+  (144, 1, 60, 127, 3.000, 64),
+  (144, 4, 55, 67, 1.000, 64),
+  (168, 4, 55, 74, 1.000, 64),
+  (192, 1, 60, 127, 3.000, 64),
+  (192, 4, 55, 76, 1.000, 64),
+  (192, 6, 60, 100, 1.000, 68),
+  (200, 6, 60, 100, 1.000, 91),
+  (200, 14, 60, 100, 1.000, 64),
+  (216, 1, 60, 127, 3.000, 64),
+  (216, 4, 55, 68, 1.000, 64),
+  (240, 4, 55, 69, 1.000, 64),
+  (264, 4, 55, 61, 1.000, 64),
+  (288, 3, 60, 127, 1.000, 64),
+  (288, 4, 55, 56, 1.000, 64),
+  (312, 4, 55, 39, 1.000, 64),
+  (336, 4, 55, 27, 1.000, 64),
+  (360, 4, 55, 27, 1.000, 64),
+  (384, 1, 60, 127, 0.625, 64),
+  (384, 4, 55, 22, 1.000, 64),
+  (384, 5, 60, 70, 0.563, 70),
+  (384, 13, 54, 34, 0.438, 15),
+  (408, 1, 60, 127, 0.625, 64),
+  (408, 4, 55, 20, 1.000, 64),
+  (408, 5, 60, 85, 0.563, 70),
+  (408, 13, 54, 61, 0.438, 15),
+  (432, 1, 60, 127, 1.440, 64),
+  (432, 4, 55, 20, 1.000, 64),
+  (432, 5, 60, 96, 0.563, 70),
+  (432, 13, 59, 98, 0.438, 15),
+  (456, 1, 60, 127, 3.000, 64),
+  (456, 5, 60, 96, 0.563, 70),
+  (456, 13, 51, 98, 0.438, 15),
+  (480, 1, 60, 127, 3.000, 64),
+  (480, 5, 59, 115, 0.563, 91),
+  (480, 13, 55, 108, 0.438, 15),
+  (528, 1, 60, 127, 3.000, 64),
+  (528, 5, 65, 127, 0.563, 80),
+  (528, 13, 51, 127, 3.380, 23),
+  (576, 1, 60, 127, 3.000, 64),
+  (576, 5, 54, 127, 0.563, 75),
+  (576, 6, 53, 100, 1.000, 68),
+  (576, 13, 51, 98, 1.500, 15),
+  (577, 13, 51, 127, 4.000, 17),
+  (584, 6, 53, 100, 1.000, 91),
+  (584, 14, 60, 100, 1.000, 64),
+  (648, 3, 60, 127, 1.000, 64),
+  (672, 4, 55, 68, 1.000, 64),
+  (696, 4, 55, 62, 1.000, 64),
+  (720, 4, 55, 80, 1.000, 64),
+  (744, 4, 55, 94, 1.000, 64)
+|];
+
+let organ = [|
+  (48, 7, 61, 127, 1.000, 41),
+  (48, 7, 64, 127, 1.000, 41),
+  (48, 7, 68, 127, 1.000, 41),
+  (48, 7, 75, 127, 1.000, 41),
+  (168, 7, 66, 127, 1.000, 31),
+  (168, 7, 69, 127, 1.000, 31),
+  (168, 7, 73, 127, 1.000, 31),
+  (168, 7, 80, 127, 1.000, 31),
+  (240, 7, 61, 127, 1.000, 41),
+  (240, 7, 64, 127, 1.000, 41),
+  (240, 7, 68, 127, 1.000, 41),
+  (240, 7, 75, 127, 1.000, 41)
+|];
+
+
+let hit = fn track note vel length tone ->
+  let hz = midi_freq (Double note);
+  let v = Double vel / 127.;
+  let dur = length * step;
+  let color = Double tone / 127.;
+  match track with
+  | 1 -> (DissonantWitchcraft.pony_body (0.17 * hz) dur (0.38 * v) |> play_node; ())
+  | 3 -> (DissonantWitchcraft.crunch (0.20 * hz) (0.25 * v) |> play_node; ())
+  | 4 -> (DissonantWitchcraft.trill hz dur (0.10 * v) |> play_node; ())
+  | 5 -> (DissonantWitchcraft.clank (2.34 * hz) (1.3 + color) dur (0.15 * v) 0.62 |> play_node; ())
+  | 6 -> (DissonantWitchcraft.pony_snare (0.75 * hz) (1400. + 2600. * color) (0.25 * v) |> play_node; ())
+  | 7 -> (DissonantWitchcraft.pony_organ hz dur (0.018 + 0.18 * color) (0.16 * v) |> play_node; ())
+  | 12 -> (DissonantWitchcraft.clank hz 1.81 dur (0.12 * v) 0.56 |> play_node; ())
+  | 13 -> (DissonantWitchcraft.clank (2.8 * hz) (1.05 + 0.035 * Double tone) dur (0.18 * v) 0.32 |> play_node; ())
+  | 14 -> (DissonantWitchcraft.long_whip (0.56 * v) 0.52 |> play_node; ())
+  | _ -> ()
+;;
+
+let section = fn events steps ->
+  let cursor = [|0|];
+  for i = 0 .. array_size events in (
+    let (at, track, note, velocity, length, tone) = events[i];
+    if at > cursor[0] then (yield Double (at - cursor[0]) * step / Double pulses; ());
+    hit track note velocity length tone;
+    cursor[0] := at
+  );
+  yield Double (steps * pulses - cursor[0]) * step / Double pulses
+;;
+
+# A13 and A14 have no stored song chain. Alternate beat and organ for this playback.
+let song = fn () ->
+  yield 0.016;
+  yield section drums 32;
+  yield section drums 32;
+  yield section organ 16;
+  yield section drums 32;
+  yield section organ 16;
+  yield 0.2
+;;
+
+song () |> play_pattern 0.;

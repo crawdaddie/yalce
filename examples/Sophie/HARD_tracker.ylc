@@ -1,4 +1,5 @@
-open libs/audio_jit/SophieKit;
+open SophieKit;
+open DissonantWitchcraft;
 import Tracker;
 import Sampler;
 import libs/audio_jit/SF;
@@ -16,8 +17,8 @@ let param = fn params key fallback ->
   value[0]
 ;;
 
-# Plate and slam presets keep the inharmonic frequency pairs together.
-let plates = [|(829., 2.), (2630., 0.557), (1046.5, 2.), (1568., 1.5), (1396.9, 2.)|];
+# Measured ringing frequencies for the low, high, and answering backbeats.
+let plates = [|(829., 1658., 1825.), (2689., 2750., 2581.), (1860., 1690., 3246.)|];
 let slams = [|(683., 583.), (1356., 800.), (1397., 800.)|];
 
 # Source start and length in tracker steps. The stem leads its first downbeat by 30 ms.
@@ -49,19 +50,25 @@ let play_hit = fn ctx dur note instr params ->
     Sophie.verse_slam rim plate |> play_node; ()
   )
   | 3 -> (
-    let (root, ratio) = plates[tuning % array_size plates];
-    Sophie.metal_plate root ratio |> play_node; ()
+    let (body, rim, plate) = plates[tuning % array_size plates];
+    DissonantWitchcraft.hard_clank body rim plate |> play_node; ()
   )
   | 4 -> (Sophie.hat (0.5 * level) |> play_node; ())
-  | 5 -> (Sophie.whip_at level pan |> play_node; ())
+  | 5 -> (
+    let voice = match tuning with
+      | 1 -> DissonantWitchcraft.short_whip level pan
+      | 2 -> DissonantWitchcraft.long_whip level pan
+      | _ -> DissonantWitchcraft.wave_whip level pan;
+    voice |> play_node; ()
+  )
   | 6 -> (
     let root = Math.floor (hz + 0.5) + Double (get 'u' 0 - get 'b' 0);
     Sophie.bent_tom root pan |> play_node; ()
   )
-  | 7 -> (Sophie.pluck hz gate level pan |> play_node; ())
-  | 8 -> (Sophie.hoover_hook hz gate level |> play_node; ())
-  | 9 -> (Sophie.twinkle hz gate level |> play_node; ())
-  | 10 -> (Sophie.hoover hz gate level |> play_node; ())
+  | 7 -> (DissonantWitchcraft.hook_chime hz gate level pan |> play_node; ())
+  | 8 -> (DissonantWitchcraft.hard_bass hz gate level |> play_node; ())
+  | 9 -> (DissonantWitchcraft.glass_chime hz gate level |> play_node; ())
+  | 10 -> (DissonantWitchcraft.hard_bass hz gate level |> play_node; ())
   | 11 -> (
     let slice = get 's' 0;
     if slice < array_size vocals then (
@@ -74,7 +81,7 @@ let play_hit = fn ctx dur note instr params ->
   | 12 -> (Sophie.rubber_scrape hz gate level pan |> play_node; ())
   | 13 -> (Sophie.bubble_pop hz level pan |> play_node; ())
   | 14 -> (Sophie.bubble_tom hz level pan |> play_node; ())
-  | 15 -> (Sophie.rising_swish level pan |> play_node; ())
+  | 15 -> (DissonantWitchcraft.swish level pan |> play_node; ())
   | _ -> ()
 ;;
 
@@ -94,7 +101,7 @@ let hard = fn sections: (Array of (Array of (Int, Tracker.Atom))) ->
 let open_file = extern fn String -> String -> Option of Ptr;
 let read_bytes = extern fn Ptr -> String;
 let fclose = extern fn Ptr -> ();
-match open_file "./HARD.csv" "rb" with
+match open_file "./examples/Sophie/HARD.csv" "rb" with
 | Some fd -> (
   let sections = read_bytes fd |> Tracker.CSV.split_pats |> Arrays.map Tracker.parse_pattern;
   fclose fd;

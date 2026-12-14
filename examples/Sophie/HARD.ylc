@@ -1,5 +1,5 @@
 import std/Math;
-open libs/audio_jit/SophieKit;
+open SophieKit;
 
 # Arrangement from transcript.txt. Each 32-step row is one bar at 84 BPM.
 let bpm = 84.;

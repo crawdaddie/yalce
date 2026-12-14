@@ -1,0 +1,115 @@
+# ./build/ylc examples/Sophie/DN2Editor.ylc
+open DissonantWitchcraft;
+import libs/functional_ui/ImGui;
+open libs/persistence/Persistence;
+
+# Each hit reads a fresh patch. Existing notes keep their release.
+let voice = @Audio fn hz length level attack tail sustain release bend bend_time
+    shape spread motion jitter mix position q gain saturation depth
+    fa fd fs fh fr ac dc rc ->
+  let sweep = adshr fa fd fs fh fr ac dc rc (trig 0.);
+  DissonantWitchcraft.basshard_patch hz length level attack tail sustain release
+    bend bend_time shape spread motion jitter mix (position + depth * sweep) q gain saturation
+;;
+
+let defaults = [|
+  DissonantWitchcraft.middle_c, 0.32, 0.25,
+  0.00169, 0.01474, 0.75591, 0.05143,
+  9.23438, 0.00211,
+  1.575, 0.02686, 0.204, 0.00323, 0.37795,
+  66.80469, 0.45, -14.08, 7., 0.,
+  0.01, 0.12, 0.3, 0.1, 0.12, 0., 0., 0.
+|];
+let blob = ylc_persist_blob_open (cstr (local_blob_path ()));
+let saved = persist_named "BASSHARD" defaults;
+let patch =
+  if ylc_persist_size blob < 0 || array_size saved != array_size defaults then (
+    print "Cannot persist BASSHARD. Edits will be temporary.\n";
+    array_fill (array_size defaults) (fn i -> defaults[i])
+  ) else saved;
+let looping = [|0.|];
+let interval = [|0.6|];
+
+let reset = fn () ->
+  for i = 0 .. array_size defaults in (patch[i] := defaults[i]);
+  save_blob ()
+;;
+
+let play = fn () -> synth voice patch |> play_node; ();;
+
+let preview = fn () ->
+  if looping[0] > 0. then play ();
+  yield interval[0];
+  yield preview ()
+;;
+
+let index = pmap voice;
+
+let keys = "AWSEDFTGYHUJK";
+let middle_c = 60;
+let on_key = fn key ->
+  let letter = ImGui.key_letter key in
+  for i = 0 .. array_size keys in (
+    if keys[i] == letter then (
+      patch[index "hz"] := midi_freq (Double (middle_c + i));
+      play ()
+    )
+  )
+;;
+
+let changed = fn _ -> save_blob ();;
+
+let dial = fn label param low high ->
+  let i = index param in
+  ImGui.knob label (patch[i .. (i + 1)]) low high changed
+;;
+
+let control = fn label param low high ->
+  let i = index param in
+  ImGui.slider label (patch[i .. (i + 1)]) low high changed
+;;
+
+ImGui.window "DN2   /   HYPERVAULT   /   BASSHARD" 528 770 (fn () ->
+  ImGui.row (fn () ->
+    ImGui.button "Play" play;
+    ImGui.checkbox "Loop" looping (fn _ -> ());
+    ImGui.button "Reset" reset
+  );
+  ImGui.key_input "Play C4-C5    A W S E D F T G Y H U J K" on_key;
+  ImGui.slider "Interval (s)" interval 0.25 2. (fn _ -> ());
+  control "Pitch (Hz)" "hz" 55. 523.26;
+  control "Gate (s)" "length" 0.01 1.5;
+  control "Level" "level" 0. 0.6;
+
+  ImGui.static_group "Swarmer" (fn () ->
+    ImGui.row (fn () ->
+      dial "Shape" "shape" 0. 3.;
+      dial "Spread" "spread" 0. 0.12;
+      dial "Motion" "motion" 0. 1.;
+      dial "Jitter" "jitter" 0. 0.02;
+      dial "Mix" "mix" 0. 1.
+    );
+    control "Bend (st)" "bend" -36. 36.;
+    control "Bend time (s)" "bend_time" 0.0004 0.15
+  );
+
+  ImGui.static_group "Amplitude" (fn () ->
+    control "Attack (s)" "attack" 0.0004 0.4;
+    control "Decay (s)" "tail" 0.001 0.8;
+    control "Sustain" "sustain" 0. 1.;
+    control "Release (s)" "release" 0.001 1.5
+  );
+
+  ImGui.static_group "Peak EQ" (fn () ->
+    ImGui.row (fn () ->
+      dial "Center" "position" 0. 127.;
+      dial "Q" "q" 0.2 10.;
+      dial "Gain (dB)" "gain" -18. 18.;
+      dial "Drive" "saturation" 0.5 12.;
+      dial "Env (st)" "depth" -96. 96.
+    );
+    ImGui.adshr_edit "Center envelope   /   Turn up Env to hear" (patch[index "fa" .. array_size patch]) save_blob
+  )
+);
+
+preview () |> play_pattern 0.;

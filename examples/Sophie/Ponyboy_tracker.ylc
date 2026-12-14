@@ -1,0 +1,59 @@
+open SophieKit;
+import Tracker;
+import std/Arrays;
+
+let bpm = 108.;
+let kick_gain = 0.5;
+let step = 60. / bpm / 4.;
+
+let param = fn params key fallback ->
+  let value = [|fallback|];
+  for i = 0 .. array_size params in (
+    let (name, n) = params[i];
+    if name == key then value[0] := n
+  );
+  value[0]
+;;
+
+let play_hit = fn ctx dur note instr params ->
+  let get = param params;
+  let level = Double (get 'v' 100) / 100.;
+  match instr with
+  | 0 -> (
+    let steps = get 'l' 0;
+    let length = if steps == 0 then dur else Double steps * step;
+    # Leave a short gap after a sustained stomp.
+    Sophie.driven_stomp (if steps == 4 then length - 0.06 * step else length) (Double (get 'g' 6)) (kick_gain * level) |> play_node; ()
+  )
+  | 1 -> (Sophie.crack level |> play_node; ())
+  | 2 -> (Sophie.hinge (Double (get 't' 100) / 100.) (Double (get 'l' 3) * step) |> play_node; ())
+  | 3 -> (Sophie.tick_metal (midi_freq (Double note)) (0.1 * level) |> play_node; ())
+  | 4 -> (Sophie.ring_tail (midi_freq (Double note)) (Double (get 'l' 4) * step) level |> play_node; ())
+  | 5 -> (Sophie.struck_metal (midi_freq (Double note)) (Double (get 'l' 2) * step) level |> play_node; ())
+  | 6 -> (Sophie.kick_metal (midi_freq (Double note)) (Double (get 'a' 20) / 1000.) level |> play_node; ())
+  | _ -> ()
+;;
+
+let ponyboy = fn sections: (Array of (Array of (Int, Tracker.Atom))) ->
+  for i = 0 .. array_size sections in (
+    let section = sections[i];
+    if array_size section > 0 then (
+      let ctx = (bpm: bpm, spl: step, logical_time: 0., plist: []);
+      yield (Tracker.pattern_cor_ctx ctx 0 section |> cor_map (Tracker.handle_ev_ctx play_hit));
+      ()
+    )
+  );
+  yield 0.02
+;;
+
+let open_file = extern fn String -> String -> Option of Ptr;
+let read_bytes = extern fn Ptr -> String;
+let fclose = extern fn Ptr -> ();
+match open_file "./examples/Sophie/Ponyboy.csv" "rb" with
+| Some fd -> (
+  let sections = read_bytes fd |> Tracker.CSV.split_pats |> Arrays.map Tracker.parse_pattern;
+  fclose fd;
+  ponyboy sections |> play_pattern 0.;
+  ()
+)
+| None -> print "could not open Ponyboy.csv\n"

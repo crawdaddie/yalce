@@ -46,6 +46,7 @@ dev/kernel/*.ipynb
 # macOS
 .DS_Store
 .repl_history*
+/examples/Sophie/DN2Editor.blob
 
 
 euler/
