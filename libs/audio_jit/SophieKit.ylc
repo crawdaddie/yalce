@@ -240,19 +240,86 @@ let Sophie = module () ->
     drum_gain * velocity * air * gate * decay (1. / 53.) hit
   ;;
 
-  # A rising swish breaks into a short crack. Its reflection crosses the stereo field.
-  let whip = @Audio fn side ->
+  # Air leads into the snap, then brightens as the strap passes.
+  let whip_at = @Audio fn level side ->
     let hit = trig 0.;
     let t = sweep 1. 0.;
-    let swish_time = 0.021;
+    let air = white ();
+    let snap = decay 0.00055 hit - decay 0.00016 hit;
+    let rebound = delay 0.0065 0.008 snap;
+    let impact = decay 0.023 hit;
+    let strap = (3.4 * (snap - 0.38 * rebound) + air * impact)
+      |> Filter.bpf (950. + 850. * impact) 1.15;
+
+    let swish_time = 0.033;
     let rise = Math.min 1. (t / swish_time);
     let hold = rect swish_time hit;
-    let fall = hold + decay (1. / 44.) (1. - hold);
-    let swish = white () |> Filter.bpf (1500. + 5500. * rise * fall) 0.95;
-    let snap = fm_op (1700. + 1600. * fall) (1.3 * sin_osc 1117.);
-    let dry = (0.50 * swish + 0.13 * snap * fall) * rise * rise * fall;
-    let gate = rect 0.19 hit |> asr 0.001 1. 0.008 |> kill_on_end;
-    drum_gain * gate * (pan 2 side dry + pan 2 (1. - side) (0.19 * delay 0.026 0.03 dry))
+    let fall = hold + decay 0.022 (1. - hold);
+    let sweep_band = air |> Filter.bpf (650. + 1050. * rise * fall) 1.4;
+    let edge = air |> Filter.bpf 5600. 0.95;
+    let crack = (0.75 * Math.tanh (2.65 * strap)) |> Filter.lpf 4300. 0.8 |> delay 0.009 0.010;
+    let dry = crack + rise * fall * (1.15 * sweep_band + 0.40 * rise * edge);
+    let gate = rect 0.16 hit |> asr 0.00015 1. 0.009 |> kill_on_end;
+    level * 0.93 * drum_gain * gate * (pan 2 side dry + pan 2 (1. - side) (0.16 * delay 0.018 0.025 dry))
+  ;;
+
+  let whip = @Audio fn side -> whip_at 1. side;;
+
+  # Sweep a narrow noise band upward under the pluck, then cut the hiss short.
+  let rising_swish = @Audio fn level side ->
+    let hit = trig 0.;
+    let sweep_time = 0.058;
+    let rise = Math.min 1. (sweep 1. 0. / sweep_time);
+    let center = 460. + 6100. * rise * rise;
+    let air = white () |> Filter.bpf center 2.4;
+    let gate = rect sweep_time hit |> asr 0.004 1. 0.018 |> kill_on_end;
+    pan 2 side (level * drum_gain * 1.65 * air * gate)
+  ;;
+
+  # Uneven releases roughen the drag. Under tension they lock into a pitched squeal.
+  let rubber_scrape = @Audio fn hz length level side ->
+    let hit = trig 0.;
+    let travel = Math.min 1. (sweep 1. 0. / length);
+    let catch = Math.clamp 0. 1. ((travel - 0.21) / 0.05);
+    let release = Math.clamp 0. 1. ((travel - 0.74) / 0.09);
+    let rate = hz * (0.40 + 0.65 * catch + 1.15 * release);
+    let jitter = lfnoise (0.47 * hz) -1. 1.;
+    let slip = trig (rate * (1. + (0.29 - 0.15 * catch - 0.08 * release) * jitter));
+    let contact = decay (0.13 / rate) slip;
+    let ridge = contact |> Filter.bpf rate 1.4;
+    let rasp = contact |> Filter.bpf (2.12 * rate) 1.1;
+    let friction = white ();
+    let grain = friction |> Filter.bpf (3.4 * rate) 0.8;
+    let drag = friction |> Filter.lpf (0.67 * rate) 1.3;
+
+    let grip = lfnoise 21. -1. 1.;
+    let pressure = (0.07 + 0.93 * travel) * (1. + (0.65 - 0.40 * release) * grip);
+    let gate = rect length hit |> asr 0.006 1. 0.016 |> kill_on_end;
+    let rub = 1.45 * ridge + 0.47 * rasp + (0.36 - 0.22 * catch) * grain;
+    pan 2 side (level * gate * pressure * (rub + (1.35 - 1.10 * release) * drag))
+  ;;
+
+  # A quickly rising cavity tone makes each pop rounder than a metal tick.
+  let bubble_pop = @Audio fn hz level side ->
+    let hit = trig 0.;
+    let bend = decay 0.036 hit;
+    let pitch = hz * (1. - 0.60 * bend);
+    let pop = fm_op pitch (0.17 * bend * sin_osc (1.48 * pitch));
+    let lip = white () |> Filter.bpf (2.7 * pitch) 1.5;
+    let gate = rect 0.18 hit |> asr 0.003 1. 0.012 |> kill_on_end;
+    pan 2 side (level * gate * decay 0.049 hit * (0.68 * pop + 0.19 * lip * bend))
+  ;;
+
+  # A rounded pitch scoop meets a short noisy rim on the verse rolls.
+  let bubble_tom = @Audio fn hz level side ->
+    let hit = trig 0.;
+    let rim = decay 0.006 hit;
+    let bend = decay 0.026 hit;
+    let pitch = hz * (1. + 0.72 * bend - 1.08 * rim);
+    let head = fm_op pitch ((0.06 + 0.38 * bend) * sin_osc (1.52 * pitch));
+    let snap = white () |> Filter.bpf (7. * hz) 0.9;
+    let gate = rect 0.17 hit |> asr 0.0008 1. 0.008 |> kill_on_end;
+    pan 2 side (drum_gain * level * gate * (0.66 * head * decay 0.041 hit + 0.85 * snap * rim))
   ;;
 
   # The head bends down while an inharmonic rim dies away.
@@ -306,21 +373,36 @@ let Sophie = module () ->
     level * gate * (0.135 * root + 0.279 * glass + 0.198 * headroom * shimmer)
   ;;
 
-  # Keep the sub centered while the detuned saw pairs beat across the stereo field.
+  # Separate the detuned upper voices so the hook can bend against a steady sub.
+  let hoover_saws = @Audio fn pitch cutoff ->
+    let spread = 1.021;
+    let left = saw_osc (pitch / spread) + 0.65 * saw_osc (2.012 * pitch);
+    let right = saw_osc (pitch * spread) + 0.65 * saw_osc (1.988 * pitch);
+    let l = Math.tanh (1.6 * left) |> Filter.hpf 145. 0.7 |> Filter.lpf cutoff 0.95;
+    let r = Math.tanh (1.6 * right) |> Filter.hpf 145. 0.7 |> Filter.lpf cutoff 0.95;
+    pan 2 0.12 l + pan 2 0.88 r
+  ;;
+
   let hoover = @Audio fn hz length level ->
     let hit = trig 0.;
     let attack = decay (1. / 12.) hit;
     let pitch = hz * (1. + 0.045 * attack);
-    let spread = 1.021;
-    let left = saw_osc (pitch / spread) + 0.65 * saw_osc (2.012 * pitch);
-    let right = saw_osc (pitch * spread) + 0.65 * saw_osc (1.988 * pitch);
-    let cutoff = 1550. + 4200. * attack;
-    let l = Math.tanh (1.6 * left) |> Filter.hpf 145. 0.7 |> Filter.lpf cutoff 0.95;
-    let r = Math.tanh (1.6 * right) |> Filter.hpf 145. 0.7 |> Filter.lpf cutoff 0.95;
-    let swarm = pan 2 0.12 l + pan 2 0.88 r;
+    let swarm = hoover_saws pitch (1550. + 4200. * attack);
     let sub = pan 2 0.5 (sin_osc hz);
     let gate = rect length hit |> asr 0.004 1. 0.032 |> kill_on_end;
     level * gate * (0.74 * sub + 0.57 * swarm)
+  ;;
+
+  # The saws dive past the note and pull back up. The held F has time to settle.
+  let hoover_hook = @Audio fn hz length level ->
+    let hit = trig 0.;
+    let bite = decay 0.029 hit;
+    let pull = decay 0.090 hit;
+    let pitch = hz * (1. + 0.93 * bite - 0.32 * pull);
+    let swarm = hoover_saws pitch (1350. + 4300. * pull);
+    let core = Math.tanh (1.8 * sin_osc hz + 0.32 * saw_osc hz);
+    let gate = rect length hit |> asr 0.002 1. 0.024 |> kill_on_end;
+    0.55 * level * gate * (pan 2 0.5 core + 1.45 * swarm)
   ;;
 
   # Ponyboy voices

@@ -53,13 +53,13 @@ let play_hit = fn ctx dur note instr params ->
     Sophie.metal_plate root ratio |> play_node; ()
   )
   | 4 -> (Sophie.hat (0.5 * level) |> play_node; ())
-  | 5 -> (Sophie.whip pan |> play_node; ())
+  | 5 -> (Sophie.whip_at level pan |> play_node; ())
   | 6 -> (
     let root = Math.floor (hz + 0.5) + Double (get 'u' 0 - get 'b' 0);
     Sophie.bent_tom root pan |> play_node; ()
   )
   | 7 -> (Sophie.pluck hz gate level pan |> play_node; ())
-  | 8 -> (Sophie.bass_hook hz gate level |> play_node; ())
+  | 8 -> (Sophie.hoover_hook hz gate level |> play_node; ())
   | 9 -> (Sophie.twinkle hz gate level |> play_node; ())
   | 10 -> (Sophie.hoover hz gate level |> play_node; ())
   | 11 -> (
@@ -71,6 +71,10 @@ let play_hit = fn ctx dur note instr params ->
       | None -> print "could not load HARD acapella slice\n"
     ) else ()
   )
+  | 12 -> (Sophie.rubber_scrape hz gate level pan |> play_node; ())
+  | 13 -> (Sophie.bubble_pop hz level pan |> play_node; ())
+  | 14 -> (Sophie.bubble_tom hz level pan |> play_node; ())
+  | 15 -> (Sophie.rising_swish level pan |> play_node; ())
   | _ -> ()
 ;;
 
