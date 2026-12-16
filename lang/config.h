@@ -2,6 +2,8 @@
 #define _LANG_CONFIG_H
 #include <stdbool.h>
 
+#define YLC_OPT_O3 "default<O3>"
+
 typedef struct RTConfig {
   bool interactive_mode;
   bool test_mode;
@@ -18,6 +20,7 @@ typedef struct RTConfig {
   const char *opt_level;
   const char **input_scripts;
   int num_input_scripts;
+  const char *object_path;
 
 } RTConfig;
 extern RTConfig ylc_config;

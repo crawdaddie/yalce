@@ -7,6 +7,7 @@ Percussion follows [drums.ylc](../drums.ylc); string layering follows
 
 | File | Voices | Arguments |
 | --- | --- | --- |
+| [feedback.ylc](feedback.ylc) | [`vault`, `shear`, `ballast`](feedback.md) | frequency Hz, gate seconds |
 | [guitars.ylc](guitars.ylc) | `acoustic_guitar`, `electric_guitar` | frequency Hz, gate seconds |
 | [advanced.ylc](advanced.ylc) | `additive_pluck`, `vowel_ee`, `sample_hold`, `body_pluck`, `spit_brass`, `pwm_pad` | frequency Hz, gate seconds |
 | [percussion.ylc](percussion.ylc) | `timpani`, `bell` | frequency Hz, total seconds |

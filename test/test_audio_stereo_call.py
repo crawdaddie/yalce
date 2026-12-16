@@ -66,8 +66,11 @@ stereo_check (stereo_partial ()) 6. 20.;
 stereo_check (stereo_scale 2. (PairProbe.stereo_outer ())) 6. 20.;
 stereo_check (stereo_scale 2. 3.) 6. 6.;
 ''')
-    result = subprocess.run([
-        ROOT / 'build/ylc', '--verify-ir', '--base', ROOT, source,
-    ], cwd=ROOT, text=True, capture_output=True, timeout=60)
-    assert result.returncode == 0, result.stdout + result.stderr
+    for level in ('-O0', '-O3'):
+        result = subprocess.run([
+            ROOT / 'build/ylc', level, '--dump-ir', '--verify-ir', '--base', ROOT, source,
+        ], cwd=ROOT, text=True, capture_output=True, timeout=60)
+        assert result.returncode == 0, result.stdout + result.stderr
+        # A standalone synth should only JIT the DSP it uses.
+        assert '@ylc_audio_pitchshift_kernel(' not in result.stderr, level
     print('Nested stereo channel arithmetic, broadcast, and filtering passed')

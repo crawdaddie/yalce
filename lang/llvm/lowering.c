@@ -356,6 +356,7 @@ static bool lower_mir_link_llvm_bitcode_dependencies(MirProgram *prog,
     return true;
   }
 
+  LLVMValueRef previous = LLVMGetLastFunction(module);
   for (size_t i = 0; i < prog->llvm_bitcode_paths.len; i++) {
     const char *path = prog->llvm_bitcode_paths.items
                            ? prog->llvm_bitcode_paths.items[i]
@@ -365,6 +366,17 @@ static bool lower_mir_link_llvm_bitcode_dependencies(MirProgram *prog,
     }
     if (!ylc_link_llvm_bitcode_file(module, path)) {
       return false;
+    }
+  }
+
+  // Later scripts and REPL inputs can still reference exported kernels.
+  if (!ylc_config.interactive_mode && ylc_config.num_input_scripts == 1) {
+    LLVMValueRef first = previous ? LLVMGetNextFunction(previous)
+                                  : LLVMGetFirstFunction(module);
+    for (LLVMValueRef fn = first; fn; fn = LLVMGetNextFunction(fn)) {
+      if (!LLVMIsDeclaration(fn) && LLVMGetLinkage(fn) == LLVMExternalLinkage) {
+        LLVMSetLinkage(fn, LLVMInternalLinkage);
+      }
     }
   }
 

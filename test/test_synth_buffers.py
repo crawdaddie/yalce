@@ -97,12 +97,12 @@ let stereo_player = @Audio fn buffer rate start ->
   SF.play2 buffer rate start (trig 0)
 ;;
 let check = fn () ->
-  match SF.load_ref "{first}" with
+  match SF.load_ref_opt "{first}" with
   | None -> print "FAIL first load\\n"
   | Some first -> (
     let one = kick first;
     let shared = kick first;
-    match SF.load_ref "{second}" with
+    match SF.load_ref_opt "{second}" with
     | None -> print "FAIL second load\\n"
     | Some second -> (
       let two = kick second;
@@ -165,7 +165,7 @@ let check = fn () ->
       for i = 0 .. 64 in SF.load_ref "{second}";
       probe_reset one;
       print `stable:{{probe_frame one 0}}\\n`;
-      match SF.load_ref "{temp}/missing.wav" with
+      match SF.load_ref_opt "{temp}/missing.wav" with
       | None -> print "missing:ok\\n"
       | Some _ -> print "FAIL missing file\\n"
 

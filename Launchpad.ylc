@@ -1,0 +1,53 @@
+import engine/bindings/MIDI;
+
+let char_of_int = extern fn Int -> Char;
+
+# Callbacks return the pad state: true = green, false = red.
+let callback = fn handler -> (fn () -> handler ());;
+let callbacks = [|array_fill_const 0 (callback (fn () -> true))|];
+let active = [|[| |]|];
+let launchpad = [|0|];
+let launchpad_name = "Launchpad Mini MIDI 1";
+let pad_channel = char_of_int 0;
+let pad_green = char_of_int 0x3c;
+let pad_red = char_of_int 0x0f;
+let pad_off = char_of_int 0x0c;
+let grid_width = 8;
+let grid_note_stride = 16;
+
+let light_pad = fn pad ->
+  let handlers = callbacks[0];
+  let color = if pad >= array_size handlers then pad_off
+    else if active[0][pad] then pad_green else pad_red;
+  let note = (pad / grid_width) * grid_note_stride + pad % grid_width;
+  MIDI.send_note_on (launchpad[0]) pad_channel (char_of_int note) color;
+  ()
+;;
+
+let press_pad = fn note velocity ->
+  let handlers = callbacks[0];
+  let col = note % grid_note_stride;
+  let pad = (note / grid_note_stride) * grid_width + col;
+  if velocity <= 0. || note < 0 || col >= grid_width || pad >= array_size handlers then ()
+  else (
+    let handler = handlers[pad];
+    active[0][pad] := handler ();
+    light_pad pad
+  )
+;;
+
+# shortcut: wrap bare functions with callback until callable array ABIs are unified.
+let setup = fn handlers ->
+  if array_size handlers > grid_width * grid_width then print "Launchpad grid supports 64 callbacks\n"
+  else (
+    let input = MIDI.connect_input launchpad_name;
+    let output = MIDI.midi_open launchpad_name;
+    if input == 0 && output != 0 then (
+      callbacks[0] := handlers;
+      active[0] := array_fill_const (array_size handlers) true;
+      launchpad[0] := output;
+      MIDI.register_note_on_handler 0 press_pad;
+      for pad = 0 .. (grid_width * grid_width) in light_pad pad
+    ) else print "Launchpad Mini unavailable\n"
+  )
+;;

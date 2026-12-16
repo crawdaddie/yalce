@@ -149,6 +149,40 @@ static _String alloc_string(const char *chars, size_t len) {
   return (_String){(int32_t)len, 0, payload};
 }
 
+static int script_argc;
+static char **script_argv;
+
+void ylc_set_args(int count, char **args) {
+  script_argc = count;
+  script_argv = args;
+}
+
+int ylc_argc(void) { return script_argc; }
+
+_String ylc_argv(int index) {
+  const char *arg = index >= 0 && index < script_argc ? script_argv[index] : "";
+  return alloc_string(arg, strlen(arg));
+}
+
+// The array and its strings can be dropped independently of process argv.
+_StringArray ylc_args(void) {
+  _String *args = ylc_rc_alloc(sizeof(*args) * script_argc);
+  if (!args) {
+    return (_StringArray){0};
+  }
+  for (int i = 0; i < script_argc; i++) {
+    args[i] = ylc_argv(i);
+    if (!args[i].chars) {
+      for (int j = 0; j < i; j++) {
+        __ylc_drop((void *)args[j].chars);
+      }
+      __ylc_drop(args);
+      return (_StringArray){0};
+    }
+  }
+  return (_StringArray){script_argc, 0, args};
+}
+
 static STRLIST *alloc_str_node(_String str) {
   STRLIST *node = ylc_rc_alloc(sizeof(STRLIST));
   if (node == NULL) {

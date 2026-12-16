@@ -177,6 +177,7 @@ Node *ylc_create_audio_frame_node(frame_perform_func_t frame_perform,
   return node;
 }
 
+#ifndef YLC_AUDIO_RUNTIME_ONLY
 #define PMAP_SEPARATOR '\x1f'
 
 /* Name -> ctor-input-index lookup over a separator-delimited name table. */
@@ -204,6 +205,7 @@ int ylc_pmap_lookup(const char *joined_names, int count, _String name) {
 #define MIR_AUDIO_CONTEXT_KIND "Audio"
 
 static const char SF_PLAY2[] = "sf_play2";
+static const char SF_PLAY_LOOP2[] = "sf_play_loop2";
 static const char SF_PLAY_LOOP[] = "sf_play_loop";
 
 /* SF owns the alias; only audio lowering assigns it resource semantics. */
@@ -4088,6 +4090,17 @@ static const AudioBuiltin audio_builtins[] = {
                          AUDIO_ARG_MASK(3) | AUDIO_ARG_MASK(4) |
                          AUDIO_ARG_MASK(5)},
 
+    {.name = SF_PLAY_LOOP2,
+     .source_argc = 6,
+     .kernel_symbol = "sf_play_loop_kernel",
+     .emit = emit_sf_play,
+     .state_size = sizeof(BufplayState),
+     .state_align = __alignof__(BufplayState),
+     .state_name = "sf.play_loop2",
+     .lane_expand_mask = AUDIO_ARG_MASK(1) | AUDIO_ARG_MASK(2) |
+                         AUDIO_ARG_MASK(3) | AUDIO_ARG_MASK(4) |
+                         AUDIO_ARG_MASK(5)},
+
     {.name = "bufplay",
      .source_argc = 4,
      .kernel_symbol = "ylc_audio_bufplay_kernel",
@@ -5849,13 +5862,16 @@ static AudioValue audio_builtin_emit_tabread_samp(const AudioBuiltin *builtin,
 static AudioValue emit_sf_play(const AudioBuiltin *builtin,
                                AudioCompileCtx *audio, Ast *origin,
                                AudioValue *args, size_t argc) {
-  const bool has_loop = builtin && strcmp(builtin->name, SF_PLAY_LOOP) == 0;
-  const int control_count = has_loop ? 5 : 3;
+  if (!builtin) {
+    return AUDIO_VALUE_NULL;
+  }
+  const int control_count = builtin->source_argc - 1;
   if (argc != (size_t)control_count + 1 || !is_buffer_ref(args[0].type)) {
     return AUDIO_VALUE_NULL;
   }
-  const int output_channels =
-      strcmp(builtin->name, SF_PLAY2) == 0 ? SF_PLAY_CHANNELS : 0;
+  const bool stereo = strcmp(builtin->name, SF_PLAY2) == 0 ||
+                      strcmp(builtin->name, SF_PLAY_LOOP2) == 0;
+  const int output_channels = stereo ? SF_PLAY_CHANNELS : 0;
   AudioMirKernelArgLanes controls[5];
   int lanes = 0;
   if (!audio_mir_normalize_num_kernel_args_masked(
@@ -9941,3 +9957,4 @@ __attribute__((constructor)) static void ylc_audio_jit_init(void) {
   ylc_register_mir_program_init(ylc_audio_jit_register_program);
   ylc_audio_jit_register_current_program(NULL);
 }
+#endif

@@ -1,0 +1,19 @@
+#!/bin/sh
+set -eu
+dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+usage() {
+    echo "Usage: $0 [audio-file]"
+    echo "Omit the file to start with an empty editor. Press r to record."
+}
+case ${1-} in
+    -h|--help) usage; exit 0 ;;
+    --) shift ;;
+esac
+if [ "$#" -gt 1 ]; then
+    usage >&2
+    exit 2
+fi
+# audio_jit resolves its kernel bitcode from the project root.
+export YLC_AUDIO_CWD=$PWD
+cd "$dir/../.."
+exec "$dir/../../build/ylc" -O0 --base "$dir/../.." "$dir/editor.ylc" -- "$@"

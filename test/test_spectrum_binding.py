@@ -12,3 +12,9 @@ assert "constexpr int spectrum_band_count = 96;" in panel
 assert "spectrum_peak_hold_seconds" in panel
 assert "ImGui::SetTooltip" in panel
 assert 'spectrum_live "Main spectrum"' in ui
+
+# Read one continuous window and smooth by elapsed time.
+assert "item.kind == Kind::Spectrum ? signal_history_size" in panel
+assert "spectrum_attack_seconds" in panel
+assert "spectrum_release_seconds" in panel
+assert "AddPolyline" in panel

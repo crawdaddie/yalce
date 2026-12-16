@@ -8,6 +8,7 @@ void __ylc_dup(void *ptr);
 #include "vendor/imgui/imgui.h"
 #include <SDL3/SDL.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <string>
@@ -41,7 +42,8 @@ constexpr double spectrum_min_frequency = 40.;
 constexpr double spectrum_max_frequency = 20000.;
 constexpr double spectrum_floor_db = -72.;
 constexpr double spectrum_silence = 1e-12;
-constexpr float spectrum_release = 0.9f;
+constexpr float spectrum_attack_seconds = 0.025f;
+constexpr float spectrum_release_seconds = 0.18f;
 constexpr float spectrum_peak_hold_seconds = 0.75f;
 constexpr float spectrum_peak_fall_per_second = 0.6f;
 constexpr double two_pi = 6.283185307179586;
@@ -276,10 +278,220 @@ struct SignalSelection {
 };
 
 struct SpectrumState {
-  std::vector<float> levels;
-  std::vector<float> peaks;
-  std::vector<float> peak_age;
+  float levels[spectrum_band_count] = {};
+  float peaks[spectrum_band_count] = {};
+  float peak_age[spectrum_band_count] = {};
 };
+
+double display_sample(double sample) {
+  return std::isfinite(sample)
+             ? std::clamp(sample, -signal_display_limit, signal_display_limit)
+             : 0.;
+}
+
+void update_spectrum(SpectrumState &spectrum, const double *samples, int frames,
+                     int sample_rate, double max_frequency, float dt) {
+  constexpr int channels = 2;
+  double band_ratio = std::pow(max_frequency / spectrum_min_frequency,
+                               1. / (double)spectrum_band_count);
+  const float attack = 1.f - std::exp(-dt / spectrum_attack_seconds);
+  const float release = 1.f - std::exp(-dt / spectrum_release_seconds);
+
+  int window_frames = 0;
+  double window_sum = 0.;
+  double windowed[signal_history_size * channels];
+
+  // Widen the Hann response for treble so tones between bands stay visible.
+  constexpr double hann_3db_bins = 1.44;
+  for (int band = 0; band < spectrum_band_count; band++) {
+    double frequency =
+        spectrum_min_frequency * std::pow(band_ratio, band + 0.5);
+    double spacing = frequency * (band_ratio - 1.);
+    int count =
+        (int)std::min(double(frames), hann_3db_bins * sample_rate / spacing);
+    if (count != window_frames) {
+      window_frames = count;
+      window_sum = 0.;
+      for (int frame = 0; frame < count; frame++) {
+        double window =
+            count > 1 ? 0.5 - 0.5 * std::cos(two_pi * frame / (count - 1)) : 1.;
+        window_sum += window;
+        for (int channel = 0; channel < channels; channel++) {
+          windowed[(size_t)frame * channels + channel] =
+              samples[(frames - count + frame) * channels + channel] * window;
+        }
+      }
+    }
+
+    double coefficient = 2. * std::cos(two_pi * frequency / sample_rate);
+    double power = 0.;
+    for (int channel = 0; channel < channels; channel++) {
+      double previous = 0.;
+      double before_previous = 0.;
+      for (int frame = 0; frame < count; frame++) {
+        double current = windowed[(size_t)frame * channels + channel] +
+                         coefficient * previous - before_previous;
+        before_previous = previous;
+        previous = current;
+      }
+
+      power +=
+          std::max(0., previous * previous + before_previous * before_previous -
+                           coefficient * previous * before_previous);
+    }
+
+    double magnitude =
+        window_sum > 0. ? 2. * std::sqrt(power / channels) / window_sum : 0.;
+    double db = 20. * std::log10(std::max(magnitude, spectrum_silence));
+    float level = std::clamp(1. - db / spectrum_floor_db, 0., 1.);
+    float &shown = spectrum.levels[band];
+    shown += (level - shown) * (level > shown ? attack : release);
+
+    // Hold raw transients even when the displayed trace is still rising.
+    float &held = spectrum.peaks[band];
+    float &age = spectrum.peak_age[band];
+    if (level >= held) {
+      held = level;
+      age = 0.f;
+      continue;
+    }
+
+    age += dt;
+    if (age > spectrum_peak_hold_seconds) {
+      float fall_time = std::min(dt, age - spectrum_peak_hold_seconds);
+      held = std::max(level, held - spectrum_peak_fall_per_second * fall_time);
+    }
+  }
+}
+
+// Flatten the tangent at each turning point so narrow peaks keep their height.
+float spectrum_at(const float *levels, float position) {
+  float index = std::clamp(position * spectrum_band_count - 0.5f, 0.f,
+                           float(spectrum_band_count - 1));
+  int i = std::min(int(index), spectrum_band_count - 2);
+  float t = index - i;
+  auto slope = [](float a, float b) {
+    return a * b > 0.f ? 2.f * a * b / (a + b) : 0.f;
+  };
+
+  float left = levels[i];
+  float right = levels[i + 1];
+  float delta = right - left;
+  float start = slope(left - levels[std::max(0, i - 1)], delta);
+  float end =
+      slope(delta, levels[std::min(spectrum_band_count - 1, i + 2)] - right);
+  return left + t * t * (3.f - 2.f * t) * delta +
+         t * (1.f - t) * ((1.f - t) * start - t * end);
+}
+
+void draw_spectrum(ImDrawList *draw, ImVec2 origin, ImVec2 bottom,
+                   const SpectrumState &spectrum, double max_frequency,
+                   const ImVec2 *mouse) {
+  const float font = ImGui::GetFontSize();
+  ImVec2 lo(origin.x + 3.f * font, origin.y + font * 0.75f);
+  ImVec2 hi(bottom.x - font, bottom.y - font - 7.f);
+  float width = hi.x - lo.x;
+  float height = hi.y - lo.y;
+  if (width <= 0.f || height <= 0.f) {
+    return;
+  }
+
+  const ImU32 grid = ImGui::GetColorU32(ui_theme.grid, 0.42f);
+  const ImU32 labels = ImGui::GetColorU32(ImGuiCol_Text, 0.78f);
+  draw->AddRectFilled(lo, hi, ui_theme.knob_bg);
+  constexpr int db_step = 12;
+  for (int db = 0; db >= spectrum_floor_db; db -= db_step) {
+    float y = lo.y + height * (db / spectrum_floor_db);
+    draw->AddLine(ImVec2(lo.x, y), ImVec2(hi.x, y), grid);
+    char text[16];
+    std::snprintf(text, sizeof(text), db == 0 ? "%d dB" : "%d", db);
+    draw->AddText(
+        ImVec2(lo.x - ImGui::CalcTextSize(text).x - 6.f, y - font * 0.5f),
+        labels, text);
+  }
+
+  draw->AddText(ImVec2(lo.x - ImGui::CalcTextSize("Hz").x - 6.f, hi.y + 3.f),
+                labels, "Hz");
+  const double range = max_frequency / spectrum_min_frequency;
+  float next_label = lo.x;
+  for (double hz :
+       {50., 100., 200., 500., 1000., 2000., 5000., 10000., 20000.}) {
+    if (hz > max_frequency) {
+      break;
+    }
+
+    float x =
+        lo.x + width * std::log(hz / spectrum_min_frequency) / std::log(range);
+    draw->AddLine(ImVec2(x, lo.y), ImVec2(x, hi.y), grid);
+    char text[16];
+    if (hz >= 1000.) {
+      std::snprintf(text, sizeof(text), "%.0fk", hz / 1000.);
+    } else {
+      std::snprintf(text, sizeof(text), "%.0f", hz);
+    }
+    float label_width = ImGui::CalcTextSize(text).x;
+    float start = x - label_width * 0.5f;
+    if (start >= next_label) {
+      draw->AddText(ImVec2(start, hi.y + 3.f), labels, text);
+      next_label = start + label_width + font * 0.5f;
+    }
+  }
+
+  constexpr int steps_per_band = 4;
+  constexpr int steps = spectrum_band_count * steps_per_band;
+  ImVec2 trace[steps + 1], peaks[steps + 1];
+  for (int i = 0; i <= steps; i++) {
+    float position = float(i) / steps;
+    float x = lo.x + position * width;
+    float level = spectrum_at(spectrum.levels, position);
+    float peak = spectrum_at(spectrum.peaks, position);
+    trace[i] = ImVec2(x, hi.y - height * level);
+    peaks[i] = ImVec2(x, hi.y - height * std::max(level, peak));
+  }
+
+  // Fade each strip to the baseline without antialiased seams between strips.
+  const ImVec2 uv = ImGui::GetFontTexUvWhitePixel();
+  const ImU32 top = ImGui::GetColorU32(ui_theme.plot_active, 0.32f);
+  const ImU32 base = ImGui::GetColorU32(ui_theme.plot_active, 0.03f);
+  constexpr int vertices_per_strip = 6;
+  draw->PrimReserve(steps * vertices_per_strip, steps * vertices_per_strip);
+  for (int i = 1; i <= steps; i++) {
+    ImVec2 a = trace[i - 1], b = trace[i];
+    draw->PrimVtx(a, uv, top);
+    draw->PrimVtx(b, uv, top);
+    draw->PrimVtx(ImVec2(b.x, hi.y), uv, base);
+    draw->PrimVtx(a, uv, top);
+    draw->PrimVtx(ImVec2(b.x, hi.y), uv, base);
+    draw->PrimVtx(ImVec2(a.x, hi.y), uv, base);
+  }
+  draw->AddPolyline(peaks, steps + 1, ImGui::GetColorU32(ui_theme.plot, 0.6f),
+                    1.f);
+  draw->AddPolyline(trace, steps + 1, ui_theme.plot_active, 2.f);
+
+  if (!mouse || !ImGui::IsMouseHoveringRect(lo, hi)) {
+    return;
+  }
+
+  float x = mouse->x;
+  float position = (x - lo.x) / width;
+  double hz = spectrum_min_frequency * std::pow(range, position);
+  float level = spectrum_at(spectrum.levels, position);
+  float peak = std::max(level, spectrum_at(spectrum.peaks, position));
+  float y = hi.y - height * level;
+  draw->AddLine(ImVec2(x, lo.y), ImVec2(x, hi.y), ui_theme.border);
+  draw->AddLine(ImVec2(lo.x, y), ImVec2(x, y), ui_theme.border);
+  draw->AddCircleFilled(ImVec2(x, y), 4.f, ui_theme.plot_active);
+  draw->AddCircleFilled(ImVec2(x, y), 2.f, ui_theme.point);
+  char frequency[24];
+  if (hz >= 1000.) {
+    std::snprintf(frequency, sizeof(frequency), "%.2f kHz", hz / 1000.);
+  } else {
+    std::snprintf(frequency, sizeof(frequency), "%.0f Hz", hz);
+  }
+  ImGui::SetTooltip("%s\nLevel  %.1f dB\nPeak   %.1f dB", frequency,
+                    spectrum_floor_db * (1.f - level),
+                    spectrum_floor_db * (1.f - peak));
+}
 
 std::vector<Item> items;
 std::vector<Item> *item_target = &items;
@@ -519,7 +731,10 @@ void draw_item(Item &item) {
   if (item.kind == Kind::Oscilloscope || item.kind == Kind::Meter ||
       item.kind == Kind::Spectrum || item.kind == Kind::Waveform) {
     ImGui::TextUnformatted(item.label.c_str());
-    int frames = item.data.size;
+
+    // Take one contiguous window instead of joining snapshots across UI frames.
+    int frames =
+        item.kind == Kind::Spectrum ? signal_history_size : item.data.size;
     int layout = std::max(1, item.data.offset);
     ImVec2 origin = ImGui::GetCursorScreenPos();
     float item_height =
@@ -597,6 +812,24 @@ void draw_item(Item &item) {
       layout = 2;
     }
 
+    if (item.kind == Kind::Spectrum) {
+      int sample_rate = ctx_sample_rate();
+      double max_frequency = std::min(spectrum_max_frequency, sample_rate * 0.5);
+      if (source_frames > 0 && max_frequency > spectrum_min_frequency) {
+        for (double &sample : live_samples) {
+          sample = display_sample(sample);
+        }
+
+        SpectrumState &spectrum = spectrum_states[&item];
+        update_spectrum(spectrum, live_samples.data(), source_frames, sample_rate,
+                        max_frequency, ImGui::GetIO().DeltaTime);
+        draw_spectrum(draw, origin, bottom, spectrum, max_frequency,
+                      signal_hovered ? &mouse : nullptr);
+      }
+      draw->PopClipRect();
+      return;
+    }
+
     SignalHistory &history = signal_histories[&item];
     int channels = std::min(2, layout);
     if (history.samples.empty() || history.channels != channels) {
@@ -614,11 +847,8 @@ void draw_item(Item &item) {
           double sample = item.data.data
                               ? item.data.data[frame * layout + channel]
                               : live_samples[(size_t)frame * layout + channel];
-          if (!std::isfinite(sample))
-            sample = 0.;
-          sample = std::max(-signal_display_limit,
-                            std::min(signal_display_limit, sample));
-          history.samples[(size_t)history.write * channels + channel] = sample;
+          history.samples[(size_t)history.write * channels + channel] =
+              display_sample(sample);
         }
         history.write = (history.write + 1) % signal_history_size;
         history.count = std::min(signal_history_size, history.count + 1);
@@ -646,162 +876,7 @@ void draw_item(Item &item) {
     double rms[2] = {visible > 0 ? std::sqrt(sum[0] / (double)visible) : 0.,
                      visible > 0 ? std::sqrt(sum[1] / (double)visible) : 0.};
 
-    if (item.kind == Kind::Spectrum) {
-      int sample_rate = ctx_sample_rate();
-      if (visible == 0 || sample_rate <= 0) {
-        draw->PopClipRect();
-        return;
-      }
-
-      double max_frequency =
-          std::min(spectrum_max_frequency, (double)sample_rate * 0.5);
-      double band_ratio = std::pow(max_frequency / spectrum_min_frequency,
-                                   1. / (double)spectrum_band_count);
-      SpectrumState &spectrum = spectrum_states[&item];
-      if ((int)spectrum.levels.size() != spectrum_band_count) {
-        spectrum.levels.assign(spectrum_band_count, 0.f);
-        spectrum.peaks.assign(spectrum_band_count, 0.f);
-        spectrum.peak_age.assign(spectrum_band_count, 0.f);
-      }
-
-      double window_sum = 0.;
-      std::vector<double> windowed((size_t)visible * channels);
-      for (int frame = 0; frame < visible; frame++) {
-        double window =
-            visible > 1 ? 0.5 - 0.5 * std::cos(two_pi * frame / (visible - 1))
-                        : 1.;
-        window_sum += window;
-        for (int channel = 0; channel < channels; channel++) {
-          windowed[(size_t)frame * channels + channel] =
-              sample_at(frame, channel) * window;
-        }
-      }
-
-      // Sample log-spaced centers directly to avoid an FFT dependency.
-      for (int band = 0; band < spectrum_band_count; band++) {
-        double frequency =
-            spectrum_min_frequency * std::pow(band_ratio, band + 0.5);
-        double coefficient = 2. * std::cos(two_pi * frequency / sample_rate);
-        double power = 0.;
-        for (int channel = 0; channel < channels; channel++) {
-          double previous = 0.;
-          double before_previous = 0.;
-          for (int frame = 0; frame < visible; frame++) {
-            double current = windowed[(size_t)frame * channels + channel] +
-                             coefficient * previous - before_previous;
-            before_previous = previous;
-            previous = current;
-          }
-
-          power += std::max(0., previous * previous +
-                                    before_previous * before_previous -
-                                    coefficient * previous * before_previous);
-        }
-
-        double magnitude = window_sum > 0.
-                               ? 2. * std::sqrt(power / channels) / window_sum
-                               : 0.;
-        double db = 20. * std::log10(std::max(magnitude, spectrum_silence));
-        float level = (float)std::max(
-            0., std::min(1., (db - spectrum_floor_db) / -spectrum_floor_db));
-        spectrum.levels[band] =
-            std::max(level, spectrum.levels[band] * spectrum_release);
-        if (level >= spectrum.peaks[band]) {
-          spectrum.peaks[band] = level;
-          spectrum.peak_age[band] = 0.f;
-        } else {
-          spectrum.peak_age[band] += ImGui::GetIO().DeltaTime;
-          if (spectrum.peak_age[band] > spectrum_peak_hold_seconds) {
-            spectrum.peaks[band] = std::max(
-                level, spectrum.peaks[band] - spectrum_peak_fall_per_second *
-                                                  ImGui::GetIO().DeltaTime);
-          }
-        }
-      }
-
-      float plot_x = origin.x + 40.f;
-      float plot_y = origin.y + 8.f;
-      float plot_width = size.x - 48.f;
-      float plot_height = size.y - 28.f;
-      ImVec2 plot_min(plot_x, plot_y);
-      ImVec2 plot_max(plot_x + plot_width, plot_y + plot_height);
-      draw->AddRectFilled(plot_min, plot_max, ui_theme.knob_bg);
-
-      for (double db : {0., -18., -36., -54., spectrum_floor_db}) {
-        float normalized =
-            (float)((db - spectrum_floor_db) / -spectrum_floor_db);
-        float y = plot_y + plot_height * (1.f - normalized);
-        draw->AddLine(ImVec2(plot_x, y), ImVec2(plot_max.x, y), ui_theme.grid);
-        char text[16];
-        std::snprintf(text, sizeof(text), "%.0f", db);
-        draw->AddText(ImVec2(origin.x + 4.f, y - 7.f),
-                      ImGui::ColorConvertFloat4ToU32(ui_theme.text), text);
-      }
-
-      for (double frequency :
-           {50., 100., 200., 500., 1000., 2000., 5000., 10000., 20000.}) {
-        if (frequency > max_frequency) {
-          continue;
-        }
-
-        float x =
-            plot_x + (float)(std::log(frequency / spectrum_min_frequency) /
-                             std::log(max_frequency / spectrum_min_frequency)) *
-                         plot_width;
-        draw->AddLine(ImVec2(x, plot_y), ImVec2(x, plot_max.y), ui_theme.grid);
-        char text[16];
-        if (frequency >= 1000.) {
-          std::snprintf(text, sizeof(text), "%.0fk", frequency / 1000.);
-        } else {
-          std::snprintf(text, sizeof(text), "%.0f", frequency);
-        }
-        ImVec2 text_size = ImGui::CalcTextSize(text);
-        draw->AddText(
-            ImVec2(x - text_size.x * 0.5f, plot_y + plot_height + 3.f),
-            ImGui::ColorConvertFloat4ToU32(ui_theme.text), text);
-      }
-
-      ImVec4 fill = ImGui::ColorConvertU32ToFloat4(ui_theme.plot_active);
-      fill.w = 0.22f;
-      ImVec2 previous;
-      for (int band = 0; band < spectrum_band_count; band++) {
-        float x = plot_x + (band + 0.5f) / spectrum_band_count * plot_width;
-        float y = plot_y + plot_height * (1.f - spectrum.levels[band]);
-        ImVec2 point(x, y);
-        if (band > 0) {
-          draw->AddQuadFilled(previous, point, ImVec2(x, plot_max.y),
-                              ImVec2(previous.x, plot_max.y),
-                              ImGui::ColorConvertFloat4ToU32(fill));
-          draw->AddLine(previous, point, ui_theme.plot_active, 2.f);
-        }
-        previous = point;
-
-        float peak_y = plot_y + plot_height * (1.f - spectrum.peaks[band]);
-        draw->AddCircleFilled(ImVec2(x, peak_y), 1.5f, ui_theme.point_active);
-      }
-
-      if (signal_hovered) {
-        float position =
-            std::max(0.f, std::min(1.f, (mouse.x - plot_x) / plot_width));
-        int band = std::min(spectrum_band_count - 1,
-                            (int)(position * spectrum_band_count));
-        double frequency =
-            spectrum_min_frequency *
-            std::pow(max_frequency / spectrum_min_frequency, position);
-        double db =
-            spectrum_floor_db + spectrum.levels[band] * -spectrum_floor_db;
-        float x = plot_x + position * plot_width;
-        float y = plot_y + plot_height * (1.f - spectrum.levels[band]);
-        draw->AddLine(ImVec2(x, plot_y), ImVec2(x, plot_max.y),
-                      ui_theme.point_active);
-        draw->AddCircleFilled(ImVec2(x, y), 3.f, ui_theme.point_active);
-        if (frequency >= 1000.) {
-          ImGui::SetTooltip("%.2f kHz   %.1f dB", frequency / 1000., db);
-        } else {
-          ImGui::SetTooltip("%.0f Hz   %.1f dB", frequency, db);
-        }
-      }
-    } else if (item.kind == Kind::Oscilloscope || item.kind == Kind::Waveform) {
+    if (item.kind == Kind::Oscilloscope || item.kind == Kind::Waveform) {
       if (visible == 0) {
         draw->PopClipRect();
         return;

@@ -96,10 +96,10 @@ static MirValueId persist_handler(MirBuilder *builder, Ast *app, MirCtx *ctx,
   MirValueId stride = mir_const_int(builder, &t_int, app, size);
   Type *params[] = {&t_uint64, value->type, &t_int};
   Type *type = fn_type(builder->fn->arena, params, 3, app->type);
-  MirFunction *fn = type ? mir_program_add_extern_function(
-                              builder->program, "ylc_persist_active_array",
-                              type, app)
-                         : NULL;
+  MirFunction *fn =
+      type ? mir_program_add_extern_function(
+                 builder->program, "ylc_persist_active_array", type, app)
+           : NULL;
   MirValueId call = fn ? mir_fn_ref(builder, type, app, fn) : MIR_NO_VALUE;
   if (defaults == MIR_NO_VALUE || key == MIR_NO_VALUE ||
       stride == MIR_NO_VALUE || call == MIR_NO_VALUE) {
@@ -111,8 +111,7 @@ static MirValueId persist_handler(MirBuilder *builder, Ast *app, MirCtx *ctx,
 }
 
 static MirValueId persist_named_handler(MirBuilder *builder, Ast *app,
-                                        MirCtx *ctx,
-                                        MirBuiltinSymbol *symbol) {
+                                        MirCtx *ctx, MirBuiltinSymbol *symbol) {
   (void)symbol;
   if (!builder || !app || app->tag != AST_APPLICATION ||
       app->data.AST_APPLICATION.len != 2) {
@@ -143,10 +142,10 @@ static MirValueId persist_named_handler(MirBuilder *builder, Ast *app,
   MirValueId stride = mir_const_int(builder, &t_int, app, size);
   Type *params[] = {&t_string, value->type, &t_int};
   Type *type = fn_type(builder->fn->arena, params, 3, app->type);
-  MirFunction *fn = type ? mir_program_add_extern_function(
-                              builder->program,
-                              "ylc_persist_active_array_named", type, app)
-                         : NULL;
+  MirFunction *fn =
+      type ? mir_program_add_extern_function(
+                 builder->program, "ylc_persist_active_array_named", type, app)
+           : NULL;
   MirValueId call = fn ? mir_fn_ref(builder, type, app, fn) : MIR_NO_VALUE;
   if (key_value == MIR_NO_VALUE || defaults == MIR_NO_VALUE ||
       stride == MIR_NO_VALUE || call == MIR_NO_VALUE) {
@@ -168,10 +167,10 @@ static MirValueId local_blob_path(MirBuilder *builder, Ast *app, MirCtx *ctx,
 
   const char *source = app->loc_info->src_file;
   const char *ext = strrchr(source, '.');
-  size_t len = ext && strcmp(ext, ".ylc") == 0 ? (size_t)(ext - source)
-                                               : strlen(source);
-  const char *path = mir_arena_printf(builder->fn->arena, "%.*s.blob",
-                                      (int)len, source);
+  size_t len =
+      ext && strcmp(ext, ".ylc") == 0 ? (size_t)(ext - source) : strlen(source);
+  const char *path =
+      mir_arena_printf(builder->fn->arena, "%.*s.blob", (int)len, source);
   return mir_const_string(builder, &t_string, app, path, strlen(path));
 }
 
@@ -182,10 +181,9 @@ static void register_persist(MirProgram *program, MirCtx *ctx) {
                        MIR_BUILTIN_SYMBOL_EXTENSION, NULL, 0, MIR_RESULT_NONE);
 
   TypeEnv env = {.name = "persist"};
-  mir_register_builtin(program, &env, persist_handler,
-                       MIR_BUILTIN_SYMBOL_EXTENSION,
-                       (const MirOperandUse[]){MIR_OPERAND_USE_BORROW}, 1,
-                       MIR_RESULT_BORROWED);
+  mir_register_builtin(
+      program, &env, persist_handler, MIR_BUILTIN_SYMBOL_EXTENSION,
+      (const MirOperandUse[]){MIR_OPERAND_USE_BORROW}, 1, MIR_RESULT_BORROWED);
 
   TypeEnv named_env = {.name = "persist_named"};
   mir_register_builtin(

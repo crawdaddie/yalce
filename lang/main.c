@@ -1,10 +1,12 @@
 // #include "backend_llvm/jit.h"
 #include "./backend_llvm/orc.h"
 #include "config.h"
+#include "runtime/ylc_stdlib.h"
 #include <pthread.h>
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 //
 // int main(int argc, char **argv) {
 //   pthread_t jit_thread;
@@ -28,6 +30,9 @@ void parse_args(int argc, char **argv) {
     } else if (strcmp(argv[arg_counter], "--dump-ir") == 0) {
       ylc_config.dump_ir = true;
       arg_counter++;
+    } else if (strcmp(argv[arg_counter], "--emit-obj") == 0) {
+      arg_counter++;
+      ylc_config.object_path = arg_counter < argc ? argv[arg_counter++] : "";
     } else if (strcmp(argv[arg_counter], "--dump-ir-pre") == 0) {
       ylc_config.dump_ir_pre = true;
       arg_counter++;
@@ -43,7 +48,7 @@ void parse_args(int argc, char **argv) {
       ylc_config.base_libs_dir = argv[arg_counter];
       arg_counter++;
     } else if (strcmp(argv[arg_counter], "-O0") == 0) {
-      ylc_config.opt_level = "default<O0>";
+      ylc_config.opt_level = "globaldce,default<O0>";
       arg_counter++;
     } else if (strcmp(argv[arg_counter], "-O1") == 0) {
       ylc_config.opt_level = "default<O1>";
@@ -52,7 +57,7 @@ void parse_args(int argc, char **argv) {
       ylc_config.opt_level = "default<O2>";
       arg_counter++;
     } else if (strcmp(argv[arg_counter], "-O3") == 0) {
-      ylc_config.opt_level = "default<O3>";
+      ylc_config.opt_level = YLC_OPT_O3;
       arg_counter++;
     } else if (strcmp(argv[arg_counter], "--verify-ir") == 0) {
       ylc_config.verify_ir = true;
@@ -65,7 +70,15 @@ void parse_args(int argc, char **argv) {
       arg_counter++;
     } else {
       ylc_config.input_scripts = argv + arg_counter;
-      ylc_config.num_input_scripts = argc - arg_counter;
+      // Only paths before -- are compilation units.
+      int end = arg_counter;
+      while (end < argc && strcmp(argv[end], "--") != 0) {
+        end++;
+      }
+      ylc_config.num_input_scripts = end - arg_counter;
+      if (end < argc) {
+        ylc_set_args(argc - end - 1, argv + end + 1);
+      }
       scripts = 1;
       break;
     }
@@ -76,10 +89,23 @@ void parse_args(int argc, char **argv) {
   }
 }
 
+static bool same_file(const char *a, const char *b) {
+  struct stat src, dst;
+  return stat(a, &src) == 0 && stat(b, &dst) == 0 &&
+         src.st_dev == dst.st_dev && src.st_ino == dst.st_ino;
+}
+
 int main(int argc, char **argv) {
   pthread_t jit_thread;
   int jit_result;
   parse_args(argc, argv);
+  if (ylc_config.object_path &&
+      (!*ylc_config.object_path || ylc_config.num_input_scripts != 1 ||
+       ylc_config.interactive_mode || ylc_config.test_mode ||
+       same_file(ylc_config.object_path, ylc_config.input_scripts[0]))) {
+    fprintf(stderr, "Usage: ylc --emit-obj output.o script.ylc\n");
+    return 1;
+  }
   // print_config();
   return orcjit(argc, argv);
 }

@@ -1,27 +1,26 @@
 #!/usr/bin/env python3
-"""Render Synth Secrets and synth-recipes without opening an audio device."""
+"""Render synth recipes without opening an audio device."""
 from pathlib import Path
 import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 RECIPES = {
-    'synth-secrets/foundations.ylc': ('subtractive_pluck', 'ring_chime', 'fm_tone'),
-    'synth-secrets/acoustic.ylc': ('brass', 'pluck'),
-    'synth-secrets/keys-effects.ylc': ('string_pad', 'tonewheel'),
-    'synth-recipes/guitars.ylc': ('acoustic_guitar', 'electric_guitar'),
-    'synth-recipes/advanced.ylc': ('additive_pluck', 'vowel_ee', 'sample_hold',
+    'feedback.ylc': ('vault', 'shear', 'ballast'),
+    'foundations.ylc': ('subtractive_pluck', 'ring_chime', 'fm_tone'),
+    'acoustic.ylc': ('brass', 'pluck'),
+    'keys_effects.ylc': ('string_pad', 'tonewheel'),
+    'guitars.ylc': ('acoustic_guitar', 'electric_guitar'),
+    'advanced.ylc': ('additive_pluck', 'vowel_ee', 'sample_hold',
                                 'body_pluck', 'spit_brass', 'pwm_pad'),
-    'synth-recipes/percussion.ylc': ('timpani', 'bell', 'acoustic_piano'),
-    'synth-recipes/organ.ylc': ('drawbar_organ',),
-    'synth-recipes/winds.ylc': ('pan_pipe', 'flute', 'recorder', 'clarinet', 'violin'),
-    'synth-recipes/effects.ylc': (),
-    'synth-recipes/foundations.ylc': (),
-    'synth-recipes/acoustic.ylc': (),
-    'synth-recipes/keys-effects.ylc': (),
+    'percussion.ylc': ('timpani', 'bell', 'acoustic_piano'),
+    'organ.ylc': ('drawbar_organ',),
+    'winds.ylc': ('pan_pipe', 'flute', 'recorder', 'clarinet', 'violin'),
+    'effects.ylc': (),
 }
 DEMO_COUNTS = {
-    'foundations.ylc': 3, 'acoustic.ylc': 4, 'keys-effects.ylc': 2,
+    'feedback.ylc': 3,
+    'foundations.ylc': 3, 'acoustic.ylc': 4, 'keys_effects.ylc': 2,
     'guitars.ylc': 2, 'advanced.ylc': 7, 'percussion.ylc': 7,
     'organ.ylc': 1, 'winds.ylc': 5, 'effects.ylc': 5,
 }
@@ -142,7 +141,7 @@ void check_effect(Node *node, double rate, int channels, enum Expectation expect
     run(['cc', '-shared', '-fPIC', '-I', str(ROOT), str(helper), '-lm', '-o', str(library)])
     total_checks = 0
     for filename, voices in RECIPES.items():
-        source = (ROOT / filename).read_text().replace(
+        source = (ROOT / 'synth_recipes' / filename).read_text().replace(
             'open libs/audio_jit/DSP;',
             f'let _ = dlopen "{ROOT}/libs/audio_jit/libaudio_jit.so";\n'
             'open libs/audio_jit/DSP_common;\n'
@@ -150,14 +149,14 @@ void check_effect(Node *node, double rate, int channels, enum Expectation expect
             'let probe_play = extern fn Ptr -> Ptr;\n'
             'let play_node = fn node -> probe_play node;;', 1)
         checks = []
-        if filename == 'synth-recipes/advanced.ylc':
+        if filename == 'advanced.ylc':
             source += '''
 let vocoder_probe = @Audio fn () ->
   vocoder (saw_osc 220. * 0.3) (saw_osc 110. * 0.3)
 ;;
 let vocoder_silent = @Audio fn () -> vocoder (saw_osc 220.) 0.;;
 '''
-        if filename == 'synth-recipes/effects.ylc':
+        if filename == 'effects.ylc':
             for effect in EFFECTS:
                 args = '0.8 ' if effect in ('chorus', 'flanger', 'rotary') else ''
                 source += (f'\nlet {effect}_probe = @Audio fn () -> '
@@ -174,18 +173,18 @@ let vocoder_silent = @Audio fn () -> vocoder (saw_osc 220.) 0.;;
                         checks.append(
                             f'check_voice ({voice} {freq}. {duration}) '
                             f'{duration + TAIL_SECONDS} {rate}. {2 if voice == "string_pad" else 1};')
-            if filename == 'synth-secrets/acoustic.ylc':
+            if filename == 'acoustic.ylc':
                 for voice in ('kick', 'snare'):
                     checks.append(f'check_voice ({voice} ()) 1. {rate}. 1;')
-            if filename == 'synth-recipes/advanced.ylc':
+            if filename == 'advanced.ylc':
                 checks.append(f'check_effect (vocoder_probe ()) {rate}. 1 1;')
                 checks.append(f'check_effect (vocoder_silent ()) {rate}. 1 0;')
-            if filename == 'synth-recipes/percussion.ylc':
+            if filename == 'percussion.ylc':
                 for voice in ('cymbal', 'hihat', 'cowbell', 'clave'):
                     for duration in DURATIONS:
                         checks.append(f'check_voice ({voice} {duration}) '
                                       f'{duration + TAIL_SECONDS} {rate}. 1;')
-            if filename == 'synth-recipes/effects.ylc':
+            if filename == 'effects.ylc':
                 for effect in EFFECTS:
                     checks.append(f'check_effect ({effect}_probe ()) {rate}. 1 1;')
                     checks.append(f'check_effect ({effect}_silent ()) {rate}. 1 0;')
@@ -193,7 +192,7 @@ let vocoder_silent = @Audio fn () -> vocoder (saw_osc 220.) 0.;;
                         checks.append(f'check_effect ({effect}_impulse ()) {rate}. 1 2;')
 
         # Advance without a scheduler: playback renders offline through probe_play.
-        demo_count = DEMO_COUNTS[Path(filename).name]
+        demo_count = DEMO_COUNTS[filename]
         checks += ['check_count 0;', 'let sequence = demo ();', 'check_count 0;']
         for step in range(demo_count):
             checks += ['match sequence () with | Some pause -> check_pause pause '

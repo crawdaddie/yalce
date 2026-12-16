@@ -47,8 +47,8 @@ ImGui.window "Amen Markov" 720 620 (fn () ->
 );
 
 import libs/audio_jit/SF;
-let think1 = SF.load_ref "/home/adam/Sounds/BREAKS/Classic Break Pack/Think/lyncollins_think_1.wav";
-let think2 = SF.load_ref "/home/adam/Sounds/BREAKS/Classic Break Pack/Think/lyncollins_think_2.wav";
+let think1 = SF.load_ref "lyncollins_think_1.wav";
+let think2 = SF.load_ref "lyncollins_think_2.wav";
 import Sampler;
 
 let think_bpm = 112.88;
@@ -60,10 +60,10 @@ import std/Math;
 
 let player = @Audio fn gate trig sp buf rate ->
   Sampler.core_stereo buf (think_rate * rate) sp 1. trig (adsr 0. 0. 1. 0.01 gate) 
-  # |> ott 0.5 2. 1. 0.01 0.5
+  # |> ott 1. 1. 1. 0.5 0.5
   |> glue -12. 4. 0.005 0.15 6. 3.
-  |> gaindb 12.
-  |> Math.tanh
+  # |> gaindb 12.
+  # |> Math.tanh
 ;;
 
 let player_node = player 0. 0. 0. think1 1. |> play_node;

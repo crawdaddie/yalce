@@ -10,6 +10,8 @@
 
 void str_copy(char *dest, char *src, int len);
 
+void ylc_set_args(int count, char **args);
+
 void print(_String str);
 void printc(char c);
 

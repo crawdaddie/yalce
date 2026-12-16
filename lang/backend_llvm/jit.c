@@ -256,7 +256,7 @@ void module_passes(LLVMModuleRef module, LLVMTargetMachineRef target_machine) {
   if (ylc_config.debug_symbols) {
     opt_passes = "default<O0>";
   } else {
-    opt_passes = ylc_config.opt_level ? ylc_config.opt_level : "default<O3>";
+    opt_passes = ylc_config.opt_level ? ylc_config.opt_level : YLC_OPT_O3;
   }
   // const char opts[512];
   // // sprintf(opts, "%s,%s", "coro-early,coro-elide,coro-split,coro-cleanup",
@@ -380,7 +380,7 @@ int jit(int argc, char **argv) {
       ylc_config.opt_level = "default<O2>";
       arg_counter++;
     } else if (strcmp(argv[arg_counter], "-O3") == 0) {
-      ylc_config.opt_level = "default<O3>";
+      ylc_config.opt_level = YLC_OPT_O3;
       arg_counter++;
     } else if (strcmp(argv[arg_counter], "--verify-ir") == 0) {
       ylc_config.verify_ir = true;
@@ -424,7 +424,7 @@ int jit(int argc, char **argv) {
                          "Opt level: %s\n" STYLE_RESET_ALL,
 
            ylc_config.base_libs_dir == NULL ? "./" : ylc_config.base_libs_dir,
-           ylc_config.opt_level ? ylc_config.opt_level : "default<O3>");
+           ylc_config.opt_level ? ylc_config.opt_level : YLC_OPT_O3);
 
     init_readline();
 

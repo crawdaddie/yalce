@@ -1,0 +1,53 @@
+open libs/audio_jit/DSP;
+import std/Math;
+
+# Gate the return so feedback above unity still stops.
+let feedback_out = @Audio fn duration input ->
+  let env = trig 0. |> rect duration |> asr 0.002 1. 0.12 |> kill_on_end;
+  input |> Filter.hpf1p 24. |> Math.tanh |> (*) (0.32 * env)
+;;
+
+# A short burst excites two room paths. The second picks up the first.
+let vault = @Audio fn freq duration ->
+  let hit = trig 0.;
+  let thud = sin_osc (freq * (1. + 2. * decay 0.025 hit)) * decay 0.16 hit;
+  let burst = thud + 0.6 * white () * decay 0.018 hit;
+  let wall = nonlinear_comb 0.0317 0.94 3. 3900. burst;
+  let floor = nonlinear_comb 0.0431 (-0.91) 1.6 1700. (burst + 0.45 * wall);
+  thud + wall + 0.8 * floor |> feedback_out duration
+;;
+
+# Hold the chord still. Move the delay and push the return across unity.
+let shear = @Audio fn freq duration ->
+  let ratios = ~[1., 1.007, 1.49, 1.51, 2., 2.013, 2.97, 3.04, 4.5, 6.01];
+  let chord = sin_osc (freq * ratios) |> sum |> (*) 0.1;
+  let motion = sin_osc 0.19;
+  let flange = nonlinear_comb (0.003 + 0.0026 * motion)
+    (0.96 + 0.23 * sin_osc 0.37) 1.4 6500. chord;
+  chord + flange
+  |> (*) (4. + 3. * motion) |> Math.tanh
+  |> glue -14. 6. 0.008 0.18 5. 6.
+  |> feedback_out duration
+;;
+
+# Split one sub into fuzz, fold, echo and a resonant cabinet return.
+let ballast = @Audio fn freq duration ->
+  let sub = sin_osc freq * decay 0.28 (trig 3.);
+  let fuzz = Math.tanh (8. * sub);
+  let edge = fold2 (5. * sub) 1. |> Filter.hpf1p 340.;
+  let echo = nonlinear_comb 0.047 0.96 2. 2100. sub;
+  let cab = nonlinear_comb 0.0067 (-1.08) 3. 3600. sub
+    |> Filter.bpf 720. 1.2;
+  fuzz + edge + echo + 2. * cab
+  |> glue -12. 8. 0.004 0.09 4. 7.
+  |> feedback_out duration
+;;
+
+let demo = fn () ->
+  vault 48. 1.6 |> play_node;
+  yield 2.8;
+  shear 55. 6. |> play_node;
+  yield 7.2;
+  ballast 36.71 2.6 |> play_node;
+  yield 3.8
+;;

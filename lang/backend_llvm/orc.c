@@ -74,8 +74,14 @@ static LLVMTargetMachineRef create_target_machine(LLVMOrcLLJITRef jit) {
     return NULL;
   }
 
-  return LLVMCreateTargetMachine(target, triple, "generic", "",
-                                 LLVMCodeGenLevelDefault, LLVMRelocDefault,
+  LLVMRelocMode reloc = ylc_config.object_path ? LLVMRelocPIC : LLVMRelocDefault;
+  // LLVM selects machine-code optimization separately from IR passes.
+  LLVMCodeGenOptLevel level = LLVMCodeGenLevelDefault;
+  if (ylc_config.object_path && !ylc_config.debug_symbols &&
+      (!ylc_config.opt_level || !strcmp(ylc_config.opt_level, YLC_OPT_O3))) {
+    level = LLVMCodeGenLevelAggressive;
+  }
+  return LLVMCreateTargetMachine(target, triple, "generic", "", level, reloc,
                                  LLVMCodeModelDefault);
 }
 
@@ -396,7 +402,21 @@ static ORCCompiledModule compile_source(const char *filename,
                                 .context = context,
                                 .returns_bool = ylc_config.test_mode};
 
-  next_top_name(compiled.entry_name, sizeof(compiled.entry_name));
+  if (ylc_config.object_path) {
+    // A linked script owns its globals and exposes just the entry point.
+    strcpy(compiled.entry_name, "__ylc_main");
+    LLVMValueRef slots = get_global_storage_array(module);
+    LLVMSetInitializer(slots, LLVMConstNull(LLVMGlobalGetValueType(slots)));
+    LLVMSetLinkage(slots, LLVMInternalLinkage);
+    for (LLVMValueRef fn = LLVMGetFirstFunction(module); fn;
+         fn = LLVMGetNextFunction(fn)) {
+      if (fn != top_level_func && !LLVMIsDeclaration(fn)) {
+        LLVMSetLinkage(fn, LLVMInternalLinkage);
+      }
+    }
+  } else {
+    next_top_name(compiled.entry_name, sizeof(compiled.entry_name));
+  }
   LLVMSetValueName2(top_level_func, compiled.entry_name,
                     strlen(compiled.entry_name));
 
@@ -619,6 +639,23 @@ int orcjit(int argc, char **argv) {
     ORCCompiledModule compiled =
         compile_script(ylc_config.input_scripts[i], &env, &ctx, jit,
                        target_machine, &mir_root_frame);
+    if (ylc_config.object_path) {
+      if (!compiled.module) {
+        result = 1;
+        goto cleanup;
+      }
+      char *error = NULL;
+      result = LLVMTargetMachineEmitToFile(
+          target_machine, compiled.module, ylc_config.object_path,
+          LLVMObjectFile, &error);
+      if (error) {
+        fprintf(stderr, "Cannot emit object: %s\n", error);
+        LLVMDisposeMessage(error);
+      }
+      LLVMDisposeModule(compiled.module);
+      LLVMContextDispose(compiled.context);
+      goto cleanup;
+    }
     if (ylc_config.test_mode) {
       printf("\n## Test %s\n", ylc_config.input_scripts[i]);
     }
