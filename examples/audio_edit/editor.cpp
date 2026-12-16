@@ -3,6 +3,7 @@
 #include "history.h"
 #include "imgui.h"
 #include "scarlett.h"
+#include "timeline.h"
 #include "misc/cpp/imgui_stdlib.h"
 #include <SDL3/SDL.h>
 #include <algorithm>
@@ -28,6 +29,7 @@
 
 extern "C" {
 #include "../../lang/ylc_datatypes.h"
+#include "../../engine/sf_buffer.h"
 _String string_concat(_String *, int);
 }
 
@@ -38,8 +40,9 @@ constexpr int peak_frames = 128;
 constexpr int frame_delay = 8;
 constexpr int scan_budget_ms = 3;
 constexpr char wav_suffix[] = ".wav";
-SF_INFO info{};
-SNDFILE *source, *take;
+Timeline timeline;
+auto &info = timeline.info;
+SNDFILE *take;
 enum class Card : int { Scarlett, DN2 };
 struct Input {
   std::string name;
@@ -65,6 +68,9 @@ struct Range {
 };
 using Peak = std::array<Range, max_channels>;
 std::vector<Peak> peaks, columns;
+std::vector<Peak> live;
+int record_start, record_rate;
+int64_t recorded;
 int scanned;
 
 void error(std::string message) {
@@ -73,6 +79,12 @@ void error(std::string message) {
 }
 
 using Loaded = void (*)(int, int, int);
+
+void invalidate(int start) {
+  scanned = std::min(scanned, start / peak_frames * peak_frames);
+  peaks.resize((scanned + peak_frames - 1) / peak_frames);
+  columns.clear();
+}
 
 bool load(const std::string &name, Loaded loaded) {
   // Playback can reopen the source after :cd.
@@ -95,15 +107,10 @@ bool load(const std::string &name, Loaded loaded) {
     error("Expected nonempty mono or stereo audio up to INT_MAX frames");
     return false;
   }
-  if (source) {
-    sf_close(source);
-  }
-  source = file;
-  info = next;
+  timeline = {};
+  timeline.add(AudioFile(file, sf_close), next, 0);
   path = file_path.string();
-  peaks.clear();
-  columns.clear();
-  scanned = 0;
+  invalidate(0);
   loaded(info.frames, info.samplerate, info.channels);
   return true;
 }
@@ -145,8 +152,7 @@ SNDFILE *create_wav(std::string &name, int rate, int channels, WavName naming) {
 }
 
 bool read_frames(int start, int count) {
-  if (sf_seek(source, start, SEEK_SET) != start ||
-      sf_readf_float(source, buffer, count) != count) {
+  if (!timeline.read(start, count, buffer, sf_readf_float)) {
     error("Cannot read source audio");
     return false;
   }
@@ -197,6 +203,16 @@ bool drain_take() {
   int count = bytes / sizeof(float);
   if (sf_write_float(take, samples, count) != count) {
     return false;
+  }
+  // Build the live envelope on the UI thread, never in the capture callback.
+  int channels = selected.channels();
+  for (int i = 0; i < count; i += channels, ++recorded) {
+    if (recorded % peak_frames == 0) {
+      live.emplace_back();
+    }
+    for (int ch = 0; ch < channels; ++ch) {
+      live.back()[ch].include(samples[i + ch]);
+    }
   }
   soundio_ring_buffer_advance_read_ptr(queue, bytes);
   return true;
@@ -271,8 +287,9 @@ void update_columns(int left, int span, int width) {
   previous_scan = scanned;
   columns.assign(width, {});
   if (detail) {
-    for (int offset = 0; offset < span;) {
-      int count = std::min(block, span - offset);
+    int visible = std::min(span, int(info.frames) - left);
+    for (int offset = 0; offset < visible;) {
+      int count = std::min(block, visible - offset);
       if (!read_frames(left + offset, count)) {
         return;
       }
@@ -323,8 +340,6 @@ static _String copy_string(const std::string &text) {
   return string_concat(&value, 1);
 }
 
-extern "C" _String clip_path() { return copy_string(path); }
-
 static std::string command_path(_String name) {
   // A YLC slice already points at its first byte.
   return expand_home(std::string(name.chars, name.size));
@@ -359,20 +374,58 @@ extern "C" void clip_error(_String message) {
 }
 
 extern "C" bool clip_read(int start, _DoubleArray samples) {
-  if (!source || !samples.data || samples.size <= 0) {
+  if (!info.frames || !samples.data || samples.size <= 0) {
     return false;
   }
   int count = samples.size / info.channels;
-  if (sf_seek(source, start, SEEK_SET) != start ||
-      sf_readf_double(source, samples.data, count) != count) {
+  if (!timeline.read(start, count, samples.data, sf_readf_double)) {
     error("Cannot read source audio");
     return false;
   }
   return true;
 }
 
-extern "C" _String clip_finish() {
-  return copy_string(take && close_input() ? take_path : "");
+extern "C" int clip_rec_head() {
+  int rate = info.frames ? info.samplerate : record_rate;
+  auto length = (recorded * rate + record_rate / 2) / record_rate;
+  return std::min<int64_t>(INT_MAX, record_start + length);
+}
+
+extern "C" int clip_channels() { return info.channels; }
+
+extern "C" int clip_finish() {
+  if (!take || !close_input()) {
+    return -1;
+  }
+  SF_INFO spec{};
+  std::error_code ec;
+  auto name = std::filesystem::absolute(take_path, ec);
+  AudioFile file(ec ? nullptr : sf_open(name.c_str(), SFM_READ, &spec), sf_close);
+  if (!file || spec.frames != recorded || spec.channels != selected.channels()) {
+    error("Cannot reopen take - " + take_path);
+    return -1;
+  }
+  if (info.frames && spec.samplerate != info.samplerate) {
+    file = resample(file.get(), spec, info.samplerate);
+  }
+  if (!file || !spec.frames || spec.frames > INT_MAX - record_start) {
+    error("Cannot place take - " + take_path);
+    return -1;
+  }
+  if (!info.frames) {
+    path = name.string();
+  }
+  invalidate(info.channels == spec.channels ? record_start : 0);
+  timeline.add(std::move(file), spec, record_start);
+  status = "Saved " + take_path;
+  return timeline.layers.back().end;
+}
+
+extern "C" void clip_undo() {
+  auto &layer = timeline.layers.back();
+  invalidate(info.channels == layer.previous.channels ? layer.start : 0);
+  timeline.undo();
+  status = "Undid recording";
 }
 
 extern "C" int clip_input_channels(Card card) {
@@ -428,7 +481,7 @@ extern "C" void clip_monitor(int rate) {
   }
 }
 
-extern "C" void clip_record(_String prefix, int rate) {
+extern "C" void clip_record(_String prefix, int rate, int start) {
   if (take) {
     return;
   }
@@ -439,6 +492,10 @@ extern "C" void clip_record(_String prefix, int rate) {
     error("Cannot allocate recording buffer");
     return;
   }
+  record_start = start;
+  record_rate = rate;
+  recorded = 0;
+  live.clear();
   capture::pending = queue;
   if (!ensure_input(rate)) {
     capture::pending = nullptr;
@@ -454,9 +511,66 @@ extern "C" void clip_record(_String prefix, int rate) {
   }
 }
 
-extern "C" _String clip_quoted_path() {
+static bool render_wav(std::string &name, int start, int end, WavName naming) {
+  if (start < 0 || start >= end || end > info.frames) {
+    status = "Empty range";
+    return false;
+  }
+  SNDFILE *dest = create_wav(name, info.samplerate, info.channels, naming);
+  if (!dest) {
+    return false;
+  }
+  while (start < end) {
+    int count = std::min(block, end - start);
+    if (!read_frames(start, count) ||
+        sf_writef_float(dest, buffer, count) != count) {
+      break;
+    }
+    start += count;
+  }
+  if (sf_close(dest) || start != end) {
+    unlink(name.c_str());
+    error("Export failed");
+    return false;
+  }
+  return true;
+}
+
+extern "C" _String clip_export(_String dest_path, int start, int end) {
+  auto name = command_path(dest_path);
+  return copy_string(render_wav(name, start, end, WavName::Exact) ? name : "");
+}
+
+extern "C" bool clip_composite() { return timeline.layers.size() > 1; }
+
+extern "C" void *clip_playback() {
+  // The engine loads a file once and owns the decoded buffer after this call.
+  std::string name = path;
+  if (clip_composite()) {
+    std::error_code ec;
+    name = std::filesystem::temp_directory_path(ec) / "se";
+    if (ec || !render_wav(name, 0, info.frames, WavName::Generated)) {
+      return nullptr;
+    }
+  }
+  auto *ref = sf_ref_load({int(name.size()), 0, name.c_str()});
+  if (clip_composite()) {
+    unlink(name.c_str());
+  }
+  return ref;
+}
+
+extern "C" _String clip_quoted_path(int start, int end) {
+  std::string name = path;
+  if (clip_composite()) {
+    std::error_code ec;
+    name = std::filesystem::absolute("clip", ec);
+    if (ec || !render_wav(name, start, end, WavName::Generated)) {
+      return copy_string("");
+    }
+  }
   std::ostringstream code;
-  code << std::quoted(path);
+  code << std::quoted(name);
   auto quoted = code.str();
   for (auto i = quoted.find('\n'); i != std::string::npos;
        i = quoted.find('\n', i + 2)) {
@@ -478,32 +592,6 @@ extern "C" bool clip_copy(_String text) {
     return false;
   }
   return true;
-}
-
-extern "C" _String clip_export(_String dest_path, int start, int end) {
-  if (!source || start < 0 || start >= end || end > info.frames) {
-    status = "Empty range";
-    return copy_string("");
-  }
-  std::string name = command_path(dest_path);
-  SNDFILE *dest = create_wav(name, info.samplerate, info.channels, WavName::Exact);
-  if (!dest) {
-    return copy_string("");
-  }
-  while (start < end) {
-    int count = std::min(block, end - start);
-    if (!read_frames(start, count) ||
-        sf_writef_float(dest, buffer, count) != count) {
-      break;
-    }
-    start += count;
-  }
-  if (sf_close(dest) || start != end) {
-    unlink(name.c_str());
-    error("Export failed");
-    return copy_string("");
-  }
-  return copy_string(name);
 }
 
 extern "C" char clip_key() {
@@ -735,11 +823,11 @@ extern "C" _String clip_message(Complete complete) {
   return {0, 0, nullptr};
 }
 
-extern "C" void clip_rec_time(int rate) {
+extern "C" void clip_rec_time() {
   ImGui::TextColored(ImVec4(1, .4f, .35f, 1), "REC   %.2f s   %d ch   %s   %s",
-                     double(sf_seek(take, 0, SEEK_CUR)) / rate,
-                     selected.channels(), selected.name.c_str(),
-                     take_path.c_str());
+                     double(recorded) / record_rate, selected.channels(),
+                     selected.name.c_str(), take_path.c_str());
+  ImGui::Text("Recording from frame %d     frame %d", record_start, clip_rec_head());
 }
 
 extern "C" void clip_header(int zoom, int head, _String label, _String loop) {
@@ -768,7 +856,7 @@ extern "C" void clip_waveform(int cursor, int anchor, int head, int left,
                               int grabbed, void (*press)(int, int, int, int),
                               void (*drag)(int), void (*release)(int, int, double),
                               void (*wheel_zoom)(int, int, int)) {
-  double rate = info.samplerate;
+  double rate = info.frames ? info.samplerate : record_rate;
   ImVec2 origin = ImGui::GetCursorScreenPos();
   int width = std::max(1, int(ImGui::GetContentRegionAvail().x));
   // Reserve the time range and a command prompt without resizing on ':'.
@@ -777,11 +865,15 @@ extern "C" void clip_waveform(int cursor, int anchor, int head, int left,
 
   // Hold the view still while the playhead and selection move.
   static int drag_left, drag_span;
-  ImGui::InvisibleButton("waveform", ImVec2(width, height));
+  if (take) {
+    ImGui::Dummy(ImVec2(width, height));
+  } else {
+    ImGui::InvisibleButton("waveform", ImVec2(width, height));
+  }
   bool pressed = ImGui::IsItemActivated();
   bool released = ImGui::IsItemDeactivated();
   bool dragging = ImGui::IsItemActive() || released;
-  bool hovered = ImGui::IsItemHovered();
+  bool hovered = !take && ImGui::IsItemHovered();
   if (pressed) {
     drag_left = left;
     drag_span = span;
@@ -826,8 +918,25 @@ extern "C" void clip_waveform(int cursor, int anchor, int head, int left,
   }
   int bins = std::min(span, width);
   update_columns(left, span, bins);
-  float lane = height / info.channels;
-  for (int ch = 0; ch < info.channels; ++ch) {
+  int channels = take ? std::max(info.channels, selected.channels()) : info.channels;
+  int begin = take && record_start > left ? int(x(record_start) - origin.x) : 0;
+  int end = take && recorded ? int(x(head) - origin.x) + 1 : 0;
+  // Live peaks use the input rate even when the document rate differs.
+  double per_frame = take ? record_rate / (rate * peak_frames) : 0.;
+  auto live_peak = [&](int column, int channel) {
+    double offset = double(column) * span / width + (left - record_start);
+    int first = std::max(0, int(offset * per_frame));
+    int last = std::min(int(live.size()), int(std::ceil((offset + double(span) / width) * per_frame)));
+    Range result;
+    for (int i = first; i < last; ++i) {
+      auto &peak = live[i][channel % selected.channels()];
+      result.include(peak.low);
+      result.include(peak.high);
+    }
+    return result;
+  };
+  float lane = height / channels;
+  for (int ch = 0; ch < channels; ++ch) {
     float mid = origin.y + lane * (ch + .5f);
     draw->AddLine(ImVec2(origin.x, mid), ImVec2(bottom.x, mid),
                   IM_COL32(80, 95, 106, 255));
@@ -835,12 +944,14 @@ extern "C" void clip_waveform(int cursor, int anchor, int head, int left,
     ImU32 color =
         ch == 0 ? IM_COL32(96, 216, 198, 255) : IM_COL32(129, 177, 255, 255);
     for (int i = 0; i < width; ++i) {
-      auto [low, high] = columns[int64_t(i) * bins / width][ch];
+      bool fresh = i >= begin && i < end;
+      auto [low, high] = fresh ? live_peak(i, ch) :
+          columns[int64_t(i) * bins / width][info.channels == 1 ? 0 : ch];
       draw->AddLine(ImVec2(origin.x + i, mid - std::min(high, 1.f) * scale),
                     ImVec2(origin.x + i, mid - std::max(low, -1.f) * scale),
-                    color);
+                    fresh ? IM_COL32(255, 104, 92, 255) : color);
     }
-    if (info.channels == 2) {
+    if (channels == 2) {
       draw->AddText(ImVec2(origin.x + 5, origin.y + lane * ch + 3),
                     IM_COL32_WHITE, ch == 0 ? "L" : "R");
     }
@@ -997,9 +1108,7 @@ extern "C" void clip_window(_String name, _String title, int width, int height,
   if (input) {
     close_input();
   }
-  if (source) {
-    sf_close(source);
-  }
+  timeline = {};
   if (io) {
     soundio_destroy(io);
   }

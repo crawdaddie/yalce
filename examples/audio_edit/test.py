@@ -68,18 +68,75 @@ with tempfile.TemporaryDirectory() as tmp:
     single.unlink()
     monitor = root / "playback.raw"
     monitor.unlink()
-    env["EDIT_KEYS"] = "r..........r:w export.wav\rq"
+    env["EDIT_KEYS"] = "r..........r:w export.wav\ru:w empty.wav\rq"
     subprocess.run([here / "edit"], cwd=root, env=env, timeout=5, check=True, stdout=subprocess.PIPE)
     take, = root.glob("take-*.wav")
     assert take.stat().st_size > 1024
     exported = root / "export.wav"
     assert exported.read_bytes()[offset:] == take.read_bytes()[offset:]
+    assert not (root / "empty.wav").exists()
 
     data = take.read_bytes()
     assert monitor.exists() and monitor.stat().st_size > 0, "missing engine monitor"
     monitor.unlink()
     assert struct.unpack_from("<HHI", data, data.index(b"fmt ") + 8) == (3, 2, 48000)
     take.unlink()
+
+    # Replace at 1s, then undo an append and the replacement independently.
+    def pcm(file):
+        data = file.read_bytes()
+        return data[data.index(b"data") + 8:]
+
+    original = root / "original.wav"
+    with wave.open(str(original), "wb") as file:
+        file.setparams((2, 2, 48000, 0, "NONE", ""))
+        file.writeframes(struct.pack("<hh", 16384, -8192) * 96000)
+    before = original.read_bytes()
+    base = struct.pack("<ff", .5, -.25) * 96000
+    commands = (":chopn 4\rkr........r:w tail.wav\rbvwych."
+                "g:w replaced.wav\rGr....rg:w extended.wav\r"
+                "ug:w once.wav\rug:w undone.wav\rl.q")
+    log = subprocess.check_output([here / "build/editor", original], cwd=root, timeout=6,
+                                  env=dict(env, EDIT_KEYS=commands, EDIT_LIVE="1",
+                                           CHECK_BREAKS="1"), text=True)
+    takes = sorted(root.glob("take-*.wav"), key=lambda f: -f.stat().st_size)
+    first, second = map(pcm, takes)
+    start = len(base) // 2
+    tail = base[start + len(first):]
+    replaced = base[:start] + first + tail
+    assert original.read_bytes() == before
+    assert pcm(root / "tail.wav") == tail
+    assert pcm(root / "replaced.wav") == pcm(root / "once.wav") == replaced
+    assert pcm(root / "extended.wav") == replaced + second
+    assert pcm(root / "undone.wav") == base
+    snippet, = root.glob("clip-*.wav")
+    assert pcm(snippet) == first and str(snippet) in log
+    markers = [line.split()[1:] for line in log.splitlines() if line.startswith("markers")]
+    assert any(row[:2] + row[3:] == markers[-1] and len(row) == len(markers[-1]) + 1
+               for row in markers), markers
+    assert "live waveform" in log, log
+    for take in takes:
+        take.unlink()
+
+    # A stereo take in a mono document promotes both lanes at the document rate.
+    with wave.open(str(root / "mono.wav"), "wb") as file:
+        file.setparams((1, 2, rate, 0, "NONE", ""))
+        file.writeframes(struct.pack("<h", 8192) * (2 * rate))
+    commands = ":monitor off\rkr.....rbp....g:w mixed.wav\rug:w mono-again.wav\rq"
+    subprocess.run([here / "edit", "mono.wav"], cwd=root, timeout=5, check=True,
+                   env=dict(env, EDIT_KEYS=commands, EDIT_LIVE="1"), capture_output=True)
+    take, = root.glob("take-*.wav")
+    duration = round(len(pcm(take)) / 8 * rate / 48000)
+    mixed = list(struct.iter_unpack("<ff", pcm(root / "mixed.wav")))
+    assert len(mixed) == 2 * rate
+    assert set(mixed[:rate] + mixed[rate + duration:]) == {(.25, .25)}
+    left, right = mixed[rate]
+    assert left != right
+    heard = [p for p in struct.iter_unpack("<dd", monitor.read_bytes()) if any(p)]
+    assert heard and all(math.isclose(a, b, abs_tol=1e-8) for a, b in zip(heard[0], (left, right)))
+    assert pcm(root / "mono-again.wav") == struct.pack("<f", .25) * (2 * rate)
+    take.unlink()
+    monitor.unlink()
 
     def record_from(command, stop="r", channels=2):
         result = subprocess.run([here / "edit"], cwd=root, timeout=5, capture_output=True,
@@ -384,7 +441,7 @@ with tempfile.TemporaryDirectory() as tmp:
     left = [int(line.split()[1]) for line in log.splitlines() if line.startswith("left ")]
     right = [int(line.split()[1]) for line in log.splitlines() if line.startswith("right ")]
     assert len(left) > len(right) > 10 and max(left) < min(right), (left, right)
-    assert "layout 2" in log and "layout 1" in log, log
+    assert "layout 2" in log and "layout 1" not in log, log
     mix = list(struct.iter_unpack("<dd", (root / "playback.raw").read_bytes()))
     live = [pair for pair in mix if any(pair)]
     period = selection * ratio

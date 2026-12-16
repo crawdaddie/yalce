@@ -1,7 +1,6 @@
+#define YLC_PROFILE_LOWERING 1
 #include "../lang/llvm/lowering.c"
 #include <assert.h>
-
-RTConfig ylc_config = {.profile_lowering = true};
 
 static void test_shape_cache(void) {
   Type text = {.kind = T_STRING};
@@ -90,6 +89,14 @@ static void test_alias_index(void) {
   lower_mir_current_program = &program;
   lower_mir_rc_cache_reset();
 
+  // Both hits and misses cost one scan per name, per program.
+  size_t scans = lower_rc_profile.alias_searches;
+  for (int i = 0; i < 2; i++) {
+    assert(lower_mir_find_rc_alias_type("Special") == &special);
+    assert(lower_mir_find_rc_alias_type("Missing") == NULL);
+  }
+  assert(lower_rc_profile.alias_searches == scans + 2);
+
   // All lookup paths agree with the original DFS, including alias shortcuts.
   Type target = first;
   target.alias = NULL;
@@ -133,11 +140,13 @@ static void test_alias_index(void) {
   }
 
   // Empty programs and reset must never retain aliases from the previous input.
+  assert(lower_mir_find_rc_alias_type("First") == &first);
   MirProgram empty = {0};
   lower_mir_current_program = &empty;
   check_alias(&first);
   assert(lower_mir_find_equivalent_rc_alias_type(&first) == NULL);
   lower_mir_rc_cache_reset();
+  assert(lower_mir_find_rc_alias_type("First") == NULL);
   lower_mir_current_program = NULL;
 }
 

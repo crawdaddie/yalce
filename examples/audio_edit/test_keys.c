@@ -24,9 +24,16 @@ bool SDL_RenderPresent(SDL_Renderer *renderer) {
     SDL_Surface *screen = SDL_RenderReadPixels(renderer, NULL);
     printf("markers");
     bool inside = false;
+    int captured = 0, original = 0;
     for (int x = 0; x < screen->w; ++x) {
       Uint8 r, g, b, a;
-      SDL_ReadSurfacePixel(screen, x, 100, &r, &g, &b, &a);
+      SDL_ReadSurfacePixel(screen, x, 110, &r, &g, &b, &a);
+      if (r > 140 && r > 1.6 * g && b < 110) {
+        captured++;
+      }
+      if (g > 150 && g > b && g > r) {
+        original++;
+      }
       bool pink = r > 200 && b > 140 && g < 150;
       if (pink && !inside) {
         printf(" %d", x);
@@ -34,6 +41,9 @@ bool SDL_RenderPresent(SDL_Renderer *renderer) {
       inside = pink;
     }
     printf("\n");
+    if (captured > 2 && original > 100) {
+      printf("live waveform\n");
+    }
     SDL_DestroySurface(screen);
   }
   if (frame == 0 && getenv("CHECK_LANES")) {

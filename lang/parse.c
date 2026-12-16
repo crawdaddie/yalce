@@ -50,8 +50,51 @@ AllocatorFnType palloc = __palloc;
 ReAllocatorFnType prealloc = __prealloc;
 custom_binops_t *__custom_binops = NULL;
 
+typedef struct {
+  const char *src;
+  size_t *starts;
+  size_t count;
+} LineIndex;
+
+static LineIndex lines;
+
+// Each parse owns its index, even when an editor reuses the input buffer.
+static int parse_indexed(const char *src) {
+  LineIndex saved = lines;
+  size_t count = 1;
+  for (const char *p = src; *p; p++) {
+    count += *p == '\n';
+  }
+  size_t *starts = calloc(count + 1, sizeof(*starts));
+  if (starts) {
+    size_t i = 1;
+    const char *p = src;
+    for (; *p; p++) {
+      if (*p == '\n') {
+        starts[i++] = p - src + 1;
+      }
+    }
+    // Include the end-of-input position in the final line.
+    starts[count] = p - src + 1;
+  }
+  lines = (LineIndex){src, starts, count};
+  int status = yyparse();
+  lines = saved;
+  free(starts);
+  return status;
+}
+
 static long long offset_for_line_col(const char *src, int target_line,
                                      int target_col) {
+  if (lines.starts && src == lines.src) {
+    size_t end = lines.starts[lines.count] - 1;
+    if (target_line < 1 || (size_t)target_line > lines.count || target_col < 1) {
+      return end;
+    }
+    size_t pos = lines.starts[target_line - 1] + (size_t)(target_col - 1);
+    return pos < lines.starts[target_line] ? pos : end;
+  }
+
   long long offset = 0;
   int line = 1;
   int col = 1;
@@ -431,7 +474,7 @@ Ast *parse_input(char *input, const char *dirname) {
   // _cur_script_content = input;
   yy_scan_string(input); // Set the input for the lexer
   parse_clear_error();
-  yyparse(); // Parse the input
+  parse_indexed(input);
 
   Ast *res = pctx.ast_root;
 
@@ -475,7 +518,7 @@ static Ast *parse_buffer(const char *filename, const char *input,
   pctx.ast_root = ast_root;
   ast_set_loc(ast_root, 1, 1, 1, 1);
   parse_clear_error();
-  int status = yyparse();
+  int status = parse_indexed(input);
   if (status != 0 && pctx.recovery_root) {
     pctx.ast_root = parse_stmt_list(pctx.ast_root, pctx.recovery_root);
   }
@@ -1501,7 +1544,7 @@ Ast *parse_input_script(const char *filename) {
   pctx.ast_root = ast_root;
   ast_set_loc(ast_root, 1, 1, 1, 1);
   parse_clear_error();
-  yyparse();
+  parse_indexed(input);
 
   // Save the result
   Ast *result = pctx.ast_root;

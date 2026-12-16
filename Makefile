@@ -68,6 +68,11 @@ CFLAGS += -I./lang/runtime
 CFLAGS += `$(LLVM_CONFIG) --cflags`
 CFLAGS += -I`$(LLVM_CONFIG) --includedir`
 
+# Optimize the compiler independently of the generated program.
+ifneq ($(MAKECMDGOALS),debug)
+    CFLAGS += -O2
+endif
+
 ifeq ($(ASAN),1)
     CFLAGS += $(ASAN_FLAGS)
 endif
@@ -141,6 +146,8 @@ JSON_C_LIBS := $(shell pkg-config --libs json-c 2>/dev/null)
 .PHONY: all asan tsan clean engine audio_jit gui gfx test wasm serve_docs engine_bindings cor range_server lsp_server test_range_server test_range_server_tool test_lsp_server test_mir_pipeline test_mir_operand_metadata sample_timing_test persistence_test
 
 all: $(BUILD_DIR)/ylc
+
+$(LANG_OBJS): Makefile
 
 persistence_test: $(BUILD_DIR)
 	$(CC) -std=c11 -Wall -Wextra -Ilang/runtime \
@@ -269,7 +276,7 @@ test_type_hash: | $(BUILD_DIR)
 	$(BUILD_DIR)/test_type_hash
 
 test_rc_cache: | $(BUILD_DIR)
-	$(LANG_CC) -ffunction-sections -fdata-sections test/test_rc_cache.c lang/types/type_hash.c -Xlinker $(if $(filter Darwin,$(shell uname -s)),-dead_strip,--gc-sections) -o $(BUILD_DIR)/test_rc_cache
+	$(LANG_CC) -ffunction-sections -fdata-sections test/test_rc_cache.c lang/types/type_hash.c lang/ht.c lang/common.c -Xlinker $(if $(filter Darwin,$(shell uname -s)),-dead_strip,--gc-sections) -o $(BUILD_DIR)/test_rc_cache
 	$(BUILD_DIR)/test_rc_cache
 
 clean:

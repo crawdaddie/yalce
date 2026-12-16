@@ -3,13 +3,15 @@ let _ = dlopen "./libedit_audio.so";
 let Audio = extern fn (T: (Double ... -> Double)) -> T;
 let rect = extern fn Double -> Double -> Double;
 import libs/audio_jit/SF;
+import std/Math;
 import std/Str;
 
 let string_add = extern fn String -> String -> String;
 let get_current_sample = extern fn () -> Uint64;
 let ctx_sample_rate = extern fn () -> Int;
 let ceil = extern fn Double -> Double;
-let clip_path = extern fn () -> String;
+let clip_playback = extern fn () -> Ptr;
+let clip_composite = extern fn () -> Bool;
 let clip_open = extern fn String -> (Int -> Int -> Int -> ()) -> Bool;
 let clip_directory = extern fn String -> ();
 let clip_error = extern fn String -> ();
@@ -37,10 +39,13 @@ let clip_input = extern fn String -> Int -> Int -> Int -> ();
 let clip_monitor = extern fn Int -> ();
 let clip_monitoring = extern fn () -> Bool;
 let clip_mute = extern fn () -> ();
-let clip_record = extern fn String -> Int -> ();
-let clip_finish = extern fn () -> String;
+let clip_record = extern fn String -> Int -> Int -> ();
+let clip_finish = extern fn () -> Int;
+let clip_rec_head = extern fn () -> Int;
+let clip_channels = extern fn () -> Int;
+let clip_undo = extern fn () -> ();
 let clip_recording = extern fn () -> Bool;
-let clip_quoted_path = extern fn () -> String;
+let clip_quoted_path = extern fn Int -> Int -> String;
 let clip_fixed = extern fn Double -> Int -> String;
 let clip_copy = extern fn String -> Bool;
 let clip_status = extern fn String -> ();
@@ -53,7 +58,7 @@ let strcmp = extern fn Ptr -> Ptr -> Int;
 let strncasecmp = extern fn Ptr -> Ptr -> Uint64 -> Int;
 let clip_help_key = extern fn String -> String -> ();
 let clip_help_command = extern fn String -> String -> ();
-let clip_rec_time = extern fn Int -> ();
+let clip_rec_time = extern fn () -> ();
 let clip_header = extern fn Int -> Int -> String -> String -> ();
 let clip_selection = extern fn Int -> Int -> ();
 let clip_waveform = extern fn Int -> Int -> Int -> Int -> Int -> List of Int -> Int ->
@@ -103,6 +108,7 @@ let drag_point = [| unset |];
 let drag_fixed = [| unset |];
 let clicks = [| 0 |];
 let breakpoints = [| [] |];
+let recordings = [| [] |];
 # Keep the requested ratio until the waveform cache is ready.
 let pending_ratio = [| 0. |];
 
@@ -148,7 +154,7 @@ let cached = [| Ptr 0 |];
 let clip_buffer = fn start finish ->
   if start >= finish then (clip_error "Empty range"; Ptr 0) else
   if SF.sf_ref_valid (cached[0]) then cached[0] else (
-    let buffer = SF.load_ref (clip_path ());
+    let buffer = clip_playback ();
     if SF.sf_buffer_frames buffer != file_frames[0] ||
        SF.sf_buffer_channels buffer != file_channels[0] ||
        SF.sf_buffer_samplerate buffer != file_rate[0] then (
@@ -158,8 +164,6 @@ let clip_buffer = fn start finish ->
   )
 ;;
 
-let smaller = fn a b -> if a < b then a else b;;
-let larger = fn a b -> if a > b then a else b;;
 let search_ms = 2;
 
 # Both channels move to the nearest crossing in the direction of travel.
@@ -169,11 +173,11 @@ let clip_snap = fn head delta lower upper ->
     let target = head + delta;
     # Keep snapping smaller than the step at high zoom.
     let step = if delta < 0 then 0 - delta else delta;
-    let radius = smaller (step / 2) (file_rate[0] * search_ms / 1000);
+    let radius = Math.min (step / 2) (file_rate[0] * search_ms / 1000);
     let lo = if delta > 0 then head else lower;
     let hi = if delta < 0 then head else upper;
-    let start = larger (lo + 1) (target - radius);
-    let finish = target + smaller radius (hi - 1 - target);
+    let start = Math.max (lo + 1) (target - radius);
+    let finish = target + Math.min radius (hi - 1 - target);
     let count = finish - start + 2;
     let channels = file_channels[0];
     let samples = array_fill_const (count * channels) 0.;
@@ -273,7 +277,7 @@ let clear_selection = fn () ->
   select_range unset start
 ;;
 
-let seek = fn frame: (Int) ->
+let seek = fn frame ->
   wheel_left[0] := unset;
   let _ = clip_stop ();
   let last = file_frames[0];
@@ -282,7 +286,7 @@ let seek = fn frame: (Int) ->
 ;;
 
 # In visual mode the cursor marks an edge. Seek the playhead independently.
-let jump = fn delta: (Int) ->
+let jump = fn delta ->
   wheel_left[0] := unset;
   let playing = clip_playing ();
   let bounded = anchor[0] != unset;
@@ -293,7 +297,7 @@ let jump = fn delta: (Int) ->
                if paused[0] != unset then paused[0] else cursor[0];
     let pos = clip_snap head delta lower upper;
     if playing == false then (
-      if bounded then (paused[0] := smaller pos (upper - 1); ()) else seek pos
+      if bounded then (paused[0] := Math.min pos (upper - 1); ()) else seek pos
     ) else (
       if bounded then () else (cursor[0] := pos; ());
       if pos < upper then clip_play pos upper else (let _ = clip_stop (); ())
@@ -333,14 +337,15 @@ let frame_time = fn frame: (Int) ->
 ;;
 
 let join = fn x y -> string_add x (string_add " " y);;
-let copy_selection = fn loader: (String) ->
+let copy_selection = fn loader ->
   let start = first ();
   let finish = last ();
   if start >= finish then clip_error "Empty range" else (
-    let file = clip_quoted_path ();
+    let file = clip_quoted_path start finish;
     if array_size file == 0 then () else (
-      let a = frame_time start;
-      let b = frame_time finish;
+      let offset = if clip_composite () then start else 0;
+      let a = frame_time (start - offset);
+      let b = frame_time (finish - offset);
       let snippet = join (join loader file) (join a b);
       let message = string_add "Copied " loader;
       if clip_copy snippet then clip_status message else ()
@@ -352,7 +357,7 @@ let saved = fn name ->
   if array_size name > 0 then clip_status (string_add "Saved " name) else ()
 ;;
 
-let loaded = fn frames: (Int) rate: (Int) channels: (Int) ->
+let loaded = fn frames rate channels ->
   let _ = clip_stop ();
   file_frames[0] := frames;
   file_rate[0] := rate;
@@ -361,6 +366,7 @@ let loaded = fn frames: (Int) rate: (Int) channels: (Int) ->
   drag_point[0] := unset;
   drag_fixed[0] := unset;
   breakpoints[0] := [];
+  recordings[0] := [];
   pending_ratio[0] := 0.;
   cursor[0] := 0;
   anchor[0] := unset;
@@ -377,7 +383,9 @@ let open_file = fn name ->
 let write_file = fn name ->
   if array_size name == 0 then clip_error "Use :w path" else (
     let _ = clip_stop ();
-    saved (clip_export name (first ()) (last ()))
+    # Stopping an append leaves the cursor at EOF. Keep :w useful there.
+    let start = if anchor[0] == unset && cursor[0] == file_frames[0] then 0 else first ();
+    saved (clip_export name start (last ()))
   )
 ;;
 
@@ -398,10 +406,10 @@ let input_command = "input";
 let selected_name = [| "scarlett" |];
 let _ = clip_input (selected_name[0]) scarlett 0 1;
 
-let number_text = fn value: (Int) -> clip_fixed (Double value) 0;;
+let number_text = fn value -> clip_fixed (Double value) 0;;
 type Source = (String, Int, Int, Int);
 
-let add_tracks = fn pair: (Int) rest: (List of Source) ->
+let add_tracks = fn pair rest ->
   if pair < 0 then rest else (
     let name = if pair == 0 then "dn2" else string_add dn2_prefix (number_text pair);
     let first = pair * 2;
@@ -409,7 +417,7 @@ let add_tracks = fn pair: (Int) rest: (List of Source) ->
   )
 ;;
 
-let add_ports = fn count: (Int) a: (Int) b: (Int) rest: (List of Source) ->
+let add_ports = fn count a b rest ->
   if a < 0 then rest else if b < a then add_ports count (a - 1) (count - 1) rest else (
     let channel = string_add scarlett_prefix (number_text (a + 1));
     let name = if a == b then channel else
@@ -426,7 +434,7 @@ let input_label = [| "" |];
 # Probe for hotplug changes but reuse names until the channel layout changes.
 let refresh_inputs = fn () ->
   let ports = clip_input_channels scarlett;
-  let pairs = smaller (clip_input_channels dn2 / 2) (dn2_tracks + 1);
+  let pairs = Math.min (clip_input_channels dn2 / 2) (dn2_tracks + 1);
   if ports != port_count[0] || pairs != pair_count[0] then (
     port_count[0] := ports;
     pair_count[0] := pairs;
@@ -438,7 +446,7 @@ let refresh_inputs = fn () ->
   ) else ()
 ;;
 
-let input_names = fn text: (String) choices: (List of Source) ->
+let input_names = fn text choices: (List of Source) ->
   match choices with
   | [] -> text
   | (name, _, _, _)::rest -> input_names (string_add text (string_add input_gap name)) rest
@@ -453,7 +461,7 @@ let show_inputs = fn args: (String) ->
   clip_status (input_label[0])
 ;;
 
-let suggest_inputs = fn prefix: (String) choices: (List of Source) ->
+let suggest_inputs = fn prefix choices: (List of Source) ->
   match choices with
   | [] -> ()
   | (name, _, _, _)::rest -> (
@@ -466,7 +474,7 @@ let suggest_inputs = fn prefix: (String) choices: (List of Source) ->
 # Keep a single ordered registry for dispatch, help and completion.
 type Command = (String, (String -> ()));
 let commands = [| [] |];
-let insert_command = fn name: (String) handler: (String -> ()) entries: (List of Command) ->
+let insert_command = fn name handler entries ->
   match entries with
   | [] -> [(name, handler)]
   | (key, action)::rest -> (
@@ -498,7 +506,7 @@ let match_paths = 0;
 let match_directories = 1;
 
 # Preserve leading spaces and the command while cycling candidates.
-let complete = fn prompt: (Ptr) ->
+let complete = fn prompt ->
   let line = clip_prompt prompt;
   let text = Str.trim_l line;
   let (name, args) = Str.split_at text command_separator;
@@ -519,7 +527,7 @@ let command_help = fn name ->
   match name with
   | "e" -> "path   Open an audio file"
   | "cd" -> "[path]   Show or change working directory"
-  | "w" -> "path   Write selection or cursor to end"
+  | "w" -> "path   Write selection or cursor to end (all at EOF)"
   | "'<,'>w" -> "path   Write selection only"
   | "inputs" -> "List recording inputs"
   | "input" -> "[source]   Show or select input, e.g. scarlett 1-2 or dn2 3"
@@ -541,7 +549,7 @@ let help_commands = fn entries: (List of Command) ->
     )
 ;;
 
-let show_help = fn args: (String) ->
+let show_help = fn args ->
   clip_help_key "p / Space" "Play or pause";
   clip_help_key "P" "Replay from range start";
   clip_help_key "B" "Toggle looping";
@@ -560,7 +568,8 @@ let show_help = fn args: (String) ->
   clip_help_key "Double-click" "Select a slice";
   clip_help_key "y/Y" "Copy SF.load_ref_sel / SF.load_ref_sel_opt";
   clip_help_key "m" "Toggle input monitoring";
-  clip_help_key "r" "Record or stop and open the take";
+  clip_help_key "r" "Record from cursor or stop";
+  clip_help_key "u" "Undo the last recording";
   clip_help_key "c / Esc" "Clear selection or cancel a count";
   clip_help_key "q" "Finish any recording and quit";
   clip_help_key ":" "Open command line. Enter runs, Esc cancels";
@@ -576,7 +585,7 @@ let dispatch = fn name args entries ->
   | (key, action)::rest -> if key == name then action args else dispatch name args rest
 ;;
 
-let run_line = fn line: (String) ->
+let run_line = fn line ->
   if array_size line == 0 then () else (
     let (name, args) = Str.split_at (Str.trim_l line) command_separator;
     dispatch name args (commands[0])
@@ -598,7 +607,7 @@ let monitor = fn arg ->
   ) else clip_error "Use :monitor [on|off]"
 ;;
 
-let choose_input = fn wanted: (String) choices: (List of Source) ->
+let choose_input = fn wanted choices ->
   match choices with
   | [] -> (
       # Never record a different microphone after a failed selection.
@@ -624,40 +633,84 @@ let select_input = fn args ->
   clip_status (string_add input_title (selected_name[0]))
 ;;
 
+# Keep existing markers outside the take. EOF already bounds the last slice.
+let take_points = fn start finish frames points ->
+
+  match points with
+  | x::xs if x < start -> x :: take_points start finish frames xs
+  | x::xs if x <= finish -> take_points start finish frames xs
+  | _ -> if finish < frames then start :: finish :: points else [start]
+;;
+
+let finish_recording = fn () ->
+  let finish = clip_finish ();
+  if finish == unset then () else (
+    let start = cursor[0];
+    let frames = file_frames[0];
+    let previous = (frames, file_rate[0], start, anchor[0], zoom[0], breakpoints[0], cached[0]);
+    recordings[0] := previous :: recordings[0];
+    breakpoints[0] := take_points start finish frames (breakpoints[0]);
+    pending_ratio[0] := 0.;
+    file_frames[0] := Math.max frames finish;
+    if frames == 0 then (file_rate[0] := capture_rate; ()) else ();
+    file_channels[0] := clip_channels ();
+    cached[0] := Ptr 0;
+    anchor[0] := unset;
+    seek finish
+  )
+;;
+
+let undo_recording = fn () ->
+  match recordings[0] with
+  | [] -> clip_status "No recording to undo"
+  | (frames, rate, start, edge, scale, points, buffer)::rest -> (
+      seek start;
+      clip_undo ();
+      # Retain the saved markers before popping their owner.
+      breakpoints[0] := points;
+      recordings[0] := rest;
+      file_frames[0] := frames;
+      file_rate[0] := rate;
+      file_channels[0] := clip_channels ();
+      cached[0] := buffer;
+      zoom[0] := scale;
+      anchor[0] := edge;
+      pending_ratio[0] := 0.;
+      ()
+    )
+;;
+
 let record = fn () ->
   let _ = clip_stop ();
-  if clip_recording () then (
-    let name = clip_finish ();
-    if array_size name > 0 && clip_open name loaded then saved name else ()
-  ) else (
-    clip_record "take" capture_rate;
+  if clip_recording () then finish_recording () else (
+    clip_record "take" capture_rate (cursor[0]);
     if clip_recording () then audition () else ()
   )
 ;;
 
-let visible_frames = fn () -> larger 1 (file_frames[0] / zoom[0]);;
+let visible_frames = fn () -> Math.max 1 (file_frames[0] / zoom[0]);;
 let zoom_by = fn steps: (Int) ->
   wheel_left[0] := unset;
   let count = if steps < 0 then 0 - steps else steps;
   for i = 0 .. count in (
-    zoom[0] := if steps < 0 then larger 1 (zoom[0] / 2) else
+    zoom[0] := if steps < 0 then Math.max 1 (zoom[0] / 2) else
       if zoom[0] < file_frames[0] / 2 then zoom[0] * 2 else zoom[0]
   );
   ()
 ;;
 
 # Keep the frame under the pointer at the same fraction of the view.
-let wheel_zoom = fn steps: (Int) focus: (Int) left: (Int) ->
+let wheel_zoom = fn steps focus: (Int) left: (Int) ->
   let before = visible_frames ();
   zoom_by steps;
   let span = visible_frames ();
   let offset = SF.u64_to_int ((0u64 + (focus - left)) * span / before);
-  wheel_left[0] := larger 0 (smaller (file_frames[0] - span) (focus - offset));
+  wheel_left[0] := Math.max 0 (Math.min (file_frames[0] - span) (focus - offset));
   ()
 ;;
 
 let steps_per_view = 100;
-let fine_step = fn () -> larger 1 (visible_frames () / steps_per_view);;
+let fine_step = fn () -> Math.max 1 (visible_frames () / steps_per_view);;
 
 let move_start = fn delta ->
   let finish = last ();
@@ -673,7 +726,7 @@ let playhead = fn pos ->
   if pos < play_end[0] then pos else if paused[0] != unset then paused[0] else cursor[0]
 ;;
 
-let find_break = fn key number head prev points: (List of Int) ->
+let find_break = fn key number head prev points ->
   match points with
   | [] -> (prev, unset)
   | x::xs ->
@@ -684,7 +737,7 @@ let find_break = fn key number head prev points: (List of Int) ->
 
 let select_slice = fn head: (Int) ->
   let (prev, next) = find_break 'w' 0 head unset (breakpoints[0]);
-  select_range (larger 0 prev) (if next == unset then file_frames[0] else next)
+  select_range (Math.max 0 prev) (if next == unset then file_frames[0] else next)
 ;;
 
 let jump_break = fn key number ->
@@ -701,12 +754,13 @@ let jump_break = fn key number ->
   )
 ;;
 
-let command = fn key: (Char) ->
+let command = fn key ->
   match key with
   | 'q' -> clip_quit ()
   | 'r' -> record ()
   | 'm' -> monitor ""
   | _ if clip_recording () -> ()
+  | 'u' -> undo_recording ()
   | 'B' -> toggle_loop ()
   | 'b' -> jump_break key 0
   | 'w' if anchor[0] == cursor[0] -> select_slice (playhead (position ()))
@@ -741,12 +795,12 @@ let command = fn key: (Char) ->
 
 let prefix = [| 0 |];
 let max_int = 2147483647;
-let handle_key = fn key: (Char) ->
+let handle_key = fn key ->
   let count = prefix[0];
   let digit = int_of_char key - int_of_char '0';
   if key == '\0' then () else
   if digit >= 0 && digit <= 9 && (count > 0 || digit != 0) && clip_recording () == false then (
-    let n = larger count 0;
+    let n = Math.max count 0;
     let next = if n > (max_int - digit) / 10 then max_int else n * 10 + digit;
     prefix[0] := next;
     clip_status (number_text next)
@@ -762,7 +816,7 @@ let handle_key = fn key: (Char) ->
   )
 ;;
 
-let set_point = fn old offset points: (List of Int) ->
+let set_point = fn old offset points ->
   match points with
   | [] -> [offset]
   | x::xs -> if offset == x then points else
@@ -770,7 +824,7 @@ let set_point = fn old offset points: (List of Int) ->
              if offset < x then offset :: points else x :: set_point old offset xs
 ;;
 
-let move_point = fn old: (Int) offset: (Int) ->
+let move_point = fn old offset ->
   pending_ratio[0] := 0.;
   breakpoints[0] := set_point old offset (breakpoints[0]);
   clip_status (string_add "Breakpoint at frame " (number_text offset))
@@ -789,7 +843,7 @@ let drag_wave = fn frame ->
 ;;
 
 # Preview markers while dragging, rebuild the list only on release.
-let release_wave = fn frame preview delta: (Double) ->
+let release_wave = fn frame preview delta ->
   let point = drag_point[0];
   drag_point[0] := unset;
   drag_fixed[0] := unset;
@@ -797,7 +851,7 @@ let release_wave = fn frame preview delta: (Double) ->
   if preview != unset && preview != point then move_point point preview else ()
 ;;
 
-let mark = fn args: (String) ->
+let mark = fn args ->
   let offset = playhead (position ());
   if offset >= file_frames[0] then clip_error "No audio at cursor" else move_point unset offset
 ;;
@@ -837,7 +891,7 @@ let chopn = fn args ->
   let frames = file_frames[0];
   let count = slice_count (Str.trim_l args);
   if frames == 0 then clip_error "No audio loaded" else
-  if count < 1 || count > smaller max_slices frames then clip_error "Invalid slice count" else (
+  if count < 1 || count > Math.min max_slices frames then clip_error "Invalid slice count" else (
     let points = [| [] |];
     # Divide absolute positions so rounding cannot accumulate.
     for i = 0 .. count in (
@@ -853,7 +907,7 @@ let chopn = fn args ->
 # Refine a peak to the first sample crossing the attack threshold on either channel.
 let attack_frame = fn start size threshold ->
   let channels = file_channels[0];
-  let n = smaller size (file_frames[0] - start) * channels;
+  let n = Math.min size (file_frames[0] - start) * channels;
   let samples = array_fill_const n 0.;
   if clip_read start samples == false then unset else (
     let offset = [| start |];
@@ -904,13 +958,13 @@ let draw_wave = fn () ->
   if pending_ratio[0] > 0. then analyze (pending_ratio[0]) else ();
   let frames = file_frames[0];
   let span = visible_frames ();
-  let center = larger 0 (smaller (frames - span) (cursor[0] - span / 2));
+  let center = Math.max 0 (Math.min (frames - span) (cursor[0] - span / 2));
   let pos = position ();
   let playing = pos < play_end[0];
   let head = playhead pos;
   let left = if wheel_left[0] != unset then wheel_left[0] else
     if head < center || head - center >= span then
-    smaller (head / span * span) (frames - span) else center;
+    Math.min (head / span * span) (frames - span) else center;
   let label = if playing then "PLAY" else if paused[0] != unset then "PAUSED"
               else if anchor[0] == unset then "NORMAL" else "VISUAL";
   clip_header (zoom[0]) head label (if mode[0] == repeat then "   LOOP" else "");
@@ -919,9 +973,19 @@ let draw_wave = fn () ->
     (drag_point[0]) press_wave drag_wave release_wave wheel_zoom
 ;;
 
+let empty_view_seconds = 5;
+let draw_recording = fn () ->
+  let head = clip_rec_head ();
+  let span = if file_frames[0] == 0 then capture_rate * empty_view_seconds else visible_frames ();
+  let left = Math.max 0 (Math.max (head - span) (Math.min (file_frames[0] - span) (cursor[0] - span / 2)));
+  clip_rec_time ();
+  clip_waveform (cursor[0]) unset head left span (breakpoints[0])
+    unset press_wave drag_wave release_wave wheel_zoom
+;;
+
 let frame = fn () ->
   handle_key (clip_key ());
-  if clip_recording () then clip_rec_time capture_rate else
+  if clip_recording () then draw_recording () else
   if file_frames[0] == 0 then clip_text "Use :e path to open a file or :input <Tab> to choose a source, then r to record" else draw_wave ();
   run_line (clip_message complete)
 ;;

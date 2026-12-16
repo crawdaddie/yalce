@@ -1,6 +1,7 @@
 # YLC audio editor
 
 For fast startup, build the native editor from the repository root.
+Install the libsoxr development files for sample rate conversion.
 
 ```sh
 make -C examples/audio_edit native
@@ -53,7 +54,8 @@ The optional `edit` launcher uses `-O0` and works from other directories.
 | `y` | Copy an `SF.load_ref_sel` expression |
 | `Y` | Copy `SF.load_ref_sel_opt` for an optional result |
 | `m` | Toggle live input monitoring, including during recording |
-| `r` | Start / stop recording and open the new `take-*.wav` |
+| `r` | Record from the cursor / stop |
+| `u` | Undo one recording, including its breakpoint changes |
 | `q` | Finalize any recording and quit |
 
 In help, scroll with `j`/`k` or the wheel. Esc or Enter returns to the waveform.
@@ -61,6 +63,7 @@ Press `:` to start another command.
 
 `:e ~/Sounds/field recording.wav` opens a file.
 `:w clips/take one.wav` writes the selection or cursor through EOF to a new WAV.
+At EOF with no selection it writes the whole timeline.
 `:'<,'>w clips/take one.wav` requires a selection, like Vim's visual range.
 Existing files are never overwritten. Type spaces without quotes.
 Tap or hold Tab to cycle forward and Shift+Tab to cycle backward.
@@ -98,16 +101,26 @@ Use headphones to avoid feedback. Launching the editor leaves the input closed.
   mode and close other clients using the USB audio interface.
 - `m` or `:monitor` toggles monitoring. Use `:monitor off` before selecting an
   input for silent recording. `:monitor on` resumes auditioning.
-- Press `r` to record. Press `m` during a take to mute or unmute without
-  changing the recording. Green `MON` means the input is live.
-- Press `r` again to close the input and open the take. `q` finalizes and quits.
-  Your input and mute preference last for this session.
+- Press `r` at the cursor to replace audio, or `Gr` to append. The incoming
+  waveform appears in red. `m` toggles monitoring without affecting the take.
+- Press `r` again to stop at the new cursor position. Audio after the take
+  stays in place. Recording past EOF extends the timeline.
+- Each take replaces markers inside its range with boundaries at its start
+  and end. EOF is an implicit boundary. Use `bvw` to select the last take.
+- `u` restores the previous audio, markers and selection. Repeat to undo
+  earlier takes. The original file and recorded WAVs stay on disk.
+
+The arrangement and undo history last until `:e` opens another file or you
+quit. Use `g` then `:w mix.wav` outside visual mode to save the whole edit.
+`q` finalizes an active take and quits.
 
 The capture callback feeds a stereo node in the engine audio callback.
 Monitoring shares playback volume and device latency. Muting or resampling
 the monitor leaves the WAV unchanged.
 
-Takes are 48 kHz, 32-bit float WAVs in the working directory. Mono stays mono.
+Takes are 48 kHz, 32-bit float `take-*.wav` files in the working directory.
+The timeline keeps the original sample rate. Stereo input promotes a mono
+timeline to stereo. Mono material plays on both sides of a stereo timeline.
 The Scarlett uses libsoundio. The DN2 uses Overwitch. SDL handles the UI.
 Use `:w name.wav` to save a selection separately.
 
@@ -125,8 +138,8 @@ installed in `/usr/local/include` or `/usr/include`.
   by at most one frame. The count cannot exceed 65,536 or the frame count.
 
 Each chop replaces the pink markers. `breakpoints[0]` holds a sorted YLC
-list of source-frame offsets. Chops include frame zero. EOF ends the last
-slice. The list starts empty and resets when another file or take opens.
+list of timeline frame offsets. Chops include frame zero. EOF ends the last
+slice. The list starts empty and resets when another file opens.
 Markers stay in memory and leave the audio and selection unchanged.
 Drag the pink handle at the top when a marker overlaps a selection edge.
 Markers stop one frame before their neighbors.
@@ -165,10 +178,11 @@ the new range, playback jumps to its start.
 
 Playback, copy and export use the selection, or the cursor through EOF.
 Paste the expression into YLC with `libs/audio_jit/SF` imported.
-It references the original file by absolute path and creates no new WAV.
-Stereo displays left above right. The end frame is exclusive. Exports keep the source rate and channels.
-The first play loads the full file into the engine's buffer registry.
-The engine retains each played file until exit.
+For one source the snippet references its absolute path. With multiple
+sources, copying renders that range to a new `clip-*.wav` in the working directory.
+Stereo displays left above right. The end frame is exclusive.
+First playback of an edited arrangement renders a temporary WAV. The engine
+retains each played version in its buffer registry until exit.
 All WAV output uses 32-bit float samples.
 
 `editor.ylc` controls playback, mouse gestures, selection, zoom, recording

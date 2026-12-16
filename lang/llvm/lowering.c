@@ -10,6 +10,7 @@
 #include "backend_llvm/types.h"
 #include "config.h"
 #include "escape_analysis.h"
+#include "ht.h"
 #include "input.h"
 #include "types/type_expressions.h"
 #include "types/type_hash.h"
@@ -297,8 +298,11 @@ static void rc_shape_reset(void) {
 }
 
 static void rc_alias_reset(void);
+static ht *rc_alias_names;
 
 static void lower_mir_rc_cache_reset(void) {
+  ht_destroy(rc_alias_names);
+  rc_alias_names = NULL;
   rc_alias_reset();
   rc_shape_reset();
   // Reuse storage across REPL inputs, but never retain their type mappings.
@@ -5018,11 +5022,7 @@ static Type *lower_mir_find_rc_alias_type_in_type(Type *type, const char *alias,
   }
 }
 
-static Type *lower_mir_find_rc_alias_type(const char *alias) {
-  MirProgram *program = lower_mir_current_program;
-  if (!program || !alias) {
-    return NULL;
-  }
+static Type *rc_find_named(MirProgram *program, const char *alias) {
 #if YLC_PROFILE_LOWERING
   lower_rc_profile.alias_searches++;
 #endif
@@ -5084,6 +5084,26 @@ static Type *lower_mir_find_rc_alias_type(const char *alias) {
   }
 
   return NULL;
+}
+
+static Type *lower_mir_find_rc_alias_type(const char *alias) {
+  if (!lower_mir_current_program || !alias) {
+    return NULL;
+  }
+
+  // Keep the original search order and cache absent names such as List.
+  static Type missing;
+  if (!rc_alias_names) {
+    rc_alias_names = ht_create();
+  }
+  Type *cached = ht_get(rc_alias_names, alias);
+  if (cached) {
+    return cached == &missing ? NULL : cached;
+  }
+
+  Type *found = rc_find_named(lower_mir_current_program, alias);
+  ht_set(rc_alias_names, alias, found ? found : &missing);
+  return found;
 }
 
 static const char *lower_mir_type_decl_name(Type *type) {
