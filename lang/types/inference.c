@@ -727,6 +727,7 @@ TypeEnv *env_extend_with_preds(TypeEnv *env, const char *name, Type *type,
   new_env->can_generalize = false;
   new_env->needs_generalization = false;
   new_env->is_opened_var = false;
+  new_env->is_module_seed = false;
   return new_env;
 }
 
@@ -2497,10 +2498,17 @@ Type *apply_subst_to_type(Subst *subst, Type *t) {
     return result;
   }
   case T_MODULE: {
-    if (t->data.T_MODULE.env) {
-      apply_subst_env(subst, t->data.T_MODULE.env);
+    if (!t->data.T_MODULE.env || is_empty_subst(subst)) {
+      return t;
     }
-    return t;
+
+    // Imported members can share cached definitions; substitute a local chain.
+    Type *result = t_alloc(sizeof(*result));
+    *result = *t;
+    result->data.T_MODULE.env =
+        copy_typeenv_chain(t->data.T_MODULE.env, NULL);
+    apply_subst_env(subst, result->data.T_MODULE.env);
+    return result;
   }
   default:
     return t;

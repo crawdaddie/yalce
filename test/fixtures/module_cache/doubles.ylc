@@ -1,0 +1,12 @@
+let padding = [|19|];
+let caller_state = [|0.5|];
+import test/fixtures/module_cache/Helpers;
+
+print `math={Helpers.unit 2. == 1. && Helpers.pi > 3.}\n`;
+print `choose={Helpers.choose [|2.5|] == 2.5}\n`;
+let offset = caller_state[0];
+let mapped_array = Helpers.array_map (fn x -> x + offset) [|1., 2., 3.|];
+print `array={Helpers.array_fold (+) 0. mapped_array == 7.5}\n`;
+let mapped_list = Helpers.list_map (fn x -> x + offset) [1., 2., 3.];
+print `list={Helpers.list_fold (+) 0. mapped_list == 7.5}\n`;
+print `caller={padding[0] == 19 && caller_state[0] == 0.5}\n`;

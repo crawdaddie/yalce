@@ -13,6 +13,7 @@ typedef struct {
   void *ref;
   TypeEnv *env;
   const char *path;
+  const char *source; // Optional borrowed snapshot for a compiler session.
   custom_binops_t *custom_binops;
 } YLCModule;
 
@@ -29,6 +30,10 @@ YLCModule *get_module(const char *key);
 bool module_exists(const char *key);
 bool register_module_ast(const char *key, Ast *module_ast);
 
+typedef enum { MODULE_LOOKUP, MODULE_CAPTURE } ModuleLoadStage;
+typedef bool (*ModuleLoader)(YLCModule *, ModuleLoadStage);
+// An optional session loader runs before parsing and before caller inference.
+void module_set_loader(ModuleLoader loader);
 YLCModule *init_import(YLCModule *mod);
 
 Type *infer_inline_module(Ast *ast, TICtx *ctx);

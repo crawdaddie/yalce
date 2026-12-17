@@ -52,13 +52,14 @@ let min = fn a b ->
 
 let clamp = fn mn mx v -> v |> min mx |> max mn ;;
 
+let neg = fn a -> -1 * a;;
+
 let abs = fn a ->
   match a > 0 with
   | true -> a
-  | _ -> a * -1
+  | _ -> neg a
   ;;
 
-let neg = fn a -> -1 * a;;
 
 let normalize = fn mn mx v -> (v - mn) / (mx - mn);;
 

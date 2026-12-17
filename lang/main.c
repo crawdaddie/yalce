@@ -33,8 +33,12 @@ void parse_args(int argc, char **argv) {
     } else if (strcmp(argv[arg_counter], "--cache") == 0) {
       ylc_config.cache = CACHE_ON;
       arg_counter++;
-    } else if (strcmp(argv[arg_counter], "--cache-debug") == 0) {
-      ylc_config.cache = CACHE_DEBUG;
+    } else if (strcmp(argv[arg_counter], "--no-cache") == 0) {
+      ylc_config.cache = CACHE_OFF;
+      arg_counter++;
+    } else if (strcmp(argv[arg_counter], "--debug-cache") == 0 ||
+               strcmp(argv[arg_counter], "--cache-debug") == 0) {
+      ylc_config.debug_cache = true;
       arg_counter++;
     } else if (strcmp(argv[arg_counter], "--emit-obj") == 0) {
       arg_counter++;

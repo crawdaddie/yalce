@@ -1067,6 +1067,9 @@ MirFunction *mir_program_add_function_arena(MirProgram *program,
   fn->name = mir_arena_strdup(fn_arena, name ? name : "<anonymous>");
   fn->type = type;
   fn->origin = origin;
+  fn->definition_module = program->build_module;
+  fn->materialization_module = program->build_module;
+  fn->owner_generation = program->generation;
   fn->specialization_of = NULL;
   fn->specialization_type = NULL;
   fn->summary.result = mir_default_result_ownership(type);
@@ -1451,6 +1454,29 @@ MirValueId mir_emit_construct_ops2(MirBuilder *builder, MirConstructKind kind,
   return mir_builder_append_instr(builder, instr);
 }
 
+static const char *mir_call_builtin_name(MirBuiltinSymbol *builtin, Ast *origin) {
+  if (builtin) {
+    return builtin->name;
+  }
+  if (!origin || origin->tag != AST_BINOP) {
+    return NULL;
+  }
+
+  // Capture legacy operator semantics while the AST is still available.
+  switch (origin->data.AST_BINOP.op) {
+  case TOKEN_PLUS:
+    return TYPE_NAME_OP_ADD;
+  case TOKEN_MINUS:
+    return TYPE_NAME_OP_SUB;
+  case TOKEN_STAR:
+    return TYPE_NAME_OP_MUL;
+  case TOKEN_SLASH:
+    return TYPE_NAME_OP_DIV;
+  default:
+    return NULL;
+  }
+}
+
 // Initialize the common call-shaped payload shared by MIR_CALL, MIR_CORO_NEW,
 // MIR_CORO_NEXT and MIR_CORO_RESET. The caller still owns specialization of
 // the instr (callee_type, builtin, etc.) before appending.
@@ -1458,6 +1484,7 @@ void mir_emit_call_init(MirInstr *instr, MirValueId callee,
                         MirBuiltinSymbol *builtin, Type *callee_type) {
   instr->data.call.callee = callee;
   instr->data.call.builtin = builtin;
+  instr->data.call.builtin_name = mir_call_builtin_name(builtin, instr->origin);
   instr->data.call.callee_type = callee_type;
   instr->data.call.specialized_fn = NULL;
 }
@@ -3977,6 +4004,7 @@ static MirFunction *mir_clone_specialized_function(MirProgram *program,
   fn->metadata = source->metadata;
   fn->specialization_of = source;
   fn->specialization_type = fn_type;
+  fn->definition_module = source->definition_module;
 
   if (source->is_extern) {
     mir_function_add_extern_params(fn, fn_type, source->origin);
@@ -4170,28 +4198,14 @@ static MirFunction *mir_clone_specialized_function(MirProgram *program,
           }
         }
       }
-      if (clone.kind == MIR_CALL && !clone.data.call.builtin && clone.origin &&
-          clone.origin->tag == AST_BINOP) {
-        const char *name = NULL;
-        switch (clone.origin->data.AST_BINOP.op) {
-        case TOKEN_PLUS:
-          name = "+";
-          break;
-        case TOKEN_MINUS:
-          name = "-";
-          break;
-        case TOKEN_STAR:
-          name = "*";
-          break;
-        case TOKEN_SLASH:
-          name = "/";
-          break;
-        default:
-          break;
-        }
-        if (name) {
-          clone.data.call.builtin =
-              mir_program_lookup_builtin(builder.program, name);
+      if (clone.kind == MIR_CALL && !clone.data.call.builtin &&
+          clone.data.call.builtin_name) {
+        clone.data.call.builtin = mir_program_lookup_builtin(
+            builder.program, clone.data.call.builtin_name);
+        if (!clone.data.call.builtin) {
+          mir_builder_error_at(&builder, clone.origin, "unknown builtin `%s`",
+                               clone.data.call.builtin_name);
+          return NULL;
         }
       }
       if (clone.kind == MIR_CALL && clone.data.call.builtin) {
@@ -6067,9 +6081,13 @@ static bool mir_compile_module_body(MirBuilder *builder, Ast *module_ast,
   }
 
   Ast *body = module_ast->data.AST_LAMBDA.body;
+  // Imports temporarily own generated definitions, then return to their caller.
+  MirModuleId previous = builder->program->build_module;
+  builder->program->build_module = module_ctx->current_module;
   MirValueId value = body->tag == AST_BODY
                          ? mir_body(builder, body, module_ctx)
                          : mir_expr(builder, body, module_ctx);
+  builder->program->build_module = previous;
   return value != MIR_NO_VALUE;
 }
 
@@ -6189,6 +6207,8 @@ static MirFunction *mir_build_module_init_fn(MirBuilder *parent_builder,
         return NULL;
       }
       module->init = init_fn->id;
+      init_fn->definition_module = module->id;
+      init_fn->materialization_module = module->id;
       MirBlock *entry = mir_function_add_block(init_fn, "entry");
       if (!entry) {
         return NULL;
@@ -6212,6 +6232,8 @@ static MirFunction *mir_build_module_init_fn(MirBuilder *parent_builder,
     return NULL;
   }
   module->init = init_fn->id;
+  init_fn->definition_module = module->id;
+  init_fn->materialization_module = module->id;
 
   MirBlock *entry = mir_function_add_block(init_fn, "entry");
   if (!entry) {
@@ -6832,6 +6854,16 @@ static MirSymbol *mir_materialize_imported_module_symbol(MirBuilder *builder,
     return symbol;
   }
 
+  // Decoded imports already own their exports; later references only rebind IDs.
+  MirModule *cached = mir_program_find_compiled_module_by_path(
+      builder->program, symbol->module_path);
+  if (cached) {
+    symbol->as.module = cached->id;
+    symbol->type = cached->type;
+    symbol->generation = builder->program->generation;
+    return symbol;
+  }
+
   YLCModule *imported = get_module(symbol->module_path);
   if (!imported) {
     return symbol;
@@ -6898,6 +6930,22 @@ static MirSymbol *mir_materialize_opened_import_member_symbol(
 
   if (mir_imported_member_symbol_current(builder->program, symbol)) {
     return symbol;
+  }
+
+  MirModule *cached = mir_program_find_compiled_module_by_path(
+      builder->program, symbol->module_path);
+  if (cached) {
+    MirSymbol *member = ht_get(&cached->exports, symbol->module_member_name);
+    if (member) {
+      const char *path = symbol->module_path;
+      const char *name = symbol->module_member_name;
+      const char *alias = symbol->module_import_name;
+      *symbol = *member;
+      symbol->module_path = path;
+      symbol->module_member_name = name;
+      symbol->module_import_name = alias;
+      return symbol;
+    }
   }
 
   YLCModule *imported = get_module(symbol->module_path);
@@ -10099,6 +10147,22 @@ MirProgram *mir_build_program(MirArena *arena, Ast *prog_ast, MirCtx *ctx) {
   program->arena = arena;
   program->type_env = build_ctx.env;
   program->generation = program_generation;
+  // Seed imports before caller IDs are allocated, preserving local references.
+  if (build_ctx.imports) {
+    program->functions = build_ctx.imports->functions;
+    program->modules = build_ctx.imports->modules;
+    program->functions.cap = program->functions.len;
+    program->modules.cap = program->modules.len;
+    for (size_t i = 0; i < program->functions.len; i++) {
+      program->functions.items[i]->owner_generation = program_generation;
+    }
+    for (size_t i = 0; i < program->modules.len; i++) {
+      hti it = ht_iterator(&program->modules.items[i]->exports);
+      while (ht_next(&it)) {
+        ((MirSymbol *)it.value)->generation = program_generation;
+      }
+    }
+  }
   // Inherit the durable builtin cache + durable arena from the persistent
   // root frame so core builtins are allocated once and reused across
   // MirPrograms (durable function bodies hold MirBuiltinSymbol * pointers
@@ -10124,6 +10188,7 @@ MirProgram *mir_build_program(MirArena *arena, Ast *prog_ast, MirCtx *ctx) {
   MirModule *root_module = mir_program_add_module(
       program, NULL, prog_ast ? prog_ast->type : NULL, prog_ast, MIR_NO_MODULE);
   program->root_module = root_module ? root_module->id : MIR_NO_MODULE;
+  program->build_module = program->root_module;
   build_ctx.current_module = program->root_module;
   build_ctx.export_bindings = true;
 

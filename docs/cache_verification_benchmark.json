@@ -1,0 +1,85 @@
+{
+  "workload": "fm_hmm.ylc, headless initial render; no devices or callbacks",
+  "cpu": 0,
+  "optimization": "O3",
+  "rounds": 3,
+  "cold_ms": {
+    "before": [
+      6450.214058990241,
+      6839.058295998257,
+      7116.498554998543
+    ],
+    "after": [
+      1862.353335993248,
+      1836.6371299925959,
+      1913.820541012683
+    ]
+  },
+  "profile_ms": {
+    "graph": [
+      5.099235,
+      5.244735,
+      5.205254
+    ],
+    "mir": [
+      13.72091,
+      13.581509999999998,
+      13.467962999999997
+    ],
+    "extract": [
+      34.709653,
+      34.031025,
+      33.632728
+    ],
+    "encode": [
+      125.068032,
+      125.952225,
+      125.557055
+    ],
+    "decode": [
+      31.031305000000003,
+      30.714526999999997,
+      30.371898
+    ],
+    "frontend-inclusive": [
+      251.780865,
+      264.408728,
+      250.88493799999998
+    ],
+    "lower": [
+      73.692762,
+      72.420655,
+      81.615579
+    ],
+    "optimize": [
+      461.837435,
+      461.59552099999996,
+      516.024278
+    ],
+    "codegen": [
+      685.0595539999999,
+      704.476999,
+      790.552639
+    ],
+    "probe-link": [
+      2.875486,
+      2.763542,
+      2.813277
+    ],
+    "live-link": [
+      1.942092,
+      1.914837,
+      1.931681
+    ],
+    "store": [
+      9.934822,
+      9.666229999999999,
+      9.735344
+    ]
+  },
+  "notes": [
+    "After includes isolated module substitution.",
+    "Profiler excludes verification but precedes substitution fix.",
+    "Frontend-inclusive overlaps MIR, extraction, encoding and some decoding."
+  ]
+}

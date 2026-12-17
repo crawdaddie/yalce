@@ -14,6 +14,9 @@ void print_constraints(Constraint *constraints);
 void *type_error(Ast *node, const char *fmt, ...);
 
 ht module_registry;
+static ModuleLoader import_loader;
+
+void module_set_loader(ModuleLoader loader) { import_loader = loader; }
 
 void init_module_registry() { ht_init(&module_registry); }
 
@@ -53,8 +56,13 @@ void set_import_ref(Ast *ast, void *ref) {
 YLCModule *get_module(const char *key) { return ht_get(&module_registry, key); }
 
 YLCModule *init_import(YLCModule *mod) {
+  if (import_loader && import_loader(mod, MODULE_LOOKUP)) {
+    return mod;
+  }
+
   ParsingContext _pctx = pctx;
-  Ast *mod_ast = parse_input_script(mod->path);
+  Ast *mod_ast = mod->source ? parse_input_buffer(mod->path, mod->source)
+                             : parse_input_script(mod->path);
   custom_binops_t *custom_binops = pctx.custom_binops;
   pctx = _pctx;
 
@@ -75,6 +83,9 @@ YLCModule *init_import(YLCModule *mod) {
 
   mod->type = mod_type;
   mod->env = mod_type->data.T_MODULE.env;
+  if (import_loader) {
+    import_loader(mod, MODULE_CAPTURE);
+  }
   return mod;
 }
 

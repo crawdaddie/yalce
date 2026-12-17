@@ -24,12 +24,14 @@ using llvm::StringRef;
 
 struct CacheEntry {
   std::string path;
+  std::string source;
   std::string object;
 };
 
-static void report(const char *event, const std::string &path) {
-  if (ylc_config.cache == CACHE_DEBUG) {
-    fprintf(stderr, "cache %s %s\n", event, path.c_str());
+static void report(const char *event, const std::string &source,
+                   const std::string &detail) {
+  if (ylc_config.debug_cache) {
+    fprintf(stderr, "cache %s %s: %s\n", event, source.c_str(), detail.c_str());
   }
 }
 
@@ -143,7 +145,13 @@ static bool has_addresses(const llvm::Module &module) {
 }
 
 static std::string cache_key(LLVMModuleRef module) {
+  static constexpr char format[] = "ylc-object-v1";
+  static constexpr char session[] = "initial-session-script";
+  static constexpr char standalone[] = "standalone-script";
   SHA256 hash;
+  // Session lowering has different linkage; never share standalone objects.
+  hash.update(format);
+  hash.update(ylc_config.interactive_mode ? session : standalone);
   if (!hash_images(hash)) {
     return {};
   }
@@ -212,7 +220,7 @@ static void publish(const CacheEntry &entry) {
     unlink(temp.c_str());
     return;
   }
-  report("stored", entry.path);
+  report("stored", entry.source, entry.path);
 }
 
 static LLVMErrorRef capture(void *ctx, LLVMMemoryBufferRef *buffer) {
@@ -226,15 +234,24 @@ static LLVMErrorRef capture(void *ctx, LLVMMemoryBufferRef *buffer) {
 
 LLVMOrcExecutorAddress jit_cache_probe(LLVMOrcLLJITRef jit,
                                        LLVMModuleRef module, const char *entry,
-                                       CacheEntry **pending) {
+                                       CacheUnit unit, CacheEntry **pending) {
+  *pending = nullptr;
+  // Only an initial script has a reproducible environment and global-slot map.
+  if (unit != CACHE_SCRIPT || ylc_config.cache == CACHE_OFF ||
+      ylc_config.num_input_scripts != 1 || ylc_config.test_mode ||
+      ylc_config.object_path || ylc_config.debug_symbols ||
+      ylc_config.dump_ir || ylc_config.dump_ir_pre || ylc_config.dump_mir) {
+    return 0;
+  }
+  const auto &source = llvm::unwrap(module)->getSourceFileName();
   if (has_addresses(*llvm::unwrap(module))) {
-    report("bypass", "constant pointer in IR");
+    report("bypass", source, "constant pointer in IR");
     return 0;
   }
   auto dir = cache_dir();
   auto key = cache_key(module);
   if (dir.empty() || key.empty()) {
-    report("bypass", "unavailable directory or library identity");
+    report("bypass", source, "unavailable directory or library identity");
     return 0;
   }
   auto path = (dir / (key + ".o")).string();
@@ -248,7 +265,7 @@ LLVMOrcExecutorAddress jit_cache_probe(LLVMOrcLLJITRef jit,
     }
     if (!err) {
       LLVMOrcReleaseResourceTracker(tracker);
-      report("hit", path);
+      report("hit", source, path);
       return address;
     }
     // Remove any definitions before retrying with the original IR.
@@ -260,8 +277,8 @@ LLVMOrcExecutorAddress jit_cache_probe(LLVMOrcLLJITRef jit,
     unlink(path.c_str());
   }
 
-  report("miss", path);
-  *pending = new CacheEntry{path, {}};
+  report("miss", source, path);
+  *pending = new CacheEntry{path, source, {}};
   LLVMOrcObjectTransformLayerSetTransform(LLVMOrcLLJITGetObjTransformLayer(jit),
                                           capture, *pending);
   return 0;

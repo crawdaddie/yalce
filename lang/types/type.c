@@ -999,3 +999,22 @@ void print_fn_type_attrs(FnAttributes attrs) {
     printf("  unknown bits: 0x%016llx\n", (unsigned long long)unknown);
   }
 }
+
+void *type_core_constructor(const Type *type) {
+  const Type *core = NULL;
+  switch (type->kind) {
+  case T_INT:
+    core = &t_int;
+    break;
+  case T_NUM:
+    core = &t_num;
+    break;
+  case T_UINT64:
+    core = &t_uint64;
+    break;
+  default:
+    return NULL;
+  }
+  return !type->constructor || type->constructor == core->constructor
+             ? core->constructor : NULL;
+}

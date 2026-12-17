@@ -1,0 +1,11 @@
+let caller_state = [|7|];
+import test/fixtures/module_cache/Helpers;
+
+print `math={Helpers.unit 2. == 1. && Helpers.pi > 3.}\n`;
+print `choose={Helpers.choose [|42|] == 42}\n`;
+let offset = caller_state[0];
+let mapped_array = Helpers.array_map (fn x -> x + offset) [|1, 2, 3|];
+print `array={Helpers.array_fold (+) 0 mapped_array == 27}\n`;
+let mapped_list = Helpers.list_map (fn x -> x + offset) [1, 2, 3];
+print `list={Helpers.list_fold (+) 0 mapped_list == 27}\n`;
+print `caller={caller_state[0] == 7}\n`;

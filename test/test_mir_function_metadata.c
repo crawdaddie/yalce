@@ -195,10 +195,112 @@ static void test_specialization_mismatch(void) {
   mir_arena_destroy(arena);
 }
 
+static void test_detached_builtins(void) {
+  const struct {
+    const char *operator;
+    const char *call;
+    MirPrimitiveOp op;
+  } cases[] = {
+      {"+", "arithmetic 12 4", MIR_OP_IADD},
+      {"-", "arithmetic 12 4", MIR_OP_ISUB},
+      {"*", "arithmetic 12 4", MIR_OP_IMUL},
+      {"/", "arithmetic 12 4", MIR_OP_IDIV},
+      {"+", "arithmetic 12. 4.", MIR_OP_FADD},
+      {"-", "arithmetic 12. 4.", MIR_OP_FSUB},
+      {"*", "arithmetic 12. 4.", MIR_OP_FMUL},
+      {"/", "arithmetic 12. 4.", MIR_OP_FDIV},
+  };
+
+  for (size_t ci = 0; ci < sizeof(cases) / sizeof(*cases); ci++) {
+    char source[128];
+    snprintf(source, sizeof(source), "let arithmetic = fn a b -> a %s b;; 0",
+             cases[ci].operator);
+    TICtx types = {.err_stream = stderr};
+    Ast *ast = infer_source(source, &types);
+    MirArena *arena = mir_arena_create();
+    ht table;
+    MirStackFrame frame;
+    mir_stack_frame_init(arena, &table, &frame, NULL);
+    MirCtx ctx = {.env = types.env, .frame = &frame,
+                  .current_module = MIR_NO_MODULE};
+    MirProgram *program = mir_build_program(arena, ast, &ctx);
+    assert(program && !mir_program_had_error(program));
+    MirFunction *original = NULL;
+    for (size_t i = 0; i < program->functions.len; i++) {
+      MirFunction *fn = program->functions.items[i];
+      if (strcmp(fn->name, "arithmetic") == 0) {
+        original = fn;
+      }
+    }
+    assert(original);
+    MirSymbol symbol = {.kind = MIR_SYMBOL_FUNCTION, .type = original->type,
+                        .as.function = original};
+    assert(mir_ctx_bind_symbol(&ctx, "arithmetic", &symbol));
+
+    // Loaded templates cannot retain AST or process-local builtin pointers.
+    original->origin = NULL;
+    for (size_t i = 0; i < original->params.len; i++) {
+      original->params.items[i].origin = NULL;
+    }
+    for (size_t i = 0; i < original->values.len; i++) {
+      original->values.items[i].origin = NULL;
+    }
+    size_t detached = 0;
+    for (size_t bi = 0; bi < original->blocks.len; bi++) {
+      MirBlock *block = original->blocks.items[bi];
+      for (size_t ii = 0; ii < block->instrs.len; ii++) {
+        MirInstr *instr = &block->instrs.items[ii];
+        instr->origin = NULL;
+        if (instr->kind == MIR_CALL && instr->data.call.builtin) {
+          instr->data.call.builtin = NULL;
+          detached++;
+        }
+      }
+    }
+    assert(detached > 0);
+
+    char call[64];
+    snprintf(call, sizeof(call), "%s", cases[ci].call);
+    Ast *application = infer_source(call, &types);
+    ctx.env = types.env;
+    MirFunction *caller = mir_program_add_function(program, "caller", NULL, NULL);
+    MirBuilder builder;
+    mir_builder_init(&builder, program, caller);
+    mir_builder_position_at_end(&builder,
+                                mir_function_add_block(caller, "entry"));
+    assert(mir_expr(&builder, application, &ctx) != MIR_NO_VALUE);
+    assert(!mir_program_had_error(program));
+
+    MirFunction *specialized = NULL;
+    for (size_t i = 0; i < program->functions.len; i++) {
+      if (program->functions.items[i]->specialization_of == original) {
+        specialized = program->functions.items[i];
+      }
+    }
+    assert(specialized);
+    size_t operations = 0;
+    for (size_t bi = 0; bi < specialized->blocks.len; bi++) {
+      MirBlock *block = specialized->blocks.items[bi];
+      for (size_t ii = 0; ii < block->instrs.len; ii++) {
+        MirInstr *instr = &block->instrs.items[ii];
+        assert(instr->kind != MIR_CALL);
+        if (instr->kind != MIR_OP || instr->data.op.kind != MIR_OP_KIND_PRIMITIVE) {
+          continue;
+        }
+        operations += instr->data.op.primitive == cases[ci].op;
+      }
+    }
+    assert(operations == 1);
+    mir_program_destroy(program);
+    mir_arena_destroy(arena);
+  }
+}
+
 int main(void) {
   initialize_builtin_types();
   test_adapter_tags();
   test_metadata_specialization();
+  test_detached_builtins();
   test_specialization_mismatch();
   puts("ok mir function metadata");
   return 0;

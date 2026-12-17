@@ -269,6 +269,26 @@ $(BUILD_DIR)/test_mir_function_metadata.o: test/test_mir_function_metadata.c $(L
 test_mir_function_metadata: $(BUILD_DIR)/test_mir_function_metadata
 	$(BUILD_DIR)/test_mir_function_metadata
 
+$(BUILD_DIR)/test_mir_unit: $(BUILD_DIR)/test_mir_unit.o $(RANGE_SERVER_LANG_OBJS) | $(BUILD_DIR)
+	$(LANG_CXX) -o $@ $^ $(LANG_LD_FLAGS)
+
+$(BUILD_DIR)/test_mir_unit.o: test/test_mir_unit.c $(LANG_HEADERS) | $(BUILD_DIR)
+	$(LANG_CC) -c $< -o $@
+
+.PHONY: test_mir_unit
+test_mir_unit: $(BUILD_DIR)/test_mir_unit
+	$(BUILD_DIR)/test_mir_unit
+
+$(BUILD_DIR)/test_mir_codec: $(BUILD_DIR)/test_mir_codec.o $(RANGE_SERVER_LANG_OBJS) | $(BUILD_DIR)
+	$(LANG_CXX) -o $@ $^ $(LANG_LD_FLAGS)
+
+$(BUILD_DIR)/test_mir_codec.o: test/test_mir_codec.c $(LANG_HEADERS) | $(BUILD_DIR)
+	$(LANG_CC) -c $< -o $@
+
+.PHONY: test_mir_codec
+test_mir_codec: $(BUILD_DIR)/test_mir_codec
+	$(BUILD_DIR)/test_mir_codec
+
 .PHONY: test_rc_cache
 .PHONY: test_type_hash
 test_type_hash: | $(BUILD_DIR)
@@ -360,3 +380,13 @@ kernel-clean: kernel-uninstall
 # Combined target to build YLC and install the kernel
 jupyter: $(BUILD_DIR)/ylc kernel-install
 	@echo "YLC and Jupyter kernel setup complete."
+
+$(BUILD_DIR)/test_module_abi: $(BUILD_DIR)/test_module_abi.o $(RANGE_SERVER_LANG_OBJS) | $(BUILD_DIR)
+	$(LANG_CXX) -o $@ $^ $(LANG_LD_FLAGS)
+
+$(BUILD_DIR)/test_module_abi.o: test/test_module_abi.c $(LANG_HEADERS) | $(BUILD_DIR)
+	$(LANG_CC) -c $< -o $@
+
+.PHONY: test_module_abi
+test_module_abi: $(BUILD_DIR)/test_module_abi $(BUILD_DIR)/test_mir_codec
+	$(BUILD_DIR)/test_module_abi

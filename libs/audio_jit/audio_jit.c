@@ -10,9 +10,12 @@
 #include "../../lang/ylc_datatypes.h"
 #include "./osc_kernels.h"
 #include "mir/mir.h"
+#include "mir/mir_extension.h"
 #include "serde.h"
 
 #include <limits.h>
+#include <dlfcn.h>
+#include <sys/stat.h>
 #include <math.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -9696,22 +9699,13 @@ static void audio_jit_init_wavetables(void) {
 }
 
 static void audio_jit_register_osc_kernel_bitcode(const char *bitcode_path) {
-  static bool repl_bitcode_registered = false;
   const char *path = bitcode_path && bitcode_path[0] != '\0'
                          ? bitcode_path
                          : "libs/audio_jit/build/osc_kernels.bc";
 
-  // The first REPL chunk exports kernel bitcode into the JITDylib; later
-  // chunks should reference those symbols, not define them again.
-  bool skip_repl_bitcode =
-      ylc_config.interactive_mode && ylc_mir_program && repl_bitcode_registered;
-  if (ylc_mir_program && !skip_repl_bitcode) {
-    if (!mir_program_add_llvm_bitcode(ylc_mir_program, path)) {
-      fprintf(stderr, "audio_jit: failed to register LLVM bitcode '%s'\n",
-              path);
-    } else if (ylc_config.interactive_mode) {
-      repl_bitcode_registered = true;
-    }
+  // Every independent compilation owns its kernel definitions.
+  if (ylc_mir_program && !mir_program_add_llvm_bitcode(ylc_mir_program, path)) {
+    fprintf(stderr, "audio_jit: failed to register LLVM bitcode '%s'\n", path);
   }
 
   if (ylc_jit_module && !ylc_link_llvm_bitcode_file(ylc_jit_module, path)) {
@@ -9915,6 +9909,11 @@ void ylc_audio_jit_register_current_program(const char *osc_bitcode_path) {
     return;
   }
 
+  // Decoded modules have no source environment; names bind through this table.
+  for (size_t i = 0; i < sizeof(audio_builtins) / sizeof(*audio_builtins); i++) {
+    TypeEnv tenv = {.name = audio_builtins[i].name};
+    audio_mir_register_node_builtin(&tenv);
+  }
   for (TypeEnv *tenv = ylc_mir_ctx->env; tenv; tenv = tenv->next) {
     audio_mir_register_node_builtin(tenv);
   }
@@ -9953,7 +9952,226 @@ static void ylc_audio_jit_register_program(MirProgram *program, MirCtx *ctx) {
   ylc_mir_ctx = saved_ctx;
 }
 
+// The descriptor carries layouts and code references, never process state or ASTs.
+enum {
+  AUDIO_CODEC_VERSION = 1,
+  AUDIO_CODEC_HEADER = 4,
+  AUDIO_CODEC_PARAM_WORDS = 3,
+  AUDIO_CODEC_FUNCTIONS = 4,
+  AUDIO_CODEC_MAX_PARAMS = 4096,
+  AUDIO_CODEC_MAX_STATE = 64 * 1024 * 1024,
+};
+
+static bool audio_cache_pack(const MirSymbol *symbol, MirArena *arena,
+                             MirExtPayload *out) {
+  if (!symbol || symbol->kind != MIR_SYMBOL_CUSTOM ||
+      symbol->as.custom.handler != MirAudioSynthSymbolHandler) {
+    return false;
+  }
+  const MirAudioSynthSymbol *s = symbol->as.custom.data;
+  if (!s || s->scope != AUDIO_SYNTH_EXPORTED || s->capture_count ||
+      s->num_inputs < 0 || s->num_inputs > AUDIO_CODEC_MAX_PARAMS ||
+      s->metadata.count != s->num_inputs || !s->name ||
+      !s->ctor_fn || !s->init_fn || !s->kernel_fn || !s->frame_fn) {
+    return false;
+  }
+  *out = (MirExtPayload){
+      .word_count = AUDIO_CODEC_HEADER + AUDIO_CODEC_PARAM_WORDS * s->num_inputs,
+      .string_count = 1 + s->num_inputs,
+      .function_count = AUDIO_CODEC_FUNCTIONS};
+  out->words = mir_arena_alloc(arena, out->word_count * sizeof(*out->words),
+                               __alignof__(uint32_t));
+  out->strings = mir_arena_alloc(arena, out->string_count * sizeof(*out->strings),
+                                 __alignof__(char *));
+  out->functions = mir_arena_alloc(arena, out->function_count * sizeof(*out->functions),
+                                   __alignof__(MirFunction *));
+  if (!out->words || !out->strings || !out->functions) {
+    return false;
+  }
+  out->words[0] = s->num_inputs;
+  out->words[1] = s->signal_count;
+  out->words[2] = s->output_lanes;
+  out->words[3] = s->state_bytes;
+  out->strings[0] = s->name;
+  for (int i = 0; i < s->num_inputs; i++) {
+    size_t base = AUDIO_CODEC_HEADER + AUDIO_CODEC_PARAM_WORDS * i;
+    if (!s->params || !s->param_names || !s->param_names[i] ||
+        s->params[i].state_offset > UINT32_MAX) {
+      return false;
+    }
+    out->words[base] = s->params[i].kind;
+    out->words[base + 1] = s->params[i].input_index;
+    out->words[base + 2] = s->params[i].state_offset;
+    out->strings[i + 1] = s->param_names[i];
+  }
+  out->functions[0] = s->ctor_fn;
+  out->functions[1] = s->init_fn;
+  out->functions[2] = s->kernel_fn;
+  out->functions[3] = s->frame_fn;
+  return true;
+}
+
+static bool audio_cache_signatures(const MirExtPayload *in, unsigned count,
+                                   unsigned lanes) {
+  const size_t arities[] = {count, 1, count + 4, 5};
+  for (size_t i = 0; i < AUDIO_CODEC_FUNCTIONS; i++) {
+    MirFunction *fn = in->functions[i];
+    if (!fn || fn->is_extern || !fn->type || fn->params.len != arities[i]) {
+      return false;
+    }
+    for (size_t j = 0; j < i; j++) {
+      if (in->functions[j] == fn) {
+        return false;
+      }
+    }
+  }
+  MirFunction *ctor = in->functions[0];
+  MirFunction *init = in->functions[1];
+  MirFunction *kernel = in->functions[2];
+  MirFunction *frame = in->functions[3];
+  if (!audio_mir_is_ptr_type(fn_return_type(ctor->type)) ||
+      fn_return_type(init->type)->kind != T_VOID ||
+      fn_return_type(frame->type)->kind != T_VOID ||
+      audio_mir_kernel_output_lanes(kernel) != (int)lanes ||
+      !audio_mir_is_ptr_type(init->params.items[0].type)) {
+    return false;
+  }
+  for (size_t i = 0; i < 2; i++) {
+    if (!audio_mir_is_ptr_type(kernel->params.items[i].type) ||
+        !audio_mir_is_ptr_type(frame->params.items[i].type)) {
+      return false;
+    }
+  }
+  return kernel->params.items[2].type->kind == T_INT &&
+         kernel->params.items[3].type->kind == T_NUM &&
+         audio_mir_is_ptr_type(frame->params.items[2].type) &&
+         frame->params.items[3].type->kind == T_INT &&
+         frame->params.items[4].type->kind == T_NUM;
+}
+
+static bool audio_cache_unpack(const MirExtPayload *in, MirArena *arena,
+                               MirSymbol *symbol) {
+  if (in->word_count < AUDIO_CODEC_HEADER ||
+      in->function_count != AUDIO_CODEC_FUNCTIONS) {
+    return false;
+  }
+  unsigned count = in->words[0];
+  unsigned signals = in->words[1];
+  unsigned lanes = in->words[2];
+  unsigned bytes = in->words[3];
+  if (count > AUDIO_CODEC_MAX_PARAMS || signals > count || !lanes ||
+      lanes > AUDIO_CODEC_MAX_PARAMS || bytes > AUDIO_CODEC_MAX_STATE ||
+      in->word_count != AUDIO_CODEC_HEADER + AUDIO_CODEC_PARAM_WORDS * count ||
+      in->string_count != count + 1) {
+    return false;
+  }
+  for (size_t i = 0; i < in->string_count; i++) {
+    if (!in->strings[i]) {
+      return false;
+    }
+  }
+  if (!audio_cache_signatures(in, count, lanes)) {
+    return false;
+  }
+  MirAudioSynthSymbol *s = mir_arena_alloc(arena, sizeof(*s), __alignof__(*s));
+  AudioParam *params = mir_arena_alloc(arena, (count ? count : 1) * sizeof(*params),
+                                      __alignof__(*params));
+  if (!s || !params) {
+    return false;
+  }
+  unsigned next_signal = 0;
+  for (unsigned i = 0; i < count; i++) {
+    size_t base = AUDIO_CODEC_HEADER + AUDIO_CODEC_PARAM_WORDS * i;
+    unsigned kind = in->words[base];
+    unsigned index = in->words[base + 1];
+    unsigned offset = in->words[base + 2];
+    if (kind > AUDIO_PARAM_BUFFER || offset > bytes ||
+        (kind == AUDIO_PARAM_SIGNAL && index != next_signal++) ||
+        (kind == AUDIO_PARAM_BUFFER &&
+         (bytes - offset < sizeof(void *) || offset % __alignof__(void *)))) {
+      return false;
+    }
+    params[i] = (AudioParam){.kind = kind, .input_index = (int)index,
+                             .state_offset = offset};
+  }
+  if (next_signal != signals) {
+    return false;
+  }
+  *s = (MirAudioSynthSymbol){
+      .name = in->strings[0], .scope = AUDIO_SYNTH_EXPORTED,
+      .metadata = {.id = next_synth_metadata_id++,
+                   .param_names = in->strings + 1, .count = count},
+      .num_inputs = count, .signal_count = signals, .output_lanes = lanes,
+      .params = params, .param_names = in->strings + 1, .state_bytes = bytes,
+      .ctor_fn = in->functions[0], .init_fn = in->functions[1],
+      .kernel_fn = in->functions[2], .frame_fn = in->functions[3]};
+  symbol->kind = MIR_SYMBOL_CUSTOM;
+  symbol->as.custom.handler = MirAudioSynthSymbolHandler;
+  symbol->as.custom.data = s;
+  return true;
+}
+
+static bool audio_cache_builtin(const MirBuiltinSymbol *symbol) {
+  if (!symbol || symbol->kind != MIR_BUILTIN_SYMBOL_EXTENSION || symbol->data) {
+    return false;
+  }
+  return symbol->handler == MirCompileAudioHandler ||
+         symbol->handler == MirCompileAudioNodeBuiltinHandler ||
+         symbol->handler == MirStandalonePlayPatternHandler ||
+         symbol->handler == MirCompilePmapHandler ||
+         symbol->handler == MirCompileSynthHandler ||
+         symbol->handler == MirCompileDefaultHandler;
+}
+
+typedef struct {
+  const char *path;
+  struct stat loaded;
+} AudioCacheImage;
+static AudioCacheImage audio_cache_images[2];
+
+static bool audio_cache_ready(void) {
+  for (size_t i = 0; i < sizeof(audio_cache_images) / sizeof(*audio_cache_images); i++) {
+    AudioCacheImage *image = &audio_cache_images[i];
+    struct stat current;
+    if (!image->path || stat(image->path, &current) ||
+        current.st_dev != image->loaded.st_dev || current.st_ino != image->loaded.st_ino ||
+        current.st_size != image->loaded.st_size || current.st_ctime != image->loaded.st_ctime) {
+      return false;
+    }
+#ifdef __APPLE__
+    if (current.st_ctimespec.tv_nsec != image->loaded.st_ctimespec.tv_nsec) {
+      return false;
+    }
+#else
+    if (current.st_ctim.tv_nsec != image->loaded.st_ctim.tv_nsec) {
+      return false;
+    }
+#endif
+  }
+  return true;
+}
+
+static void audio_cache_record(void) {
+  const void *addresses[] = {(const void *)audio_cache_pack, (const void *)get_audio_ctx};
+  for (size_t i = 0; i < sizeof(addresses) / sizeof(*addresses); i++) {
+    Dl_info info;
+    if (dladdr(addresses[i], &info) && info.dli_fname) {
+      audio_cache_images[i].path = realpath(info.dli_fname, NULL);
+      if (audio_cache_images[i].path) {
+        stat(audio_cache_images[i].path, &audio_cache_images[i].loaded);
+      }
+    }
+  }
+}
+
+static const MirExtProvider audio_cache_provider = {
+    .name = "audio_jit", .version = AUDIO_CODEC_VERSION, .ready = audio_cache_ready,
+    .pack = audio_cache_pack, .unpack = audio_cache_unpack,
+    .builtin = audio_cache_builtin};
+
 __attribute__((constructor)) static void ylc_audio_jit_init(void) {
+  audio_cache_record();
+  mir_ext_register(&audio_cache_provider);
   ylc_register_mir_program_init(ylc_audio_jit_register_program);
   ylc_audio_jit_register_current_program(NULL);
 }

@@ -118,6 +118,8 @@ typedef struct MirStackFrame {
   ht *durable_builtins;
 } MirStackFrame;
 struct MirCtx {
+  // Borrow an isolated import graph; its definitions must outlive this build.
+  MirProgram *imports;
   MirStackFrame *frame;
   TypeEnv *env;
   MirModuleId current_module;
@@ -474,6 +476,8 @@ typedef struct MirInstr {
       MirFunction *specialized_fn;
       MirValueIdVec operands;
       MirOperandUseVec operand_uses;
+      // Stable identity for rebinding builtins after loading typed MIR.
+      const char *builtin_name;
     } call;
 
   } data;
@@ -528,6 +532,10 @@ typedef struct MirFunction {
   MirParamVec params;
   MirBlockVec blocks;
   MirValueVec values;
+  // Construction ownership is distinct from a specialization's template.
+  MirModuleId definition_module;
+  MirModuleId materialization_module;
+  unsigned owner_generation;
 } MirFunction;
 
 typedef struct {
@@ -577,6 +585,7 @@ struct MirProgram {
   // MirStackFrame). Set from the root frame in mir_build_program.
   ht *durable_builtins;
   MirArena *durable_arena;
+  MirModuleId build_module;
 };
 
 struct MirBuilder {

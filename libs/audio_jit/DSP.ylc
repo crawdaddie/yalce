@@ -1,3 +1,4 @@
+# module-cache-plugin audio_jit v1
 let _ = dlopen "./libaudio_jit.so";
 
 open DSP_common;

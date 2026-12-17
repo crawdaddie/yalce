@@ -24,6 +24,7 @@ typedef struct RTConfig {
   int num_input_scripts;
   const char *object_path;
   CacheMode cache;
+  bool debug_cache;
 
 } RTConfig;
 extern RTConfig ylc_config;

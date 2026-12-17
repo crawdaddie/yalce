@@ -373,8 +373,8 @@ static bool lower_mir_link_llvm_bitcode_dependencies(MirProgram *prog,
     }
   }
 
-  // Later scripts and REPL inputs can still reference exported kernels.
-  if (!ylc_config.interactive_mode && ylc_config.num_input_scripts == 1) {
+  // Each compilation links its bitcode; helpers never enter the shared JIT namespace.
+  {
     LLVMValueRef first = previous ? LLVMGetNextFunction(previous)
                                   : LLVMGetFirstFunction(module);
     for (LLVMValueRef fn = first; fn; fn = LLVMGetNextFunction(fn)) {
@@ -1321,9 +1321,11 @@ static LLVMValueRef lower_mir_declare_function(MirLlvmCtx *lctx,
     return NULL;
   }
 
-  LLVMSetLinkage(llvm_fn, lower_mir_function_is_repl_local(fn)
-                              ? LLVMInternalLinkage
-                              : LLVMExternalLinkage);
+  // Preserve private definitions supplied by linked bitcode for MIR externs.
+  if (!fn->is_extern || LLVMIsDeclaration(llvm_fn)) {
+    LLVMSetLinkage(llvm_fn, lower_mir_function_is_repl_local(fn)
+                                ? LLVMInternalLinkage : LLVMExternalLinkage);
+  }
   if (is_coroutine_constructor_type(fn->type)) {
     LLVMContextRef llvm_ctx = LLVMGetModuleContext(module);
     LLVMAttributeRef attr =

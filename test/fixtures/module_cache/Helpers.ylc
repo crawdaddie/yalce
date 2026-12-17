@@ -1,0 +1,16 @@
+import std/Math;
+import std/Arrays;
+import std/Lists;
+
+print "helpers initialized\n";
+
+# This specialization belongs to Helpers, regardless of its caller.
+let unit = fn value: (Double) -> Math.clamp 0. 1. value;;
+let pi = Math.PI;
+
+# These templates acquire concrete types from the importing script.
+let choose = fn values -> Math.array_choose values;;
+let array_map = fn f values -> Arrays.map f values;;
+let array_fold = fn f seed values -> Arrays.fold f seed values;;
+let list_map = fn f values -> Lists.map f values;;
+let list_fold = fn f seed values -> Lists.fold f seed values;;

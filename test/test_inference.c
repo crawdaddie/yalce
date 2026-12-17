@@ -869,9 +869,43 @@ static void test_infer_solve_succeeds_with_empty_constraints() {
               "expected infer_solve to succeed on an empty constraint set");
 }
 
+static void test_module_subst_isolation(void) {
+  start_test(__func__, __LINE__);
+  Type *var = next_tvar();
+  TypeList scheme = {.type = var};
+  Predicate *pred = predicate_append_has_field(NULL, var, "value", var);
+  TypeEnv member = {.name = "value", .type = var,
+                    .scheme_vars = &scheme, .predicates = pred};
+  Type inner = {.kind = T_MODULE,
+                .data.T_MODULE = {.env = &member, .size = 1}};
+  TypeEnv nested = {.name = "Inner", .type = &inner};
+  Type module = {.kind = T_MODULE,
+                 .data.T_MODULE = {.env = &nested, .size = 1}};
+  Subst *ints = subst_table_extend(NULL, var->data.T_VAR.id, &t_int);
+  Subst *nums = subst_table_extend(NULL, var->data.T_VAR.id, &t_num);
+
+  // Two callers must not specialize the shared module's types or predicates.
+  Type *first = apply_subst_to_type(ints, &module);
+  Type *second = apply_subst_to_type(nums, &module);
+  TypeEnv *a = first->data.T_MODULE.env->type->data.T_MODULE.env;
+  TypeEnv *b = second->data.T_MODULE.env->type->data.T_MODULE.env;
+  assert_true(member.type == var && member.predicates == pred &&
+                  pred->data.HAS_FIELD.record == var &&
+                  member.scheme_vars == &scheme && scheme.type == var &&
+                  nested.type == &inner,
+              "module substitution preserves definitions",
+              "shared types, schemes or predicates changed");
+  assert_true(a->type == &t_int && b->type == &t_num &&
+                  a->predicates->data.HAS_FIELD.record == &t_int &&
+                  b->predicates->data.HAS_FIELD.record == &t_num,
+              "module substitutions remain independent",
+              "a caller inherited another caller's substitution");
+}
+
 int main(void) {
   reset_type_var_counter();
   initialize_builtin_types();
+  test_module_subst_isolation();
 
   test_add_constraint_deduplicates_exact_equality();
   test_solve_constraints_function_unification();

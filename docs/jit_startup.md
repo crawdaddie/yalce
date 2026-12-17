@@ -1,6 +1,13 @@
 # JIT startup, object caching and lazy compilation
 
-Proposal. Keep `-O3` and start with a disk cache for a single script. Cache
+Caching is enabled by default. Eligible imports reuse typed MIR and objects;
+other standalone or initial interactive scripts can reuse whole-script objects.
+Use `--no-cache` to disable both, and `--debug-cache` for cache diagnostics.
+Prompt imports reuse module bundles. Prompt-demanded specializations stay in
+session memory; they are not written to the whole-script cache. See
+[interactive lifetime](module_loader.md#interactive-lifetime). Remaining work follows below.
+
+Keep `-O3` and start with a disk cache for a single script. Cache
 the native object ORC produces for the entire compilation unit, including
 the specializations its callers requested. Then measure what remains slow
 on a cache miss before introducing lazy compilation.
@@ -58,8 +65,8 @@ entire editor.
 
 ## First implementation
 
-1. **Limit eligibility.** Start with one noninteractive script. Bypass
-   caching for REPL transactions, multiple scripts, tests, debug builds,
+1. **Limit eligibility.** Cache one standalone or initial interactive script.
+   Bypass caching for later REPL transactions, multiple scripts, tests, debug builds,
    IR dumps and `--emit-obj`. Preserve requested IR verification.
 2. **Build the key.** Serialize the pre-optimization module with
    `LLVMWriteBitcodeToMemoryBuffer`. Hash the bytes together with a cache
@@ -156,3 +163,9 @@ captured environments across [REPL transactions](repl_jit_transactions.md).
   read-only cache. The script must still work without a usable cache.
 - Before enabling lazy compilation, test callbacks, recursive functions,
   closure drops and unloaded commands. Check audio deadlines during first use.
+
+Whole-script diagnostics identify both source and object:
+`cache hit caller.ylc: /…/ylc/jit/<key>.o`. These events describe the caller's
+whole-script artifact; `module-cache hit <module-path>` identifies an independent
+imported-module bundle. Audio modules now use the latter when their declared
+plugin and typed interface are supported; see [audio bundles](audio_module_cache.md).

@@ -1643,6 +1643,23 @@ Ast *ast_import_stmt(ObjString path_identifier, bool import_all) {
 
   fully_qualified_name = normalize_path(fully_qualified_name);
   fully_qualified_name = check_path(fully_qualified_name, rel_path);
+  // Base-directory fallback must share the same identity as relative imports.
+  if (fully_qualified_name && !path_has_url_scheme(fully_qualified_name)) {
+    // Absolute lexical paths share prompt/script identities without resolving symlinks.
+    if (fully_qualified_name[0] != '/') {
+      char *directory = getcwd(NULL, 0);
+      if (directory) {
+        char *absolute = malloc(strlen(directory) + strlen(fully_qualified_name) + 2);
+        sprintf(absolute, "%s/%s", directory, fully_qualified_name);
+        free(directory);
+        free(fully_qualified_name);
+        fully_qualified_name = absolute;
+      }
+    }
+    char *normalized = normalize_path(fully_qualified_name);
+    free(fully_qualified_name);
+    fully_qualified_name = normalized;
+  }
 
   if (!fully_qualified_name) {
     Ast *import_ast = Ast_new(AST_IMPORT);

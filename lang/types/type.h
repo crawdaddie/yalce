@@ -459,6 +459,8 @@ bool application_is_partial(Ast *app);
 
 bool is_coroutine_type(Type *fn_type);
 
+// Registered primitive constructors are rebound by kind when loading typed MIR.
+void *type_core_constructor(const Type *type);
 bool is_coroutine_constructor_type(Type *fn_type);
 
 Type *create_coroutine_instance_type(Type *ret_type);

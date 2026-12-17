@@ -1,0 +1,10 @@
+import std/Math;
+
+# Concrete Math demands belong to this helper's object.
+let unit = fn value: (Double) -> Math.clamp 0. 1. value;;
+let pi = Math.PI;
+
+# Importers choose these template argument types.
+let choose = fn values -> Math.array_choose values;;
+let ilog10 = Math.ilog10;
+let chance = fn probability callback -> Math.chance probability callback;;

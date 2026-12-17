@@ -12,6 +12,7 @@ RTConfig ylc_config = {
     .debug_symbols = false,
     .num_input_scripts = 0,
     .perceus_rc = true,
+    .cache = CACHE_ON,
 };
 
 void print_config() {

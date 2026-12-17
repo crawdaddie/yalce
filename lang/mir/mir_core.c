@@ -2283,8 +2283,7 @@ static MirValueId MirSizeOfHandler(MirBuilder *builder, Ast *app, MirCtx *ctx,
 static MirValueId
 mir_lower_specialized_arithmetic_call(MirBuilder *builder, MirInstr *call,
                                       MirArithmeticBuiltin ops) {
-  if (call->data.call.operands.len != 2 ||
-      !mir_type_is_primitive_numeric(call->type)) {
+  if (call->data.call.operands.len != 2) {
     return MIR_NO_VALUE;
   }
 
@@ -2297,23 +2296,34 @@ mir_lower_specialized_arithmetic_call(MirBuilder *builder, MirInstr *call,
     return MIR_NO_VALUE;
   }
 
-  lhs = mir_primitive_cast_if_needed(builder, lhs, lhs_type, call->type,
+  // Local intermediate results may remain generic outside the signature.
+  // Resolve their arithmetic witness from the now-concrete operand types.
+  Type *result_type = call->type;
+  if (result_type && result_type->kind == T_VAR) {
+    result_type = mir_primitive_target_type(lhs_type, rhs_type,
+                                          TYPE_NAME_TYPECLASS_ARITHMETIC);
+  }
+  if (!mir_type_is_primitive_numeric(result_type)) {
+    return MIR_NO_VALUE;
+  }
+
+  lhs = mir_primitive_cast_if_needed(builder, lhs, lhs_type, result_type,
                                      call->origin);
-  rhs = mir_primitive_cast_if_needed(builder, rhs, rhs_type, call->type,
+  rhs = mir_primitive_cast_if_needed(builder, rhs, rhs_type, result_type,
                                      call->origin);
   if (lhs == MIR_NO_VALUE || rhs == MIR_NO_VALUE) {
     return MIR_NO_VALUE;
   }
 
-  switch (call->type->kind) {
+  switch (result_type->kind) {
   case T_INT:
-    return mir_primitive_instr(builder, ops.int_op, call->type, call->origin,
+    return mir_primitive_instr(builder, ops.int_op, result_type, call->origin,
                                (MirValueId[]){lhs, rhs}, 2);
   case T_UINT64:
-    return mir_primitive_instr(builder, ops.uint_op, call->type, call->origin,
+    return mir_primitive_instr(builder, ops.uint_op, result_type, call->origin,
                                (MirValueId[]){lhs, rhs}, 2);
   case T_NUM:
-    return mir_primitive_instr(builder, ops.float_op, call->type, call->origin,
+    return mir_primitive_instr(builder, ops.float_op, result_type, call->origin,
                                (MirValueId[]){lhs, rhs}, 2);
   default:
     return MIR_NO_VALUE;

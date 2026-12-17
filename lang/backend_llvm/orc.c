@@ -9,6 +9,7 @@
 #include "globals.h"
 #include "input.h"
 #include "jit_cache.h"
+#include "module_cache.h"
 #include "mir/mir.h"
 #include "module.h"
 #include "modules.h"
@@ -43,12 +44,66 @@ static int top_counter = 0;
 void module_passes(LLVMModuleRef module, LLVMTargetMachineRef target_machine);
 
 typedef struct {
+  TypeEnv **env;
+  TypeEnv *next_env;
+  JITLangCtx *ctx;
+  MirStackFrame *destination;
+  MirStackFrame frame;
+  ht table;
+} OrcSubmission;
+
+// Stage bindings until native linking succeeds. Durable code remains session-owned.
+static OrcSubmission *stage_submission(TypeEnv **env, JITLangCtx *ctx,
+                                       MirStackFrame *frame) {
+  OrcSubmission *s = calloc(1, sizeof(*s));
+  if (!s) {
+    return NULL;
+  }
+  s->env = env;
+  s->ctx = ctx;
+  s->destination = frame;
+  s->frame = *frame;
+  ht_init(&s->table);
+  hti it = ht_iterator(frame->table);
+  while (ht_next(&it)) {
+    MirSymbol *copy = mir_arena_alloc(frame->durable_arena, sizeof(*copy),
+                                     _Alignof(MirSymbol));
+    *copy = *(MirSymbol *)it.value;
+    ht_set(&s->table, it.key, copy);
+  }
+  s->frame.table = &s->table;
+  return s;
+}
+
+static void discard_submission(OrcSubmission *s) {
+  if (s) {
+    ht_destroy(&s->table);
+    free(s);
+  }
+}
+
+static void commit_submission(OrcSubmission *s) {
+  if (!s) {
+    return;
+  }
+  ht *table = s->destination->table;
+  ht_destroy(table);
+  *table = s->table;
+  *s->destination = s->frame;
+  s->destination->table = table;
+  *s->env = s->next_env;
+  s->ctx->env = s->next_env;
+  free(s);
+}
+
+typedef struct {
   LLVMModuleRef module;
   LLVMContextRef context;
   char entry_name[64];
   bool returns_bool;
   LLVMOrcExecutorAddress cached;
   CacheEntry *pending;
+  OrcSubmission *submission;
 } ORCCompiledModule;
 
 static void lang_init(ht *table, TypeEnv *env, JITLangCtx *ctx,
@@ -313,6 +368,7 @@ static ORCCompiledModule compile_source(const char *filename,
     return compiled_module_none();
   }
 
+  OrcSubmission *submission = NULL;
   LLVMContextRef context = LLVMContextCreate();
   LLVMModuleRef module =
       LLVMModuleCreateWithNameInContext("ylc.transaction", context);
@@ -320,25 +376,41 @@ static ORCCompiledModule compile_source(const char *filename,
 
   LLVMSetTarget(module, LLVMOrcLLJITGetTripleString(jit));
   LLVMSetDataLayout(module, LLVMOrcLLJITGetDataLayoutStr(jit));
-  setup_global_storage(module, builder);
 
   module_path = filename;
   LLVMSetSourceFileName(module, filename, strlen(filename));
 
   Ast *prog = parse_input_buffer(filename, source_copy);
   if (!prog) {
-    return dispose_compile_artifacts(context, module, builder);
+    goto compile_fail;
   }
 
-  TICtx ti_ctx = {.env = *env, .scope = 0};
+  TypeEnv *submission_env = *env;
+  MirProgram *imports = module_cache_prepare(source, &submission_env,
+                                              mir_root_frame);
+  if (!imports) {
+    setup_global_storage(module, builder);
+  }
+  if (imports) {
+    submission = stage_submission(env, ctx, mir_root_frame);
+    if (!submission) {
+      goto compile_fail;
+    }
+    mir_root_frame = &submission->frame;
+  }
+  TICtx ti_ctx = {.env = submission_env, .scope = 0};
   ti_ctx.err_stream = stderr;
 
   if (!infer(prog, &ti_ctx)) {
-    return dispose_compile_artifacts(context, module, builder);
+    goto compile_fail;
   }
 
-  *env = ti_ctx.env;
-  ctx->env = ti_ctx.env;
+  if (submission) {
+    submission->next_env = ti_ctx.env;
+  } else {
+    *env = ti_ctx.env;
+    ctx->env = ti_ctx.env;
+  }
   ctx->module_name = filename;
 
   if (ylc_config.debug_symbols) {
@@ -348,7 +420,7 @@ static ORCCompiledModule compile_source(const char *filename,
   Type *result_type = body_tail(prog)->type;
   if (result_type == NULL) {
     printf("typecheck failed\n");
-    return dispose_compile_artifacts(context, module, builder);
+    goto compile_fail;
   }
 
   // The MIR top-level scope persists across REPL inputs: the root frame
@@ -358,18 +430,19 @@ static ORCCompiledModule compile_source(const char *filename,
   // below. mir_build_program honors a caller-supplied ctx->frame, so it
   // reuses this frame instead of allocating a fresh one per input.
   MirArena *mir_arena = mir_arena_create();
-  MirCtx mir_ctx = {.env = ti_ctx.env, .frame = mir_root_frame};
+  MirCtx mir_ctx = {.env = ti_ctx.env, .frame = mir_root_frame,
+                    .imports = imports};
   MirProgram *mir_program = mir_build_program(mir_arena, prog, &mir_ctx);
   if (mir_program_had_error(mir_program)) {
     mir_program_destroy(mir_program);
     mir_arena_destroy(mir_arena);
-    return dispose_compile_artifacts(context, module, builder);
+    goto compile_fail;
   }
   mir_run_passes(mir_program);
   if (mir_program_had_error(mir_program)) {
     mir_program_destroy(mir_program);
     mir_arena_destroy(mir_arena);
-    return dispose_compile_artifacts(context, module, builder);
+    goto compile_fail;
   }
   if (ylc_config.dump_mir) {
     mir_dump_program(mir_program, stdout);
@@ -378,9 +451,16 @@ static ORCCompiledModule compile_source(const char *filename,
   LLVMTypeRef top_level_ret_type;
   LLVMValueRef top_level_func = NULL;
 
-  top_level_func = lower_mir(mir_program, module, builder);
-  mir_program_destroy(mir_program);
-  mir_arena_destroy(mir_arena);
+  if (imports) {
+    const char *entry = "__ylc_cached_submission";
+    if (module_cache_lower(mir_program, module, builder, entry)) {
+      top_level_func = LLVMGetNamedFunction(module, entry);
+    }
+  } else {
+    top_level_func = lower_mir(mir_program, module, builder);
+    mir_program_destroy(mir_program);
+    mir_arena_destroy(mir_arena);
+  }
 
   // if (ylc_config.test_mode) {
   //   printf("\n# Test %s\n"
@@ -398,10 +478,11 @@ static ORCCompiledModule compile_source(const char *filename,
   // }
 
   if (top_level_func == NULL) {
-    return dispose_compile_artifacts(context, module, builder);
+    goto compile_fail;
   }
 
   ORCCompiledModule compiled = {.module = module,
+                                .submission = submission,
                                 .context = context,
                                 .returns_bool = ylc_config.test_mode};
 
@@ -432,17 +513,15 @@ static ORCCompiledModule compile_source(const char *filename,
     if (LLVMVerifyModule(module, LLVMPrintMessageAction, &verify_err)) {
       fprintf(stderr, "IR verification failed: %s\n", verify_err);
       LLVMDisposeMessage(verify_err);
-      return dispose_compile_artifacts(context, module, builder);
+      goto compile_fail;
     }
     LLVMDisposeMessage(verify_err);
   }
 
   // Probe after specialization and library registration, before optimization.
-  if (!print_result && ylc_config.cache && ylc_config.num_input_scripts == 1 &&
-      !ylc_config.interactive_mode && !ylc_config.test_mode &&
-      !ylc_config.object_path && !ylc_config.debug_symbols &&
-      !ylc_config.dump_ir && !ylc_config.dump_ir_pre && !ylc_config.dump_mir) {
+  if (!imports) {
     compiled.cached = jit_cache_probe(jit, module, compiled.entry_name,
+                                      print_result ? CACHE_SUBMISSION : CACHE_SCRIPT,
                                       &compiled.pending);
   }
   if (!compiled.cached) {
@@ -455,6 +534,10 @@ static ORCCompiledModule compile_source(const char *filename,
 
   LLVMDisposeBuilder(builder);
   return compiled;
+
+compile_fail:
+  discard_submission(submission);
+  return dispose_compile_artifacts(context, module, builder);
 }
 
 static ORCCompiledModule compile_script(const char *filename, TypeEnv **env,
@@ -479,7 +562,6 @@ static int consume_llvm_error(LLVMErrorRef err, const char *prefix) {
   char *msg = LLVMGetErrorMessage(err);
   fprintf(stderr, "%s: %s\n", prefix, msg);
   LLVMDisposeErrorMessage(msg);
-  LLVMConsumeError(err);
   return 1;
 }
 
@@ -490,9 +572,20 @@ static LLVMErrorRef link_module(ORCCompiledModule compiled, LLVMOrcLLJITRef jit,
 
   LLVMOrcThreadSafeModuleRef tsm =
       LLVMOrcCreateNewThreadSafeModule(compiled.module, tsc);
-  LLVMErrorRef err = LLVMOrcLLJITAddLLVMIRModule(jit, jd, tsm);
+  LLVMOrcResourceTrackerRef tracker = LLVMOrcJITDylibCreateResourceTracker(jd);
+  LLVMErrorRef err = LLVMOrcLLJITAddLLVMIRModuleWithRT(jit, tracker, tsm);
   LLVMOrcDisposeThreadSafeContext(tsc);
-  return err ? err : LLVMOrcLLJITLookup(jit, addr, compiled.entry_name);
+  if (!err) {
+    err = LLVMOrcLLJITLookup(jit, addr, compiled.entry_name);
+  }
+  if (err) {
+    LLVMErrorRef cleanup = LLVMOrcResourceTrackerRemove(tracker);
+    if (cleanup) {
+      LLVMConsumeError(cleanup);
+    }
+  }
+  LLVMOrcReleaseResourceTracker(tracker);
+  return err;
 }
 
 static int execute_module_top(ORCCompiledModule compiled, LLVMOrcLLJITRef jit,
@@ -509,10 +602,12 @@ static int execute_module_top(ORCCompiledModule compiled, LLVMOrcLLJITRef jit,
     LLVMErrorRef err = link_module(compiled, jit, jd, &addr);
     jit_cache_finish(jit, compiled.pending, err);
     if (err) {
+      discard_submission(compiled.submission);
       return consume_llvm_error(err, "Error linking JIT module");
     }
   }
 
+  commit_submission(compiled.submission);
   if (compiled.returns_bool) {
     int passed = ((test_top_fn_t)(uintptr_t)addr)();
     return (passed & 1) ? 0 : 1;
@@ -652,8 +747,10 @@ int orcjit(int argc, char **argv) {
     LLVMOrcDisposeLLJIT(jit);
     return 0;
   }
+  module_cache_begin(jit, target_machine);
   int result = 0;
   for (int i = 0; i < ylc_config.num_input_scripts; i++) {
+    // Plugins may enter a host loop at runtime; retain every script in this JIT.
     ORCCompiledModule compiled =
         compile_script(ylc_config.input_scripts[i], &env, &ctx, jit,
                        target_machine, &mir_root_frame);
@@ -753,6 +850,7 @@ int orcjit(int argc, char **argv) {
 cleanup:
   LLVMDisposeTargetMachine(target_machine);
   LLVMOrcDisposeLLJIT(jit);
+  module_cache_end();
   mir_durable_builtins_destroy(mir_durable_builtins);
   mir_arena_destroy(mir_durable_arena);
   return result;

@@ -1,0 +1,107 @@
+{
+  "utc": "2026-12-17T21:07:49.200561+00:00",
+  "platform": "Linux-7.3.0-4-cachyos-x86_64-with-glibc2.44",
+  "affinity": [
+    0
+  ],
+  "rounds": 5,
+  "flags": [
+    "-O3",
+    "--base",
+    "/home/adam/projects/yalce"
+  ],
+  "binary_sha256": "bef75f705828947ac2896447ffa577395977b56b3098aecd44281ac80e824fed",
+  "source_sha256": {
+    "std/Math.ylc": "df9b6e8741dcc2c06db6143ec9e2f6c2c4d0d10f2f8bdb2af1a361feac21a8d7",
+    "libs/audio_jit/DSP_common.ylc": "73d2422d3b7de2f213f11f4f7fa443d675e0d65dbd289dd6e2a17d1cb14354e3",
+    "libs/audio_jit/Task.ylc": "89dff4544955c608963df61f73841f577af55c7bf45c073ed8a66d12875a1a21",
+    "libs/audio_jit/DSP.ylc": "3a9be6f0795ef43bae03a26241724aa9eb17d00e48f2de37525ce869f589f64c",
+    "libs/audio_jit/Timezone.ylc": "41df9c76b3955db0154af7a785db109dd57f7d311c0351525dbec8871312f1ae",
+    "fm_hmm.ylc": "00579fa534d6cc994a7abbb70b087483072a28a8ab107537eadc45702d0a7cf1"
+  },
+  "method": "Fresh-process wall time through exit; 32 silent stereo frames. Device initialization and playback/scheduling are interposed. No-cache and every warm/cold owner stage count verified.",
+  "samples_ms": {
+    "libraries": {
+      "source": [
+        1350.562244,
+        1380.566879,
+        1334.281791,
+        1353.42149,
+        1446.526417
+      ],
+      "cold": [
+        6322.623848,
+        6647.921221,
+        6435.05675,
+        6299.918386,
+        6381.347328
+      ],
+      "warm": [
+        166.926258,
+        179.52535,
+        158.705376,
+        164.588691,
+        164.665744
+      ]
+    },
+    "fm_hmm": {
+      "source": [
+        1479.151744,
+        1460.764695,
+        1455.70771,
+        1460.196903,
+        1471.452393
+      ],
+      "cold": [
+        6412.029763,
+        6433.698016,
+        6969.945162,
+        6457.108938,
+        6427.556228
+      ],
+      "warm": [
+        307.252163,
+        303.089585,
+        295.315579,
+        299.242689,
+        299.203744
+      ]
+    }
+  },
+  "summary": {
+    "libraries": {
+      "source": {
+        "median_ms": 1353.42149,
+        "min_ms": 1334.281791,
+        "max_ms": 1446.526417
+      },
+      "cold": {
+        "median_ms": 6381.347328,
+        "min_ms": 6299.918386,
+        "max_ms": 6647.921221
+      },
+      "warm": {
+        "median_ms": 164.665744,
+        "min_ms": 158.705376,
+        "max_ms": 179.52535
+      }
+    },
+    "fm_hmm": {
+      "source": {
+        "median_ms": 1460.764695,
+        "min_ms": 1455.70771,
+        "max_ms": 1479.151744
+      },
+      "cold": {
+        "median_ms": 6433.698016,
+        "min_ms": 6412.029763,
+        "max_ms": 6969.945162
+      },
+      "warm": {
+        "median_ms": 299.242689,
+        "min_ms": 295.315579,
+        "max_ms": 307.252163
+      }
+    }
+  }
+}
