@@ -30,6 +30,12 @@ void parse_args(int argc, char **argv) {
     } else if (strcmp(argv[arg_counter], "--dump-ir") == 0) {
       ylc_config.dump_ir = true;
       arg_counter++;
+    } else if (strcmp(argv[arg_counter], "--cache") == 0) {
+      ylc_config.cache = CACHE_ON;
+      arg_counter++;
+    } else if (strcmp(argv[arg_counter], "--cache-debug") == 0) {
+      ylc_config.cache = CACHE_DEBUG;
+      arg_counter++;
     } else if (strcmp(argv[arg_counter], "--emit-obj") == 0) {
       arg_counter++;
       ylc_config.object_path = arg_counter < argc ? argv[arg_counter++] : "";

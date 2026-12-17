@@ -8,6 +8,7 @@
 #include "function.h"
 #include "globals.h"
 #include "input.h"
+#include "jit_cache.h"
 #include "mir/mir.h"
 #include "module.h"
 #include "modules.h"
@@ -46,6 +47,8 @@ typedef struct {
   LLVMContextRef context;
   char entry_name[64];
   bool returns_bool;
+  LLVMOrcExecutorAddress cached;
+  CacheEntry *pending;
 } ORCCompiledModule;
 
 static void lang_init(ht *table, TypeEnv *env, JITLangCtx *ctx,
@@ -434,7 +437,17 @@ static ORCCompiledModule compile_source(const char *filename,
     LLVMDisposeMessage(verify_err);
   }
 
-  module_passes(module, target_machine);
+  // Probe after specialization and library registration, before optimization.
+  if (!print_result && ylc_config.cache && ylc_config.num_input_scripts == 1 &&
+      !ylc_config.interactive_mode && !ylc_config.test_mode &&
+      !ylc_config.object_path && !ylc_config.debug_symbols &&
+      !ylc_config.dump_ir && !ylc_config.dump_ir_pre && !ylc_config.dump_mir) {
+    compiled.cached = jit_cache_probe(jit, module, compiled.entry_name,
+                                      &compiled.pending);
+  }
+  if (!compiled.cached) {
+    module_passes(module, target_machine);
+  }
 
   if (ylc_config.dump_ir) {
     LLVMDumpModule(module);
@@ -470,29 +483,34 @@ static int consume_llvm_error(LLVMErrorRef err, const char *prefix) {
   return 1;
 }
 
+static LLVMErrorRef link_module(ORCCompiledModule compiled, LLVMOrcLLJITRef jit,
+                                LLVMOrcJITDylibRef jd, LLVMOrcExecutorAddress *addr) {
+  LLVMOrcThreadSafeContextRef tsc =
+      LLVMOrcCreateNewThreadSafeContextFromLLVMContext(compiled.context);
+
+  LLVMOrcThreadSafeModuleRef tsm =
+      LLVMOrcCreateNewThreadSafeModule(compiled.module, tsc);
+  LLVMErrorRef err = LLVMOrcLLJITAddLLVMIRModule(jit, jd, tsm);
+  LLVMOrcDisposeThreadSafeContext(tsc);
+  return err ? err : LLVMOrcLLJITLookup(jit, addr, compiled.entry_name);
+}
+
 static int execute_module_top(ORCCompiledModule compiled, LLVMOrcLLJITRef jit,
                               LLVMOrcJITDylibRef jd) {
   if (!compiled.module || !compiled.context || !compiled.entry_name[0]) {
     return 1;
   }
 
-  LLVMOrcThreadSafeContextRef tsc =
-      LLVMOrcCreateNewThreadSafeContextFromLLVMContext(compiled.context);
-
-  LLVMOrcThreadSafeModuleRef tsm =
-      LLVMOrcCreateNewThreadSafeModule(compiled.module, tsc);
-  LLVMErrorRef err;
-
-  err = LLVMOrcLLJITAddLLVMIRModule(jit, jd, tsm);
-  if (err) {
-    LLVMOrcDisposeThreadSafeContext(tsc);
-    return consume_llvm_error(err, "Error adding LLVM IR module");
-  }
-  LLVMOrcDisposeThreadSafeContext(tsc);
-  LLVMOrcExecutorAddress addr = 0;
-  err = LLVMOrcLLJITLookup(jit, &addr, compiled.entry_name);
-  if (err) {
-    return consume_llvm_error(err, "Error looking up top-level function");
+  LLVMOrcExecutorAddress addr = compiled.cached;
+  if (addr) {
+    LLVMDisposeModule(compiled.module);
+    LLVMContextDispose(compiled.context);
+  } else {
+    LLVMErrorRef err = link_module(compiled, jit, jd, &addr);
+    jit_cache_finish(jit, compiled.pending, err);
+    if (err) {
+      return consume_llvm_error(err, "Error linking JIT module");
+    }
   }
 
   if (compiled.returns_bool) {

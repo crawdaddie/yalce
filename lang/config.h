@@ -4,6 +4,8 @@
 
 #define YLC_OPT_O3 "default<O3>"
 
+typedef enum { CACHE_OFF, CACHE_ON, CACHE_DEBUG } CacheMode;
+
 typedef struct RTConfig {
   bool interactive_mode;
   bool test_mode;
@@ -21,6 +23,7 @@ typedef struct RTConfig {
   const char **input_scripts;
   int num_input_scripts;
   const char *object_path;
+  CacheMode cache;
 
 } RTConfig;
 extern RTConfig ylc_config;
