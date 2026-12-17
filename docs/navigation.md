@@ -24,6 +24,9 @@ Complete syntax and features reference.
 ### [REPL JIT Transaction Modules](repl_jit_transactions.md)
 Design note for per-input JIT modules, MCJIT addModule, and ORC/LLJIT.
 
+### [JIT Startup](jit_startup.md)
+Object caching, generic specialization and lazy compilation.
+
 
 ## Examples and Tutorials
 
