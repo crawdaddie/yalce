@@ -22,13 +22,11 @@ audio_jit:
 
 native: libedit_audio.so
 	$(MAKE) -C ../.. build/ylc
-	$(MAKE) -C ../../libs/audio_jit build/frame_runtime.o
 	mkdir -p build
-	cd ../.. && build/ylc -O3 --verify-ir --emit-obj examples/audio_edit/build/editor.o examples/audio_edit/editor.ylc
-	$(CC) -O3 -Wno-error=incompatible-pointer-types main.c build/editor.o \
-		../../lang/runtime/ylc_stdlib.c ../../lang/common.c \
-		../../libs/audio_jit/build/frame_runtime.o -L. -ledit_audio -L../../engine/build -lyalce_synth \
-		-Wl,-rpath,'$$ORIGIN/..:$$ORIGIN/../../../engine/build' -lsndfile -lm -o build/editor
+	# ImGui references the host callback indirectly through libedit_audio.
+	cd ../.. && build/ylc -O3 --verify-ir --exe -o examples/audio_edit/build/editor \
+		examples/audio_edit/editor.ylc --link -Wl,-u,ylc_host_loop_register -Lexamples/audio_edit -ledit_audio \
+		-Lengine/build -lyalce_synth -lsndfile -Wl,-rpath,'$$ORIGIN/..:$$ORIGIN/../../../engine/build'
 
 test: native
 	EDIT_OVERWITCH="$(overwitch)" python3 test.py

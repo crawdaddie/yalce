@@ -23,6 +23,9 @@ typedef struct RTConfig {
   const char **input_scripts;
   int num_input_scripts;
   const char *object_path;
+  bool emit_exe;
+  char **link_args;
+  const char *output_path;
   CacheMode cache;
   bool debug_cache;
 

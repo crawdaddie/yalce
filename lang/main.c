@@ -40,6 +40,12 @@ void parse_args(int argc, char **argv) {
                strcmp(argv[arg_counter], "--cache-debug") == 0) {
       ylc_config.debug_cache = true;
       arg_counter++;
+    } else if (strcmp(argv[arg_counter], "--exe") == 0) {
+      ylc_config.emit_exe = true;
+      arg_counter++;
+    } else if (strcmp(argv[arg_counter], "-o") == 0) {
+      arg_counter++;
+      ylc_config.output_path = arg_counter < argc ? argv[arg_counter++] : "";
     } else if (strcmp(argv[arg_counter], "--emit-obj") == 0) {
       arg_counter++;
       ylc_config.object_path = arg_counter < argc ? argv[arg_counter++] : "";
@@ -80,13 +86,20 @@ void parse_args(int argc, char **argv) {
       arg_counter++;
     } else {
       ylc_config.input_scripts = argv + arg_counter;
-      // Only paths before -- are compilation units.
+      // Native builds pass trailing linker arguments directly to CC.
       int end = arg_counter;
-      while (end < argc && strcmp(argv[end], "--") != 0) {
+      while (end < argc && strcmp(argv[end], "--") != 0 &&
+             !(ylc_config.emit_exe && strcmp(argv[end], "--link") == 0)) {
         end++;
       }
       ylc_config.num_input_scripts = end - arg_counter;
-      if (end < argc) {
+      if (end < argc && ylc_config.emit_exe) {
+        if (strcmp(argv[end], "--link") != 0 || end + 1 == argc) {
+          fprintf(stderr, "Usage: ylc --exe script.ylc [--link flags...]\n");
+          exit(EXIT_FAILURE);
+        }
+        ylc_config.link_args = argv + end + 1;
+      } else if (end < argc) {
         ylc_set_args(argc - end - 1, argv + end + 1);
       }
       scripts = 1;
@@ -109,11 +122,44 @@ int main(int argc, char **argv) {
   pthread_t jit_thread;
   int jit_result;
   parse_args(argc, argv);
+  if (ylc_config.emit_exe) {
+    if (ylc_config.object_path || ylc_config.num_input_scripts != 1 ||
+        ylc_config.interactive_mode || ylc_config.test_mode ||
+        (ylc_config.output_path && !*ylc_config.output_path)) {
+      fprintf(stderr, "Usage: ylc --exe [-o output] script.ylc\n");
+      return EXIT_FAILURE;
+    }
+    const char *source = ylc_config.input_scripts[0];
+    if (!ylc_config.output_path) {
+      size_t length = strlen(source);
+      const char *suffix = ".ylc";
+      if (length > strlen(suffix) &&
+          strcmp(source + length - strlen(suffix), suffix) == 0) {
+        ylc_config.output_path = strndup(source, length - strlen(suffix));
+      } else {
+        char *output = malloc(length + sizeof(".out"));
+        if (!output) {
+          return EXIT_FAILURE;
+        }
+        sprintf(output, "%s.out", source);
+        ylc_config.output_path = output;
+      }
+    }
+    if (!ylc_config.output_path) {
+      return EXIT_FAILURE;
+    }
+    ylc_config.object_path = ylc_config.output_path;
+  } else if (ylc_config.output_path) {
+    fprintf(stderr, "-o requires --exe\n");
+    return EXIT_FAILURE;
+  }
   if (ylc_config.object_path &&
       (!*ylc_config.object_path || ylc_config.num_input_scripts != 1 ||
        ylc_config.interactive_mode || ylc_config.test_mode ||
        same_file(ylc_config.object_path, ylc_config.input_scripts[0]))) {
-    fprintf(stderr, "Usage: ylc --emit-obj output.o script.ylc\n");
+    fprintf(stderr, "%s", ylc_config.emit_exe
+                ? "Executable output must differ from its source\n"
+                : "Usage: ylc --emit-obj output.o script.ylc\n");
     return 1;
   }
   // print_config();

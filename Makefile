@@ -81,6 +81,8 @@ ifeq ($(TSAN),1)
     CFLAGS += $(TSAN_FLAGS)
 endif
 
+CFLAGS += -DYLC_RUNTIME_ARCHIVE=\"$(abspath $(BUILD_DIR)/libylc_runtime.a)\"
+
 LANG_CC := $(CC) $(CFLAGS)
 LANG_CC += -g
 LANG_CC += -Wall
@@ -169,7 +171,7 @@ engine:
 
 audio_jit: engine
 	@echo "######### MAKE AUDIO_JIT------------"
-	$(MAKE) -C libs/audio_jit
+	$(MAKE) -C libs/audio_jit all build/frame_runtime.o
 
 gui: 
 	@echo "######### MAKE GUI------------"
@@ -235,7 +237,11 @@ $(MIR_OPERAND_METADATA_TEST_OBJ): $(MIR_OPERAND_METADATA_TEST_SRC) $(LANG_HEADER
 	$(LANG_CC) -c -o $@ $<
 
 # Build the final executable (use C++ linker since we have C++ objects)
-$(BUILD_DIR)/ylc: $(LANG_OBJS) | audio_jit gui
+# Native scripts link only runtime code; LLVM remains a compiler dependency.
+$(BUILD_DIR)/libylc_runtime.a: $(BUILD_DIR)/runtime/ylc_stdlib.o $(BUILD_DIR)/runtime/cor.o $(BUILD_DIR)/common.o $(PERSIST_OBJ) audio_jit
+	$(AR) rcs $@ $(filter %.o,$^) libs/audio_jit/build/frame_runtime.o
+
+$(BUILD_DIR)/ylc: $(LANG_OBJS) | $(BUILD_DIR)/libylc_runtime.a gui
 	$(LANG_CXX) -o $@ $(LANG_OBJS) $(LANG_LD_FLAGS)
 ifeq ($(shell uname -s),Darwin)
 	otool -L $(BUILD_DIR)/ylc

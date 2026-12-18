@@ -35,6 +35,31 @@ ln -s "$PWD/build/ylc" "$HOME/.local/bin/ylc"
 - [Reference](docs/reference.md) - language reference 
 
 
+## Native executables
+
+```bash
+build/ylc --exe script.ylc          # writes ./script; does not run it
+build/ylc --exe -O2 -o app script.ylc
+./app argument
+python3 test/test_executable.py
+```
+
+Place compiler flags before the script. `--exe` accepts one script;
+`-o` selects its output. By default, the output replaces the `.ylc` suffix,
+or appends `.out` to other filenames. Source files cannot be overwritten.
+`-i`, `--test`, `--emit-obj`, and compiler-side `--` arguments are incompatible.
+Pass runtime arguments directly to the executable.
+
+Imports and the YLC runtime are compiled into the executable. Running it needs
+neither YLC, LLVM, source files, nor compiler caches; system libraries remain
+dynamic dependencies. Compilation requires `cc` (or `CC`, a single executable
+name/path) and `build/libylc_runtime.a` at its original build location.
+Optimization, debug, and IR flags also apply. Native builds bypass JIT caches.
+For external symbols, append `--link` and the C compiler's link arguments
+after the script, e.g. `ylc --exe app.ylc --link -Llib -lfoo`. Shared libraries
+must remain available at runtime. See `examples/audio_edit/Makefile` for an
+example with runtime search paths. Output targets the compiler's host.
+
 ## Examples
 
 ### Fibonacci with pattern matching

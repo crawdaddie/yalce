@@ -1,3 +1,4 @@
+#include "executable.h"
 #include "./orc.h"
 #include "./codegen.h"
 #include "./llvm/lowering.h"
@@ -760,7 +761,9 @@ int orcjit(int argc, char **argv) {
         goto cleanup;
       }
       char *error = NULL;
-      result = LLVMTargetMachineEmitToFile(
+      result = ylc_config.emit_exe
+          ? emit_executable(target_machine, compiled.module, ylc_config.object_path)
+          : LLVMTargetMachineEmitToFile(
           target_machine, compiled.module, ylc_config.object_path,
           LLVMObjectFile, &error);
       if (error) {
