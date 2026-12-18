@@ -28,6 +28,8 @@ typedef struct RTConfig {
   const char *output_path;
   CacheMode cache;
   bool debug_cache;
+  bool lto;
+  const char *link_opt;
 
 } RTConfig;
 extern RTConfig ylc_config;

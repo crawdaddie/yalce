@@ -3,11 +3,6 @@
 #include <math.h>
 #include <stddef.h>
 
-const SfBufferView *sf_ref_view(void *buffer) {
-  (void)buffer;
-  return NULL;
-}
-
 #include "libs/audio_jit/osc_kernels.c"
 
 int main(void) {

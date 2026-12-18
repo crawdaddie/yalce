@@ -43,6 +43,9 @@ void parse_args(int argc, char **argv) {
     } else if (strcmp(argv[arg_counter], "--exe") == 0) {
       ylc_config.emit_exe = true;
       arg_counter++;
+    } else if (strcmp(argv[arg_counter], "--lto") == 0) {
+      ylc_config.lto = true;
+      arg_counter++;
     } else if (strcmp(argv[arg_counter], "-o") == 0) {
       arg_counter++;
       ylc_config.output_path = arg_counter < argc ? argv[arg_counter++] : "";
@@ -65,16 +68,16 @@ void parse_args(int argc, char **argv) {
       arg_counter++;
     } else if (strcmp(argv[arg_counter], "-O0") == 0) {
       ylc_config.opt_level = "globaldce,default<O0>";
-      arg_counter++;
+      ylc_config.link_opt = argv[arg_counter++];
     } else if (strcmp(argv[arg_counter], "-O1") == 0) {
       ylc_config.opt_level = "default<O1>";
-      arg_counter++;
+      ylc_config.link_opt = argv[arg_counter++];
     } else if (strcmp(argv[arg_counter], "-O2") == 0) {
       ylc_config.opt_level = "default<O2>";
-      arg_counter++;
+      ylc_config.link_opt = argv[arg_counter++];
     } else if (strcmp(argv[arg_counter], "-O3") == 0) {
       ylc_config.opt_level = YLC_OPT_O3;
-      arg_counter++;
+      ylc_config.link_opt = argv[arg_counter++];
     } else if (strcmp(argv[arg_counter], "--verify-ir") == 0) {
       ylc_config.verify_ir = true;
       arg_counter++;
@@ -122,6 +125,16 @@ int main(int argc, char **argv) {
   pthread_t jit_thread;
   int jit_result;
   parse_args(argc, argv);
+  if (ylc_config.lto && !ylc_config.emit_exe) {
+    fprintf(stderr, "--lto requires --exe\n");
+    return EXIT_FAILURE;
+  }
+#ifndef __linux__
+  if (ylc_config.lto) {
+    fprintf(stderr, "--lto is supported only on Linux\n");
+    return EXIT_FAILURE;
+  }
+#endif
   if (ylc_config.emit_exe) {
     if (ylc_config.object_path || ylc_config.num_input_scripts != 1 ||
         ylc_config.interactive_mode || ylc_config.test_mode ||

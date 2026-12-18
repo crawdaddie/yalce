@@ -30,8 +30,8 @@
  * A user `@Audio fn` (e.g. `s = @Audio fn () -> sin_osc 440.`) is compiled into
  * a self-contained "synth bundle": a set of MIR functions that the main
  * `lower_mir` lowers to LLVM together with the rest of the program. At runtime
- * the engine audio thread drives one `Node` per synth, calling its
- * `frame_perform` (= the lowered `frame_fn`) once per audio sample.
+ * the engine renders each synth over a frame range. Hosts may still call
+ * its frame adapter directly.
  *
  * The pipeline, source-to-sound:
  *
@@ -44,7 +44,7 @@
  *        `audio_builtins[]` table below.
  *
  *   2. Synth construction (`audio_mir_build_synth_functions`): for each
- *      `@Audio fn` it builds four MIR functions in the shared program:
+ *      `@Audio fn` it builds five MIR functions in the shared program:
  *        cons (ctor)   - allocates the engine Node + state, wires child inputs
  *        init          - zeroes/initialises per-node state
  *        kernel        - the per-sample computation (where builtin kernels are
@@ -52,6 +52,7 @@
  *        frame_fn      - the engine `frame_perform` entry: reads inputs for
  *                        the frame, calls `kernel_fn`, writes the sample(s) to
  *                        the output buffer.
+ *        block_fn      - specializes the block loop with this frame function.
  *
  *   3. Builtin call lowering (e.g. `sin_osc freq`): the builtin's `emit` hook
  *      (`audio_builtin_emit_num_state` for oscillators) normalises the args
@@ -79,24 +80,15 @@
  *      synth `init_fn(state)`, and `node_connect_input(i, node, child)` for
  *      each input node to wire the graph.
  *
- *   5. Lowering + linking: all four synth MIR functions live in the same
+ *   5. Lowering + linking: all synth MIR functions live in the same
  *      `mir_program` as the user code, so `lower_mir` lowers them together. The
  *      extern kernel symbols are resolved at JIT link time from
  * `osc_kernels.bc`. The kernel's `always_inline` attribute lets LLVM inline the
  * DSP body straight into `kernel_fn`/`frame_fn`, so per-frame `sin_osc` becomes
  *      straight-line table-lookup code with no call overhead.
  *
- *   6. Runtime: the engine audio thread (`audio_loop.c` -> `user_ctx_callback`
- *      -> `node->frame_perform`) calls `frame_fn` once per audio sample, which
- *      reads inputs, runs the (inlined) kernel on `node->state_ptr`, and writes
- *      the sample to `node->output.buf`.
- *
- * Note on vectorisation: the engine drives kernels per-sample (scalar), and
- * multi-lane synths emit N independent scalar kernel calls per frame (each
- * lane has its own state, e.g. oscillator phase). Block-level SIMD would
- * require changing the engine->kernel boundary to pass a buffer + length
- * (block API) so LLVM's loop vectoriser can vectorise the per-block loop; that
- * is a future optimisation, not part of the current per-sample design.
+ *   6. The engine dispatches one block per active node. Nested synths still
+ *      compose through sample kernels with independent state.
  * ============================================================================
  */
 
@@ -105,8 +97,7 @@ void *ylc_get_output_buf(void *node_raw) {
 }
 
 void *ylc_audio_node_inline_state(void *node_raw) {
-  Node *node = (Node *)node_raw;
-  return node ? (node->state_ptr ? node->state_ptr : (void *)(node + 1)) : NULL;
+  return node_state(node_raw);
 }
 
 void ylc_audio_memzero(void *ptr, int32_t size) {
@@ -164,6 +155,7 @@ Node *ylc_create_audio_frame_node(frame_perform_func_t frame_perform,
   }
 
   node->frame_perform = frame_perform;
+  node->block_perform = NULL;
   node->num_inputs = num_inputs;
   node->state_size = (int)aligned_state_bytes;
   node->buffer_param_mask = 0;
@@ -248,12 +240,15 @@ typedef struct MirAudioSynthBuildCtx {
   MirFunction *init_fn;
   MirFunction *kernel_fn;
   MirFunction *frame_fn;
+  MirFunction *block_fn;
 
   MirBuilder ctor_builder;
   MirBuilder init_builder;
   MirBuilder kernel_builder;
   MirBuilder frame_builder;
 } MirAudioSynthBuildCtx;
+
+enum { AUDIO_BUNDLE_FUNCTIONS = 5 };
 
 typedef enum AudioSynthScope {
   AUDIO_SYNTH_EXPORTED,
@@ -282,6 +277,7 @@ typedef struct MirAudioSynthSymbol {
   MirFunction *init_fn;
   MirFunction *kernel_fn;
   MirFunction *frame_fn;
+  MirFunction *block_fn;
 } MirAudioSynthSymbol;
 
 static uint64_t next_synth_metadata_id = 1;
@@ -389,7 +385,7 @@ typedef struct AudioCompileCtx {
   MirFunction *init_fn;
   MirFunction *kernel_fn;
   MirFunction *frame_fn;
-  MirFunction *bundle_fns[4];
+  MirFunction *bundle_fns[AUDIO_BUNDLE_FUNCTIONS];
   size_t bundle_fns_len;
 
   Type *ptr_char_type;
@@ -707,21 +703,22 @@ static MirValueId audio_mir_extern_ref(MirBuilder *builder, const char *name,
   return fn ? mir_fn_ref(builder, type, origin, fn) : MIR_NO_VALUE;
 }
 
-static void audio_mir_set_node_state_init(MirBuilder *builder, MirArena *arena,
-                                          Ast *origin, MirValueId node,
-                                          MirFunction *init_fn) {
-  if (!builder || !arena || node == MIR_NO_VALUE || !init_fn) {
+static void audio_set_callbacks(MirBuilder *builder, MirArena *arena, Ast *origin,
+                                MirValueId node, MirFunction *init_fn,
+                                MirFunction *block_fn) {
+  if (!builder || !arena || node == MIR_NO_VALUE || !init_fn || !block_fn) {
     return;
   }
 
-  Type *set_params[] = {&t_ptr, &t_ptr};
+  Type *set_params[] = {&t_ptr, &t_ptr, &t_ptr};
   Type *set_type = audio_mir_fn_type(
       arena, set_params, sizeof(set_params) / sizeof(set_params[0]), &t_void);
   MirValueId set_ref = audio_mir_extern_ref(
-      builder, "ylc_audio_node_set_state_init", set_type, origin);
+      builder, "ylc_audio_set_callbacks", set_type, origin);
   MirValueId init_ref = mir_fn_ref(builder, init_fn->type, origin, init_fn);
+  MirValueId block_ref = mir_fn_ref(builder, block_fn->type, origin, block_fn);
   mir_call_value(builder, &t_void, origin, set_ref, set_type,
-                 (MirValueId[]){node, init_ref}, 2);
+                 (MirValueId[]){node, init_ref, block_ref}, 3);
 }
 
 static MirValueId audio_mir_fn_ref(AudioCompileCtx *audio, MirBuilder *builder,
@@ -835,31 +832,44 @@ static MirFunction *audio_mir_build_frame_fn(MirAudioSynthBuildCtx *ctx) {
   const char *names[] = {"node", "state", "inputs", "frame", "spf"};
   size_t params_len = sizeof(params) / sizeof(params[0]);
   Type *type = audio_mir_fn_type(arena, params, params_len, &t_void);
-  if (!type) {
+  return audio_mir_build_bundle_fn(ctx, "frame", type, params, names, NULL,
+                                   params_len, &ctx->frame_builder);
+}
+
+static MirFunction *audio_build_block_fn(MirAudioSynthBuildCtx *ctx) {
+  MirFunction *frame = ctx->frame_fn;
+  if (!frame) {
+    return NULL;
+  }
+  MirArena *arena = frame->arena;
+  Type *params[] = {&t_ptr, &t_ptr, &t_ptr, &t_int, &t_int, &t_num};
+  const char *names[] = {"node", "state", "inputs", "begin", "end", "spf"};
+  const size_t count = sizeof(params) / sizeof(params[0]);
+  Type *type = audio_mir_fn_type(arena, params, count, &t_void);
+  MirBuilder b;
+  MirFunction *block = audio_mir_build_bundle_fn(ctx, "block", type, params,
+                                                 names, NULL, count, &b);
+  if (!block) {
     return NULL;
   }
 
-  const char *name = mir_arena_printf(ctx->program->arena, "%s.frame",
-                                      ctx->name ? ctx->name : "audio_synth");
-  MirFunction *fn = mir_program_add_function_arena(
-      ctx->program, name, type, ctx->app,
-      ctx->arena ? ctx->arena : ctx->program->arena);
-  if (fn) {
-    fn->metadata.skip_rc_markers = true;
-  }
-  if (!fn ||
-      !audio_mir_add_params(fn, params, names, NULL, params_len, ctx->app)) {
+  Type *loop_type = audio_mir_fn_type(arena, &frame->type, 1, type);
+  if (!loop_type) {
     return NULL;
   }
-
-  MirBlock *entry = mir_function_add_block(fn, "entry");
-  if (!entry) {
+  MirValueId loop = audio_mir_extern_ref(&b, "ylc_audio_render_block",
+                                         loop_type, ctx->app);
+  MirValueId args[count + 1];
+  args[0] = mir_fn_ref(&b, frame->type, ctx->app, frame);
+  for (size_t i = 0; i < count; i++) {
+    args[i + 1] = block->params.items[i].value;
+  }
+  if (mir_call_value(&b, &t_void, ctx->app, loop, loop_type, args,
+                     count + 1) == MIR_NO_VALUE) {
     return NULL;
   }
-
-  mir_builder_init(&ctx->frame_builder, ctx->program, fn);
-  mir_builder_position_at_end(&ctx->frame_builder, entry);
-  return fn;
+  mir_builder_set_return(&b, mir_const_void(&b, &t_void, ctx->app));
+  return block;
 }
 
 static Type *audio_mir_kernel_return_type(MirAudioSynthBuildCtx *ctx) {
@@ -1300,14 +1310,15 @@ static const char *audio_mir_capture_param_name(MirArena *arena, Ast *capture,
   return mir_arena_printf(arena, "capture%zu", index);
 }
 
-/* Builds the four MIR functions that make up a synth bundle for one `@Audio
+/* Builds the five MIR functions that make up a synth bundle for one `@Audio
    fn`: cons (ctor)  - `audio_mir_build_bundle_fn` ...
    `audio_mir_emit_constructor` init         - `audio_mir_build_bundle_fn`
    (zeroes per-node state) kernel       - `audio_mir_build_kernel_fn` (the
    per-sample body; builtin kernels like sin_osc are emitted into this via
                     `audio->kernel_builder`)
      frame_fn     - `audio_mir_build_frame_fn` + `audio_mir_emit_frame_adapter`
-                    (engine entry: reads inputs, calls kernel, writes output)
+                    (reads inputs, calls kernel, writes output)
+     block_fn     - `audio_build_block_fn` loops over the frame adapter
    All are added to the shared `mir_program` so `lower_mir` lowers them with the
    rest of the program. See the file header for the full pipeline. */
 static bool audio_mir_build_synth_functions(MirAudioSynthBuildCtx *ctx) {
@@ -1391,8 +1402,9 @@ static bool audio_mir_build_synth_functions(MirAudioSynthBuildCtx *ctx) {
   ctx->kernel_fn = audio_mir_build_kernel_fn(
       ctx, kernel_params, ctor_param_names, ctor_param_origins, num_inputs);
   ctx->frame_fn = audio_mir_build_frame_fn(ctx);
+  ctx->block_fn = audio_build_block_fn(ctx);
 
-  return ctx->ctor_fn && ctx->init_fn && ctx->kernel_fn && ctx->frame_fn;
+  return ctx->ctor_fn && ctx->init_fn && ctx->kernel_fn && ctx->block_fn;
 }
 
 static bool audio_mir_build_local_synth_functions(MirAudioSynthBuildCtx *ctx) {
@@ -1505,6 +1517,9 @@ static void audio_mir_compile_ctx_init(AudioCompileCtx *audio,
   }
   if (bundle->frame_fn) {
     audio->bundle_fns[audio->bundle_fns_len++] = bundle->frame_fn;
+  }
+  if (bundle->block_fn) {
+    audio->bundle_fns[audio->bundle_fns_len++] = bundle->block_fn;
   }
   audio->ptr_char_type = audio_mir_ptr_to(audio->arena, &t_char);
   audio->ptr_double_type = audio_mir_ptr_to(audio->arena, &t_num);
@@ -6666,6 +6681,7 @@ audio_mir_make_synth_symbol(MirArena *arena, MirAudioSynthBuildCtx *ctx,
       .init_fn = ctx->init_fn,
       .kernel_fn = ctx->kernel_fn,
       .frame_fn = ctx->frame_fn,
+      .block_fn = ctx->block_fn,
   };
   return synth;
 }
@@ -8189,15 +8205,13 @@ static MirValueId audio_mir_read_frame_input_lane(AudioCompileCtx *audio,
 }
 
 /* Emits the body of the synth's `frame_fn` -- the engine `frame_perform`
-   entry, called once per audio sample. It:
-     - reads each input child node's current sample (`ylc_read_inlet_node_i32`)
+   entry, also used inside the block loop. It:
+     - reads each input child node's current sample (`ylc_read_inlet_node_lane_i32`)
        for this frame,
      - calls the synth `kernel_fn` with `[node, state, frame, spf, <inputs>]`,
      - writes the resulting sample(s) to the node's output buffer
        (`ylc_get_output_buf`), scattering multi-lane (tuple) results to
-       `output[frame*lanes + lane]`.
-   This is the per-sample, scalar boundary the engine drives; block-level SIMD
-   would require changing this to a buffer+length API (see file header note). */
+       `output[frame*lanes + lane]`. */
 static void audio_mir_emit_frame_adapter(AudioCompileCtx *audio) {
   MirBuilder *b = audio->frame_builder;
   audio->node_param = audio->frame_fn->params.items[0].value;
@@ -8356,8 +8370,8 @@ static void audio_mir_emit_constructor(AudioCompileCtx *audio) {
   MirValueId node =
       mir_call_value(b, &t_ptr, audio->app, create_fn, create_type, create_args,
                      sizeof(create_args) / sizeof(create_args[0]));
-  audio_mir_set_node_state_init(b, audio->arena, audio->app, node,
-                                audio->init_fn);
+  audio_set_callbacks(b, audio->arena, audio->app, node, audio->init_fn,
+                      audio->bundle->block_fn);
 
   Type *state_params[] = {&t_ptr};
   Type *state_type = audio_mir_fn_type(
@@ -8625,8 +8639,8 @@ audio_mir_call_synth_outside_context(MirBuilder *builder, Ast *app, MirCtx *ctx,
     if (node == MIR_NO_VALUE) {
       return MIR_NO_VALUE;
     }
-    audio_mir_set_node_state_init(builder, builder->fn->arena, app, node,
-                                  synth->init_fn);
+    audio_set_callbacks(builder, builder->fn->arena, app, node, synth->init_fn,
+                        synth->block_fn);
 
     Type *state_params[] = {&t_ptr};
     Type *state_type =
@@ -9189,8 +9203,8 @@ audio_mir_build_voice_allocator(MirBuilder *builder, Ast *origin,
       mir_call_value(&wrapper, &t_ptr, origin, create_fn, create_type,
                      create_args, sizeof(create_args) / sizeof(create_args[0]));
   if (node != MIR_NO_VALUE) {
-    audio_mir_set_node_state_init(&wrapper, arena, origin, node,
-                                  synth->init_fn);
+    audio_set_callbacks(&wrapper, arena, origin, node, synth->init_fn,
+                        synth->block_fn);
     Type *state_params[] = {&t_ptr};
     Type *state_type = audio_mir_fn_type(
         arena, state_params, sizeof(state_params) / sizeof(state_params[0]),
@@ -9954,10 +9968,9 @@ static void ylc_audio_jit_register_program(MirProgram *program, MirCtx *ctx) {
 
 // The descriptor carries layouts and code references, never process state or ASTs.
 enum {
-  AUDIO_CODEC_VERSION = 1,
+  AUDIO_CODEC_VERSION = 2,
   AUDIO_CODEC_HEADER = 4,
   AUDIO_CODEC_PARAM_WORDS = 3,
-  AUDIO_CODEC_FUNCTIONS = 4,
   AUDIO_CODEC_MAX_PARAMS = 4096,
   AUDIO_CODEC_MAX_STATE = 64 * 1024 * 1024,
 };
@@ -9972,13 +9985,13 @@ static bool audio_cache_pack(const MirSymbol *symbol, MirArena *arena,
   if (!s || s->scope != AUDIO_SYNTH_EXPORTED || s->capture_count ||
       s->num_inputs < 0 || s->num_inputs > AUDIO_CODEC_MAX_PARAMS ||
       s->metadata.count != s->num_inputs || !s->name ||
-      !s->ctor_fn || !s->init_fn || !s->kernel_fn || !s->frame_fn) {
+      !s->ctor_fn || !s->init_fn || !s->kernel_fn || !s->frame_fn || !s->block_fn) {
     return false;
   }
   *out = (MirExtPayload){
       .word_count = AUDIO_CODEC_HEADER + AUDIO_CODEC_PARAM_WORDS * s->num_inputs,
       .string_count = 1 + s->num_inputs,
-      .function_count = AUDIO_CODEC_FUNCTIONS};
+      .function_count = AUDIO_BUNDLE_FUNCTIONS};
   out->words = mir_arena_alloc(arena, out->word_count * sizeof(*out->words),
                                __alignof__(uint32_t));
   out->strings = mir_arena_alloc(arena, out->string_count * sizeof(*out->strings),
@@ -10008,13 +10021,14 @@ static bool audio_cache_pack(const MirSymbol *symbol, MirArena *arena,
   out->functions[1] = s->init_fn;
   out->functions[2] = s->kernel_fn;
   out->functions[3] = s->frame_fn;
+  out->functions[4] = s->block_fn;
   return true;
 }
 
 static bool audio_cache_signatures(const MirExtPayload *in, unsigned count,
                                    unsigned lanes) {
-  const size_t arities[] = {count, 1, count + 4, 5};
-  for (size_t i = 0; i < AUDIO_CODEC_FUNCTIONS; i++) {
+  const size_t arities[] = {count, 1, count + 4, 5, 6};
+  for (size_t i = 0; i < AUDIO_BUNDLE_FUNCTIONS; i++) {
     MirFunction *fn = in->functions[i];
     if (!fn || fn->is_extern || !fn->type || fn->params.len != arities[i]) {
       return false;
@@ -10029,16 +10043,19 @@ static bool audio_cache_signatures(const MirExtPayload *in, unsigned count,
   MirFunction *init = in->functions[1];
   MirFunction *kernel = in->functions[2];
   MirFunction *frame = in->functions[3];
+  MirFunction *block = in->functions[4];
   if (!audio_mir_is_ptr_type(fn_return_type(ctor->type)) ||
       fn_return_type(init->type)->kind != T_VOID ||
       fn_return_type(frame->type)->kind != T_VOID ||
+      fn_return_type(block->type)->kind != T_VOID ||
       audio_mir_kernel_output_lanes(kernel) != (int)lanes ||
       !audio_mir_is_ptr_type(init->params.items[0].type)) {
     return false;
   }
   for (size_t i = 0; i < 2; i++) {
     if (!audio_mir_is_ptr_type(kernel->params.items[i].type) ||
-        !audio_mir_is_ptr_type(frame->params.items[i].type)) {
+        !audio_mir_is_ptr_type(frame->params.items[i].type) ||
+        !audio_mir_is_ptr_type(block->params.items[i].type)) {
       return false;
     }
   }
@@ -10046,13 +10063,17 @@ static bool audio_cache_signatures(const MirExtPayload *in, unsigned count,
          kernel->params.items[3].type->kind == T_NUM &&
          audio_mir_is_ptr_type(frame->params.items[2].type) &&
          frame->params.items[3].type->kind == T_INT &&
-         frame->params.items[4].type->kind == T_NUM;
+         frame->params.items[4].type->kind == T_NUM &&
+         audio_mir_is_ptr_type(block->params.items[2].type) &&
+         block->params.items[3].type->kind == T_INT &&
+         block->params.items[4].type->kind == T_INT &&
+         block->params.items[5].type->kind == T_NUM;
 }
 
 static bool audio_cache_unpack(const MirExtPayload *in, MirArena *arena,
                                MirSymbol *symbol) {
   if (in->word_count < AUDIO_CODEC_HEADER ||
-      in->function_count != AUDIO_CODEC_FUNCTIONS) {
+      in->function_count != AUDIO_BUNDLE_FUNCTIONS) {
     return false;
   }
   unsigned count = in->words[0];
@@ -10104,7 +10125,8 @@ static bool audio_cache_unpack(const MirExtPayload *in, MirArena *arena,
       .num_inputs = count, .signal_count = signals, .output_lanes = lanes,
       .params = params, .param_names = in->strings + 1, .state_bytes = bytes,
       .ctor_fn = in->functions[0], .init_fn = in->functions[1],
-      .kernel_fn = in->functions[2], .frame_fn = in->functions[3]};
+      .kernel_fn = in->functions[2], .frame_fn = in->functions[3],
+      .block_fn = in->functions[4]};
   symbol->kind = MIR_SYMBOL_CUSTOM;
   symbol->as.custom.handler = MirAudioSynthSymbolHandler;
   symbol->as.custom.data = s;

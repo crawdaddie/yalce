@@ -128,6 +128,9 @@ typedef struct ChangeUpState {
 typedef struct DecayState {
   double value;
   double prev_trig;
+  double decay_time;
+  double spf;
+  double multiplier;
 } DecayState;
 
 typedef struct LfNoiseState {
