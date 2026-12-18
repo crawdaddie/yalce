@@ -586,6 +586,7 @@ struct MirProgram {
   ht *durable_builtins;
   MirArena *durable_arena;
   MirModuleId build_module;
+  size_t imported_functions; // Read-only prefix, including generic templates.
 };
 
 struct MirBuilder {

@@ -183,7 +183,8 @@ MirUnitStatus mir_unit_fn_ref(const MirUnit *unit, const MirFunction *fn,
     *out = (MirUnitRef){.kind = MIR_UNIT_EXTERN, .name = fn->name};
     return MIR_UNIT_OK;
   }
-  if (fn->owner_generation != unit->program->generation) {
+  if (fn->id >= unit->program->imported_functions &&
+      fn->owner_generation != unit->program->generation) {
     return MIR_UNIT_UNSUPPORTED;
   }
   const char *identity = module_identity(unit, fn->materialization_module);
@@ -199,7 +200,8 @@ MirUnitStatus mir_unit_fn_ref(const MirUnit *unit, const MirFunction *fn,
       return MIR_UNIT_OK;
     }
     if (candidate && !candidate->is_extern &&
-        candidate->owner_generation == unit->program->generation &&
+        (i < unit->program->imported_functions ||
+         candidate->owner_generation == unit->program->generation) &&
         candidate->materialization_module < unit->program->modules.len &&
         unit->owners[candidate->materialization_module] ==
             unit->owners[fn->materialization_module]) {

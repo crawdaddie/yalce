@@ -41,7 +41,7 @@ with tempfile.TemporaryDirectory(prefix='ylc-module-cache-') as directory:
         lines[3] = sha256((entry / 'module.o').read_bytes()).hexdigest()
         manifest.write_text('\n'.join(lines) + '\n')
 
-    run('int', INT, 'value=10', 'miss')
+    assert 'native=1 decode=1' in run('int', INT, 'value=10', 'miss').stderr
     entry = next(storage.iterdir())
     run('double', DOUBLE, 'value=True', 'hit')
     run('concrete', 'import std/Math; print `value={Math.ilog10 1000 == 3 && '
@@ -82,7 +82,7 @@ with tempfile.TemporaryDirectory(prefix='ylc-module-cache-') as directory:
     output = run('wrong_native', DOUBLE, 'value=True', 'miss')
     assert 'module-init' not in output.stdout, output.stdout
     assert 'parse=0 infer=0 mir=0 native=1' in output.stderr, output.stderr
-    assert 'native=1 decode=2' in output.stderr, output.stderr
+    assert 'native=1 decode=1' in output.stderr, output.stderr
     run('repair_native', DOUBLE, 'value=True', 'hit')
 
     shutil.copyfile(leaf_entry / 'module.mir', entry / 'module.mir')

@@ -43,19 +43,12 @@ static char *plugin_declaration(const char *source, unsigned *version) {
   return strndup(name, end - name);
 }
 
-char *module_plugin_prepare(const char *path, const char *source) {
-  static const char load_word[] = "dlopen";
-  const size_t load_size = sizeof(load_word) - 1;
-  const char *load = NULL;
-  for (const char *p = source; (p = strstr(p, load_word)); p += load_size) {
-    if ((p != source && word_char(p[-1])) || word_char(p[load_size])) {
-      continue;
-    }
-    if (load) {
-      return NULL;
-    }
-    load = p;
-  }
+static const char *skip_blanks(const char *p) {
+  return p + strspn(p, " \t");
+}
+
+char *module_plugin_prepare(const char *path, const char *source,
+                            const char *load) {
   if (!load) {
     return strdup("");
   }
@@ -68,20 +61,34 @@ char *module_plugin_prepare(const char *path, const char *source) {
   while (line > source && line[-1] != '\n') {
     line--;
   }
-  static const char prefix[] = "let _ = dlopen \"";
-  if (strncmp(line, prefix, sizeof(prefix) - 1)) {
+  line = skip_blanks(line);
+  const size_t let_size = strlen("let");
+  if (strncmp(line, "let", let_size) || !isblank((unsigned char)line[let_size])) {
     return NULL;
   }
-  const char *start = line + sizeof(prefix) - 1;
-  const char *end = strchr(start, '"');
-  if (!end || strncmp(end, "\";", 2)) {
+  line = skip_blanks(line + let_size);
+  if (*line != '_') {
     return NULL;
   }
-  const char *tail = end + 2;
-  while (*tail == ' ' || *tail == '\t') {
-    tail++;
+  line = skip_blanks(line + 1);
+  if (*line != '=' || skip_blanks(line + 1) != load) {
+    return NULL;
   }
-  if (*tail && *tail != '\n') {
+
+  const char *start = skip_blanks(load + strlen("dlopen"));
+  if (*start++ != '"') {
+    return NULL;
+  }
+  const char *end = strpbrk(start, "\"\\\n");
+  if (!end || *end != '"') {
+    return NULL;
+  }
+  const char *tail = skip_blanks(end + 1);
+  if (*tail != ';') {
+    return NULL;
+  }
+  tail = skip_blanks(tail + 1);
+  if (*tail && *tail != '\n' && *tail != '#') {
     return NULL;
   }
   char *library = strndup(start, end - start);

@@ -245,45 +245,97 @@ static bool exported_fn(const MirUnitView *v, size_t index) {
   return false;
 }
 
-static bool owner_passes(MirNative *native, MirFunction *top) {
-  MirProgram *program = native->program;
-  const MirUnitView *view = mir_codec_view(native->decoded);
-  MirModuleId owner = view->functions[view->initializer].source->materialization_module;
-  size_t count = program->functions.len;
-  size_t *lengths = calloc(count, sizeof(*lengths));
-  if (!lengths) {
-    return false;
+static void *copy_items(MirArena *arena, const void *items, size_t bytes) {
+  void *copy = mir_arena_alloc(arena, bytes, _Alignof(max_align_t));
+  if (copy && bytes) {
+    memcpy(copy, items, bytes);
   }
-  // Imported definitions have already been analyzed in their own partition.
-  for (size_t i = 0; i < count; i++) {
-    MirFunction *fn = program->functions.items[i];
-    lengths[i] = fn->blocks.len;
-    if (fn != top && fn->materialization_module != owner) {
-      fn->blocks.len = 0;
-    }
-  }
-  mir_run_passes(program);
-  for (size_t i = 0; i < count; i++) {
-    MirFunction *fn = program->functions.items[i];
-    if (fn != top && fn->materialization_module != owner) {
-      fn->blocks.len = lengths[i];
-    }
-  }
-  free(lengths);
-  return !program->had_error;
+  return copy;
 }
 
-MirUnitStatus mir_native_lower(MirNative *n, MirNativeRole role,
-                               LLVMModuleRef module, LLVMBuilderRef builder,
-                               const char *entry) {
-  if (!n || !module || !builder || !entry || !*entry ||
-      (role != MIR_NATIVE_OWNER && role != MIR_NATIVE_IMPORT)) {
-    return MIR_UNIT_INVALID;
+static bool copy_uses(MirArena *arena, MirOperandUseVec *uses) {
+  uses->cap = uses->len;
+  uses->items = copy_items(arena, uses->items, uses->len * sizeof(*uses->items));
+  return uses->items != NULL;
+}
+
+// Only owner passes write bodies. Remap calls so inference sees local summaries.
+static bool copy_body(MirProgram *p, MirFunction *fn) {
+  fn->arena = p->arena;
+  fn->values.cap = fn->values.len;
+  fn->blocks.cap = fn->blocks.len;
+  fn->values.items = copy_items(p->arena, fn->values.items,
+                                fn->values.len * sizeof(MirValue));
+  fn->blocks.items = copy_items(p->arena, fn->blocks.items,
+                                fn->blocks.len * sizeof(MirBlock *));
+  if (!fn->values.items || !fn->blocks.items ||
+      !copy_uses(p->arena, &fn->summary.param_uses)) {
+    return false;
   }
+  for (size_t i = 0; i < fn->blocks.len; i++) {
+    MirBlock *block = copy_items(p->arena, fn->blocks.items[i], sizeof(*block));
+    if (!block) {
+      return false;
+    }
+    fn->blocks.items[i] = block;
+    MirInstrVec *code = &block->instrs;
+    code->cap = code->len;
+    code->items = copy_items(p->arena, code->items, code->len * sizeof(MirInstr));
+    if (!code->items) {
+      return false;
+    }
+    for (size_t j = 0; j < code->len; j++) {
+      MirInstr *in = &code->items[j];
+      MirFunction **ref;
+      if (in->kind == MIR_FN_REF) {
+        ref = &in->data.fn_ref.fn;
+      } else if (in->kind == MIR_CALL) {
+        if (!copy_uses(p->arena, &in->data.call.operand_uses)) {
+          return false;
+        }
+        ref = &in->data.call.specialized_fn;
+      } else {
+        continue;
+      }
+      if (*ref && (*ref)->id < p->functions.len) {
+        *ref = p->functions.items[(*ref)->id];
+      }
+    }
+  }
+  return true;
+}
+
+static MirUnitStatus lower_partition(MirNative *n, MirNativeRole role,
+                                     LLVMModuleRef module, LLVMBuilderRef builder,
+                                     const char *entry, MirProgram *p) {
   const MirUnitView *v = mir_codec_view(n->decoded);
-  MirProgram *p = n->program;
-  if (LLVMGetFirstFunction(module) || LLVMGetFirstGlobal(module)) {
-    return MIR_UNIT_INVALID;
+  size_t count = n->unit_count ? n->unit_count : 1;
+  size_t len = p->functions.len;
+  p->functions.items = copy_items(p->arena, p->functions.items,
+                                  len * sizeof(MirFunction *));
+  p->functions.cap = len;
+  if (!p->functions.items) {
+    return MIR_UNIT_NO_MEMORY;
+  }
+  // Names and declaration visibility belong to this LLVM module alone.
+  for (size_t u = 0; u < count; u++) {
+    MirNative *unit = n->unit_count ? n->units[u] : n;
+    const MirUnitView *view = mir_codec_view(unit->decoded);
+    for (size_t i = 0; i < view->function_count; i++) {
+      const MirFunction *src = view->functions[i].source;
+      if (src->id >= len || p->functions.items[src->id] != src) {
+        return MIR_UNIT_INVALID;
+      }
+      MirFunction *fn = copy_items(p->arena, src, sizeof(*fn));
+      if (!fn) {
+        return MIR_UNIT_NO_MEMORY;
+      }
+      p->functions.items[src->id] = fn;
+      fn->name = unit->functions[i];
+      if (role == MIR_NATIVE_IMPORT || unit != n) {
+        fn->blocks = (MirBlockVec){0};
+      }
+    }
   }
   MirFunction *top_fn = NULL;
   for (size_t i = 0; i < p->functions.len; i++) {
@@ -294,69 +346,34 @@ MirUnitStatus mir_native_lower(MirNative *n, MirNativeRole role,
   }
   // Owners need no caller MIR. A void wrapper keeps host entry calls ABI-safe.
   if (!top_fn && role == MIR_NATIVE_OWNER) {
-    MirModuleId saved_owner = p->build_module;
+    for (size_t i = 0; i < v->function_count; i++) {
+      if (!copy_body(p, p->functions.items[v->functions[i].source->id])) {
+        return MIR_UNIT_NO_MEMORY;
+      }
+    }
     p->build_module = MIR_NO_MODULE;
     top_fn = mir_program_add_function(p, "$top", &t_void, NULL);
-    p->build_module = saved_owner;
+    if (!top_fn) {
+      return MIR_UNIT_NO_MEMORY;
+    }
     MirBuilder wrapper;
     mir_builder_init(&wrapper, p, top_fn);
-    mir_builder_position_at_end(&wrapper,
-                                mir_function_add_block(top_fn, "entry"));
+    MirBlock *block = mir_function_add_block(top_fn, "entry");
+    if (!block) {
+      return MIR_UNIT_NO_MEMORY;
+    }
+    mir_builder_position_at_end(&wrapper, block);
     mir_builder_set_return(&wrapper, MIR_NO_VALUE);
-    if (!owner_passes(n, top_fn)) {
+    mir_run_passes(p);
+    if (p->had_error) {
       return MIR_UNIT_UNSUPPORTED;
     }
   }
   if (!top_fn || !top_fn->blocks.len) {
     return MIR_UNIT_INVALID;
   }
-  if (mir_native_graph(n, n->units, n->unit_count) != MIR_UNIT_OK) {
-    return MIR_UNIT_UNSUPPORTED;
-  }
-  for (size_t u = 0; u < n->unit_count; u++) {
-    if (mir_native_bind(n->units[u], p) != MIR_UNIT_OK) {
-      return MIR_UNIT_INVALID;
-    }
-  }
-  size_t *lengths = calloc(p->functions.len, sizeof(size_t));
-  const char **names = calloc(p->functions.len, sizeof(char *));
-  unsigned char *imported = calloc(p->functions.len, 1);
-  if (!lengths || !names || !imported) {
-    free(lengths);
-    free(names);
-    free(imported);
-    return MIR_UNIT_NO_MEMORY;
-  }
-  size_t count = n->unit_count ? n->unit_count : 1;
-  // Assign graph-wide names before lowering so source aliases cannot collide.
-  for (size_t u = 0; u < count; u++) {
-    MirNative *unit = n->unit_count ? n->units[u] : n;
-    const MirUnitView *view = mir_codec_view(unit->decoded);
-    for (size_t i = 0; i < view->function_count; i++) {
-      MirFunction *fn = (MirFunction *)view->functions[i].source;
-      if (fn->id >= p->functions.len || p->functions.items[fn->id] != fn) {
-        continue;
-      }
-      names[fn->id] = fn->name;
-      lengths[fn->id] = fn->blocks.len;
-      imported[fn->id] = 1;
-      fn->name = unit->functions[i];
-      if (role == MIR_NATIVE_IMPORT || unit != n) {
-        fn->blocks.len = 0;
-      }
-    }
-  }
   LLVMValueRef top = lower_mir(p, module, builder);
-  for (size_t i = 0; i < p->functions.len; i++) {
-    if (imported[i]) {
-      p->functions.items[i]->name = names[i];
-      p->functions.items[i]->blocks.len = lengths[i];
-    }
-  }
-  free(names);
-  free(lengths);
   if (!top) {
-    free(imported);
     return MIR_UNIT_UNSUPPORTED;
   }
   // Generated destructors and other lowering helpers belong to this partition.
@@ -396,7 +413,8 @@ MirUnitStatus mir_native_lower(MirNative *n, MirNativeRole role,
   // Caller demands stay private to their demanding object.
   for (size_t i = 0; i < p->functions.len; i++) {
     MirFunction *fn = p->functions.items[i];
-    if (imported[i] || fn->is_extern || !strcmp(fn->name, "$top")) {
+    if (i >= len || fn != n->program->functions.items[i] || fn->is_extern ||
+        !strcmp(fn->name, "$top")) {
       continue;
     }
     LLVMValueRef value = LLVMGetNamedFunction(module, fn->name);
@@ -407,7 +425,6 @@ MirUnitStatus mir_native_lower(MirNative *n, MirNativeRole role,
     snprintf(index, sizeof(index), "%u", fn->id);
     char *name = symbol_name(n->functions[v->initializer], entry, SYMBOL_CALLER, index);
     if (!name) {
-      free(imported);
       return MIR_UNIT_NO_MEMORY;
     }
     LLVMSetValueName2(value, name, strlen(name));
@@ -416,8 +433,28 @@ MirUnitStatus mir_native_lower(MirNative *n, MirNativeRole role,
       LLVMSetLinkage(value, LLVMInternalLinkage);
     }
   }
-  free(imported);
   return MIR_UNIT_OK;
+}
+
+MirUnitStatus mir_native_lower(MirNative *n, MirNativeRole role,
+                               LLVMModuleRef module, LLVMBuilderRef builder,
+                               const char *entry) {
+  if (!n || !module || !builder || !entry || !*entry ||
+      (role != MIR_NATIVE_OWNER && role != MIR_NATIVE_IMPORT) ||
+      LLVMGetFirstFunction(module) || LLVMGetFirstGlobal(module)) {
+    return MIR_UNIT_INVALID;
+  }
+  if (mir_native_graph(n, n->units, n->unit_count) != MIR_UNIT_OK) {
+    return MIR_UNIT_UNSUPPORTED;
+  }
+  MirProgram local = *n->program;
+  local.arena = mir_arena_create();
+  if (!local.arena) {
+    return MIR_UNIT_NO_MEMORY;
+  }
+  MirUnitStatus status = lower_partition(n, role, module, builder, entry, &local);
+  mir_arena_destroy(local.arena);
+  return status;
 }
 
 typedef enum { INIT_PENDING, INIT_VISITING, INIT_DONE } InitState;

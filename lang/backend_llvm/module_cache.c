@@ -26,7 +26,6 @@ typedef struct {
   unsigned hits, parses, inferences, builds, natives, decodes;
 } CacheUnit;
 typedef struct {
-  ModuleGraph *graph;
   CacheUnit *units;
   size_t count;
   MirObjectTarget *target;
@@ -37,7 +36,6 @@ typedef struct {
   MirNativeSession *session;
   const char *reason;
   bool debug;
-  bool live;
   LLVMOrcLLJITRef host;
   ModuleGraph **graphs;
   size_t graph_count;
@@ -47,10 +45,8 @@ typedef struct {
 
 // Compiler and initializer dispatch share the current session on the host thread.
 static ModuleCache *active;
-static ModuleCache *live_cache;
 enum { SESSION_MODULE_LIMIT = 256 };
 static const char OWNER_PREFIX[] = "__ylc_owner_";
-static const char CALLER_ENTRY[] = "__ylc_module_caller";
 static const char INIT_BRIDGE[] = "ylc_cached_module_init";
 
 // Dispatch by revision at the import site, including imports inside owners.
@@ -155,19 +151,6 @@ static void publish_type(CacheUnit *unit) {
   }
 }
 
-// Discard inference mutations before another consumer can observe the graph.
-static bool fresh_graph(size_t count) {
-  active->imports = NULL;
-  for (size_t i = 0; i < count; i++) {
-    CacheUnit *unit = &active->units[i];
-    if (!decode_unit(unit)) {
-      return false;
-    }
-    publish_type(unit);
-  }
-  return true;
-}
-
 static bool init_wrapper(MirProgram *program, MirFunction *init,
                           CacheUnit *unit) {
   Type *signature = type_fn(&t_string, &t_void);
@@ -256,9 +239,7 @@ static bool capture(CacheUnit *unit) {
   mir_unit_free(view);
   mir_arena_destroy(arena);
   mir_arena_destroy(durable);
-  if (status != MIR_UNIT_OK ||
-      !(active->live ? decode_unit(unit)
-                    : fresh_graph((size_t)(unit - active->units) + 1))) {
+  if (status != MIR_UNIT_OK || !decode_unit(unit)) {
     unit->state = LOAD_FAILED;
     return unit_fail(unit, "unsupported module semantics or dependencies");
   }
@@ -349,222 +330,9 @@ static bool compile_owners(void) {
   return true;
 }
 
-static bool execute(ModuleCache *c, MirProgram *program) {
-  // Caller graph has separate arenas from the canonical owner graph.
-  for (size_t i = 0; i < c->count; i++) {
-    CacheUnit *unit = &c->units[i];
-    mir_native_free(unit->native);
-    unit->native = NULL;
-    if (mir_native_create(unit->decoded, unit->key, &unit->native) != MIR_UNIT_OK ||
-        mir_native_bind(unit->native, program) != MIR_UNIT_OK) {
-      return cache_fail("caller ownership mismatch");
-    }
-    c->mappings[i] = unit->native;
-  }
-  CacheUnit *last = &c->units[c->count - 1];
-  if (mir_native_graph(last->native, c->mappings, c->count) != MIR_UNIT_OK) {
-    return cache_fail("missing caller dependency mapping");
-  }
-  MirObject *caller = NULL;
-  if (llvm_failed(mir_object_compile(c->target, last->native, MIR_NATIVE_IMPORT,
-                                     CALLER_ENTRY, &caller))) {
-    return cache_fail("caller compilation failed");
-  }
-  const MirObject **objects = calloc(c->count + 1, sizeof(*objects));
-  const char **roots = calloc(c->count + 1, sizeof(*roots));
-  for (size_t i = 0; i < c->count; i++) {
-    CacheUnit *unit = &c->units[i];
-    const MirUnitView *view = mir_codec_view(unit->decoded);
-    unit->initializer = mir_native_symbol(unit->native,
-        (MirUnitRef){.kind = MIR_UNIT_FUNCTION, .module = view->identity,
-                      .index = view->initializer});
-    objects[i] = unit->object;
-    roots[i] = unit->initializer;
-  }
-  objects[c->count] = caller;
-  roots[c->count] = CALLER_ENTRY;
-  LLVMOrcLLJITRef jit = NULL;
-  bool failed = llvm_failed(mir_object_link(c->target, objects, c->count + 1,
-                                             roots, c->count + 1, &jit));
-  free(objects);
-  free(roots);
-  mir_object_free(caller);
-  if (failed) {
-    for (size_t i = 0; i < c->count; i++) {
-      module_store_discard(c->units[i].key);
-    }
-    return cache_fail("native load failed; source retry");
-  }
-  LLVMOrcExecutorAddress entry = 0;
-  failed = llvm_failed(LLVMOrcLLJITLookup(jit, &entry, CALLER_ENTRY));
-  MirNativeSession *session = mir_native_session();
-  for (size_t i = 0; !failed && i < c->count; i++) {
-    CacheUnit *unit = &c->units[i];
-    LLVMOrcExecutorAddress init = 0;
-    failed = llvm_failed(LLVMOrcLLJITLookup(jit, &init, unit->initializer)) ||
-        mir_native_register(session, unit->initializer,
-            (void (*)(void))(uintptr_t)init, NULL, 0) != MIR_UNIT_OK;
-  }
-  if (failed) {
-    mir_native_session_free(session);
-    llvm_failed(LLVMOrcDisposeLLJIT(jit));
-    return cache_fail("initializer registration failed");
-  }
-  // Publication and execution follow complete graph validation and linking.
-  for (size_t i = 0; i < c->count; i++) {
-    CacheUnit *unit = &c->units[i];
-    if (!unit->hits) {
-      size_t size;
-      const void *object = mir_object_bytes(unit->object, &size);
-      ModuleStoreWrite stored = module_store_write(unit->key, unit->bytes,
-                                                    unit->size, object, size);
-      if (c->debug) {
-        const char *event = stored == MODULE_STORE_STORED ? "stored" :
-                            stored == MODULE_STORE_RETAINED ? "retained" :
-                            "bypass storage";
-        fprintf(stderr, "module-cache %s %s\n", event, unit->module->path);
-      }
-    }
-    if (c->debug) {
-      fprintf(stderr, "module-cache %s %s parse=%u infer=%u mir=%u native=%u decode=%u\n",
-              unit->hits ? "hit" : "miss", unit->module->path,
-              unit->parses, unit->inferences, unit->builds, unit->natives, unit->decodes);
-    }
-  }
-  c->session = session;
-  ((void (*)(void))(uintptr_t)entry)();
-  c->session = NULL;
-  mir_native_session_free(session);
-  llvm_failed(LLVMOrcDisposeLLJIT(jit));
-  return true;
-}
-
 static bool validate_plugins(const ModuleGraph *graph) {
   return module_graph_valid(graph) ||
          cache_fail("plugin resources changed during compilation");
-}
-
-bool module_cache_run(const char *path, LLVMOrcLLJITRef host,
-                       LLVMTargetMachineRef machine, int *result) {
-  bool debug = ylc_config.debug_cache;
-  if (ylc_config.cache == CACHE_OFF) {
-    return false;
-  }
-  if (ylc_config.interactive_mode || ylc_config.num_input_scripts != 1 ||
-      ylc_config.object_path || ylc_config.test_mode || ylc_config.gui_mode ||
-      ylc_config.debug_symbols || ylc_config.dump_ir || ylc_config.dump_ir_pre ||
-      ylc_config.dump_mir) {
-    if (debug) {
-      fprintf(stderr, "module-cache bypass %s: unsupported session mode\n", path);
-    }
-    return false;
-  }
-  char *cpu = LLVMGetTargetMachineCPU(machine);
-  char *features = LLVMGetTargetMachineFeatureString(machine);
-  MirObjectConfig config = {
-      .triple = LLVMOrcLLJITGetTripleString(host), .cpu = cpu, .features = features,
-      .layout = LLVMOrcLLJITGetDataLayoutStr(host),
-      .pipeline = ylc_config.opt_level ? ylc_config.opt_level : YLC_OPT_O3,
-      .codegen = LLVMCodeGenLevelDefault, .relocation = LLVMRelocPIC,
-      .code_model = LLVMCodeModelDefault};
-  ModuleCache cache = {.debug = debug};
-  active = &cache;
-  bool failed = llvm_failed(mir_object_target(&config, &cache.target));
-  LLVMDisposeMessage(cpu);
-  LLVMDisposeMessage(features);
-  if (failed) {
-    active = NULL;
-    return false;
-  }
-  module_set_loader(load_import);
-  ParsingContext saved = pctx;
-  char *source = read_script(path);
-  Ast *ast = source ? parse_input_buffer(path, source) : NULL;
-  const char *settings = mir_object_settings(cache.target);
-  char *identity = malloc(strlen(settings) + sizeof("/rc=1"));
-  sprintf(identity, "%s/rc=%u", settings, ylc_config.perceus_rc);
-  cache.graph = ast ? module_graph_create(ast, identity, &cache.reason) : NULL;
-  free(identity);
-  cache.count = module_graph_count(cache.graph);
-  cache.units = calloc(cache.count, sizeof(*cache.units));
-  cache.mappings = calloc(cache.count, sizeof(*cache.mappings));
-  bool eligible = cache.graph && cache.count && cache.units && cache.mappings;
-  if (!eligible && !cache.reason) {
-    cache.reason = "unsupported import graph";
-  }
-  for (size_t i = 0; eligible && i < cache.count; i++) {
-    cache.units[i].module = module_graph_at(cache.graph, i);
-    cache.units[i].key = module_graph_key(cache.graph, i);
-  }
-  for (size_t i = 0; eligible && i < cache.count; i++) {
-    init_import(cache.units[i].module);
-    eligible = cache.units[i].state == LOAD_READY;
-  }
-  eligible = eligible && compile_owners() && validate_plugins(cache.graph) &&
-             fresh_graph(cache.count);
-  TICtx types = {.err_stream = stderr};
-  Type *type = eligible ? infer(ast, &types) : NULL;
-  module_set_loader(NULL);
-  bool ran = false;
-  MirArena *arena = mir_arena_create();
-  MirArena *durable = mir_arena_create();
-  if (type && eligible) {
-    ht table;
-    MirStackFrame frame;
-    mir_stack_frame_init(arena, &table, &frame, NULL);
-    frame.durable_arena = durable;
-    MirCtx ctx = {.env = types.env, .frame = &frame,
-                  .imports = cache.imports};
-    MirProgram *program = mir_build_program(arena, ast, &ctx);
-    if (program && !program->had_error && bind_initializers(program, cache.imports->modules.len,
-                                                               program->root_module)) {
-      // Host execution uses a void ABI, regardless of the script's last value.
-      for (size_t i = 0; i < program->functions.len; i++) {
-        MirFunction *fn = program->functions.items[i];
-        if (strcmp(fn->name, "$top")) {
-          continue;
-        }
-        fn->type = &t_void;
-        for (size_t bi = 0; bi < fn->blocks.len; bi++) {
-          MirTerminator *term = &fn->blocks.items[bi]->term;
-          if (term->kind == MIR_TERM_RETURN) {
-            term->value = MIR_NO_VALUE;
-          }
-        }
-      }
-      mir_run_passes(program);
-      if (!program->had_error) {
-        ran = execute(&cache, program);
-      }
-    }
-  }
-  if (!ran && cache.debug) {
-    fprintf(stderr, "module-cache bypass %s: %s\n", path,
-            cache.reason ? cache.reason : "no eligible imported unit");
-  }
-  mir_arena_destroy(arena);
-  mir_arena_destroy(durable);
-  for (size_t i = 0; i < cache.count; i++) {
-    mir_native_free(cache.units[i].native);
-    mir_object_free(cache.units[i].object);
-    free(cache.units[i].bytes);
-  }
-  for (size_t i = 0; i < cache.arena_count; i++) {
-    mir_codec_free(cache.arenas[i]);
-  }
-  free(cache.arenas);
-  free(cache.units);
-  free(cache.mappings);
-  module_graph_free(cache.graph);
-  mir_object_target_free(cache.target);
-  free(source);
-  active = NULL;
-  pctx = saved;
-  init_module_registry();
-  if (ran) {
-    *result = 0;
-  }
-  return ran;
 }
 
 // Session owners are loaded without initialization; import wrappers trigger effects.
@@ -579,7 +347,6 @@ void module_cache_begin(LLVMOrcLLJITRef host, LLVMTargetMachineRef machine) {
     return;
   }
   c->debug = ylc_config.debug_cache;
-  c->live = true;
   c->host = host;
   c->units = calloc(SESSION_MODULE_LIMIT, sizeof(*c->units));
   c->mappings = calloc(SESSION_MODULE_LIMIT, sizeof(*c->mappings));
@@ -593,7 +360,7 @@ void module_cache_begin(LLVMOrcLLJITRef host, LLVMTargetMachineRef machine) {
       .pipeline = ylc_config.opt_level ? ylc_config.opt_level : YLC_OPT_O3,
       .codegen = LLVMCodeGenLevelDefault, .relocation = LLVMRelocPIC,
       .code_model = LLVMCodeModelDefault};
-  active = live_cache = c;
+  active = c;
   bool failed = llvm_failed(mir_object_target(&config, &c->target));
   LLVMDisposeMessage(cpu);
   LLVMDisposeMessage(features);
@@ -730,11 +497,10 @@ static void refresh_types(TypeEnv **env, MirStackFrame *frame) {
 
 MirProgram *module_cache_prepare(const Ast *entry, TypeEnv **env,
                                  MirStackFrame *frame) {
-  ModuleCache *c = live_cache;
+  ModuleCache *c = active;
   if (!c) {
     return NULL;
   }
-  active = c;
   c->reason = NULL;
   bool pending = false;
   hti registered = ht_iterator(&module_registry);
@@ -812,25 +578,6 @@ MirProgram *module_cache_prepare(const Ast *entry, TypeEnv **env,
     module_graph_free(graph);
   } else {
     c->graphs[c->graph_count++] = graph;
-    bool transformed = false;
-    for (size_t i = first; i < c->count; i++) {
-      transformed |= c->units[i].natives != 0;
-    }
-    // Only compilation or native repair ran owner passes. Hits remain reusable.
-    if (transformed) {
-      c->imports = prefix;
-    }
-    for (size_t i = first; transformed && i < c->count; i++) {
-      CacheUnit *unit = &c->units[i];
-      mir_native_free(unit->native);
-      decode_unit(unit);
-      mir_native_create(unit->decoded, unit->key, &unit->native);
-      c->mappings[i] = unit->native;
-      const MirUnitView *view = mir_codec_view(unit->decoded);
-      unit->initializer = mir_native_symbol(unit->native,
-          (MirUnitRef){.kind = MIR_UNIT_FUNCTION, .module = view->identity,
-                        .index = view->initializer});
-    }
   }
   if (c->count) {
     refresh_types(env, frame);
@@ -845,11 +592,10 @@ MirProgram *module_cache_prepare(const Ast *entry, TypeEnv **env,
 
 bool module_cache_lower(MirProgram *program, LLVMModuleRef module,
                         LLVMBuilderRef builder, const char *entry) {
-  ModuleCache *c = live_cache;
+  ModuleCache *c = active;
   if (!c || !c->count) {
     return false;
   }
-  active = c;
   if (!bind_initializers(program, c->imports->modules.len, program->root_module)) {
     return false;
   }
@@ -889,7 +635,7 @@ bool module_cache_lower(MirProgram *program, LLVMModuleRef module,
 }
 
 void module_cache_end(void) {
-  ModuleCache *c = live_cache;
+  ModuleCache *c = active;
   if (!c) {
     return;
   }
@@ -916,5 +662,5 @@ void module_cache_end(void) {
   free(c->mappings);
   free(c->arenas);
   free(c);
-  live_cache = active = NULL;
+  active = NULL;
 }

@@ -256,7 +256,7 @@ extern "C" ModuleStoreWrite module_store_write(const char *key, const void *mir,
       mir_size > MAX_BYTES || object_size > MAX_BYTES) {
     return MODULE_STORE_FAILED;
   }
-  // An existing validated pair is immutable; another producer may have won.
+  // Keep a valid bundle if another writer has already published it.
   unsigned char *old_mir = nullptr, *old_object = nullptr;
   size_t old_mir_size = 0, old_object_size = 0;
   int exists = module_store_read(key, &old_mir, &old_mir_size,
@@ -285,7 +285,8 @@ extern "C" ModuleStoreWrite module_store_write(const char *key, const void *mir,
     }
   }
   if (ready) {
-    // Replace corrupt entries without ever exposing a partial pair.
+    // Another process may have published since our miss. Moving its bundle
+    // aside loses it if the second rename fails and cleanup removes it.
     fs::path old = temporary + ".old";
     fs::rename(root / key, old, ec);
     ec.clear();
@@ -303,5 +304,6 @@ extern "C" void module_store_discard(const char *key) {
     return;
   }
   std::error_code ec;
+  // A stale repair can delete a newer bundle published under the same key.
   fs::remove_all(root / key, ec);
 }

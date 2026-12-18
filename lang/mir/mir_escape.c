@@ -741,13 +741,13 @@ void mir_escape_analysis(MirProgram *program) {
   if (!mir_escape_program_ctx_init(program, &ctx) ||
       !mir_escape_compute_program_summaries(program, &ctx)) {
     mir_escape_program_ctx_destroy(&ctx);
-    for (size_t i = 0; i < program->functions.len; i++) {
+    for (size_t i = program->imported_functions; i < program->functions.len; i++) {
       mir_escape_analysis_function(program->functions.items[i]);
     }
     return;
   }
 
-  for (size_t i = 0; i < program->functions.len; i++) {
+  for (size_t i = program->imported_functions; i < program->functions.len; i++) {
     MirFunction *fn = program->functions.items[i];
     if (!fn || fn->is_extern || fn->blocks.len == 0) {
       continue;

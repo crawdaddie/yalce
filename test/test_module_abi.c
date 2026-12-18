@@ -156,6 +156,54 @@ typedef struct {
   char *pi;
 } NativeObject;
 
+// Catch writes to decoded bodies, including pass metadata and nested vectors.
+static void check_owner_lower(MirNative *n, MirProgram *p, LLVMModuleRef module,
+                              LLVMBuilderRef builder, const char *entry) {
+  size_t function_count = p->functions.len;
+  size_t size = 0;
+  for (MirArenaBlock *b = p->arena->blocks; b; b = b->next) {
+    size += b->used;
+  }
+  unsigned char *snapshot = malloc(size);
+  assert(snapshot);
+  size_t offset = 0;
+  for (MirArenaBlock *b = p->arena->blocks; b; b = b->next) {
+    memcpy(snapshot + offset, b->data, b->used);
+    offset += b->used;
+  }
+
+  assert(mir_native_lower(n, MIR_NATIVE_OWNER, module, builder, entry) == MIR_UNIT_OK);
+
+  MirArena *arena = mir_arena_create();
+  ht table;
+  MirStackFrame frame;
+  mir_stack_frame_init(arena, &table, &frame, NULL);
+  MirCtx ctx = {.imports = p, .frame = &frame, .current_module = MIR_NO_MODULE};
+  MirSymbol math = {.kind = MIR_SYMBOL_MODULE, .as.module = 0,
+                    .type = p->modules.items[0]->type};
+  assert(mir_ctx_bind_symbol(&ctx, "Math", &math));
+  Ast *ast = parse_input_buffer("abi-import.ylc", "Math.clamp 0 1 2");
+  TypeEnv binding = {.name = "Math", .type = p->modules.items[0]->type};
+  TICtx types = {.env = &binding, .err_stream = stderr};
+  assert(ast && infer(ast, &types));
+  ctx.env = types.env;
+  MirProgram *caller = mir_build_program(arena, ast, &ctx);
+  assert(caller && caller->imported_functions == function_count);
+  mir_run_passes(caller);
+  assert(!caller->had_error);
+  mir_arena_destroy(arena);
+
+  assert(p->functions.len == function_count);
+  offset = 0;
+  for (MirArenaBlock *b = p->arena->blocks; b; b = b->next) {
+    assert(offset + b->used <= size);
+    assert(!memcmp(snapshot + offset, b->data, b->used));
+    offset += b->used;
+  }
+  assert(offset == size);
+  free(snapshot);
+}
+
 static NativeObject compile_unit(const MirObjectTarget *target,
                                   const char *path, const char *revision,
                                   MirNativeRole role, const char *entry,
@@ -181,7 +229,11 @@ static NativeObject compile_unit(const MirObjectTarget *target,
   }
   LLVMModuleRef module = LLVMModuleCreateWithName(entry);
   LLVMBuilderRef builder = LLVMCreateBuilder();
-  assert(mir_native_lower(n, role, module, builder, entry) == MIR_UNIT_OK);
+  if (role == MIR_NATIVE_OWNER) {
+    check_owner_lower(n, mir_codec_program(d), module, builder, entry);
+  } else {
+    assert(mir_native_lower(n, role, module, builder, entry) == MIR_UNIT_OK);
+  }
   LLVMValueRef pi = LLVMGetNamedGlobal(module, object.pi);
   assert(pi && LLVMGetLinkage(pi) == LLVMExternalLinkage);
   assert((LLVMGetInitializer(pi) != NULL) == (role == MIR_NATIVE_OWNER));

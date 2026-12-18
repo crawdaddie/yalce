@@ -42,6 +42,25 @@ with tempfile.TemporaryDirectory(prefix='ylc-plugin-cache-') as directory:
             assert 'module-cache miss ' not in result.stderr, result.stderr
         return result.stderr
 
+    module.write_text('# import Missing; open Missing; dlopen\n'
+                      'let dlopen_count = "open file, import Missing, dlopen";\n'
+                      'let value = 42;')
+    run('miss')
+    assert 'parse=0 infer=0 mir=0 native=0 decode=1' in run('hit')
+
+    module.write_text('# module-cache-plugin cache_test v1\n'
+                      '# dlopen is declared below\n'
+                      '  let  _ =  dlopen  "./provider.so" ; # load once\n'
+                      'let value = 42;')
+    run('miss')
+    run('hit')
+
+    resource.write_text('updated resource')
+    run('miss')
+
+    module.write_text(module.read_text() + 'let _ = dlopen "./provider.so";\n')
+    run()
+
     declare()
     run('miss')
     run('hit')

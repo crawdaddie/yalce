@@ -9,8 +9,10 @@
 
 enum { GRAPH_MAX_MODULES = 256, GRAPH_KEY_SIZE = 64 };
 typedef enum { GRAPH_VISITING, GRAPH_READY } GraphState;
-typedef struct {
+typedef struct GraphNode {
   YLCModule *module;
+  struct GraphNode **children;
+  size_t child_count;
   char *source;
   char *key;
   char *plugin;
@@ -30,17 +32,16 @@ static bool word_char(char c) {
 
 static GraphNode *visit_module(ModuleGraph *graph, YLCModule *module);
 
-// Only lexical file imports are accepted; ambiguous/local module opens bypass.
-static bool scan_imports(ModuleGraph *graph, const char *path, const char *source,
-                          char **dependencies) {
-
-  size_t used = 0;
-  char *keys = calloc(GRAPH_MAX_MODULES + 1, GRAPH_KEY_SIZE + 1);
-  if (!keys) {
-    return false;
-  }
+static bool scan_dependencies(ModuleGraph *graph, GraphNode *node) {
+  YLCModule *imports[GRAPH_MAX_MODULES];
+  size_t count = 0;
+  const char *load = NULL;
+  const char *path = node->module->path;
   ParsingContext saved = pctx;
   char *directory = strdup(path);
+  if (!directory) {
+    return false;
+  }
   char *slash = strrchr(directory, '/');
   if (slash) {
     *slash = 0;
@@ -49,7 +50,9 @@ static bool scan_imports(ModuleGraph *graph, const char *path, const char *sourc
   }
   pctx.import_current_dir = directory;
   bool valid = true;
-  const char *p = source;
+  const char *p = node->source;
+  // Backtick text can contain code. Fall back for dependencies inside it.
+  bool interpolation = false;
   while (*p && valid) {
     if (*p == '#') {
       while (*p && *p != '\n') {
@@ -57,23 +60,24 @@ static bool scan_imports(ModuleGraph *graph, const char *path, const char *sourc
       }
       continue;
     }
-    if (*p == '"' || *p == '`' || *p == '\'') {
+    if (*p == '"' || *p == '`' || *p == '\'' || (interpolation && *p == '}')) {
       char quote = *p++;
-      while (*p && *p != quote) {
-        // Interpolations may contain code. Ambiguous import text must bypass.
-        if ((!strncmp(p, "import", 6) && !word_char(p[6])) ||
-            (!strncmp(p, "open", 4) && !word_char(p[4]))) {
-          valid = false;
-          break;
-        }
+      if (quote == '}') {
+        interpolation = false;
+        quote = '`';
+      }
+      while (*p && *p != quote && !(quote == '`' && *p == '{')) {
         if (*p == '\\' && p[1]) {
           p++;
         }
         p++;
       }
-      if (!valid || !*p) {
+      if (!*p) {
         valid = false;
         break;
+      }
+      if (*p == '{') {
+        interpolation = true;
       }
       p++;
       continue;
@@ -87,8 +91,16 @@ static bool scan_imports(ModuleGraph *graph, const char *path, const char *sourc
       p++;
     }
     size_t size = p - start;
-    if (!((size == 6 && !memcmp(start, "import", size)) ||
-          (size == 4 && !memcmp(start, "open", size)))) {
+    if (size == strlen("dlopen") && !memcmp(start, "dlopen", size)) {
+      if (load || interpolation) {
+        valid = false;
+        break;
+      }
+      load = start;
+      continue;
+    }
+    if (!((size == strlen("import") && !memcmp(start, "import", size)) ||
+          (size == strlen("open") && !memcmp(start, "open", size)))) {
       continue;
     }
     while (isspace((unsigned char)*p)) {
@@ -98,35 +110,52 @@ static bool scan_imports(ModuleGraph *graph, const char *path, const char *sourc
     while (word_char(*p) || *p == '/' || *p == '.') {
       p++;
     }
-    if (p == start || used == GRAPH_MAX_MODULES) {
+    if (interpolation || p == start || count == GRAPH_MAX_MODULES) {
       valid = false;
       break;
     }
     char *name = strndup(start, p - start);
-    Ast *import = ast_import_stmt((ObjString){.chars = name, .length = p - start}, false);
-    const char *resolved = import ? import->data.AST_IMPORT.fully_qualified_name : NULL;
-    YLCModule *mod = resolved ? get_module(resolved) : NULL;
-    GraphNode *child = mod ? visit_module(graph, mod) : NULL;
-    if (!child) {
+    if (!name) {
       valid = false;
       break;
     }
-    if (child->key) {
-      memcpy(keys + used++ * (GRAPH_KEY_SIZE + 1), child->key, GRAPH_KEY_SIZE + 1);
+    Ast *import = ast_import_stmt((ObjString){.chars = name, .length = p - start}, false);
+    const char *resolved = import ? import->data.AST_IMPORT.fully_qualified_name : NULL;
+    YLCModule *mod = resolved ? get_module(resolved) : NULL;
+    if (!mod) {
+      valid = false;
+      break;
     }
+    imports[count++] = mod;
   }
   pctx = saved;
   free(directory);
-  if (!valid) {
-    free(keys);
+  if (!valid || interpolation) {
     return false;
   }
-  // Fixed-width child revisions make the transitive identity unambiguous.
-  for (size_t i = 0; i < used; i++) {
-    memmove(keys + i * GRAPH_KEY_SIZE, keys + i * (GRAPH_KEY_SIZE + 1), GRAPH_KEY_SIZE);
+
+  node->plugin = module_plugin_prepare(path, node->source, load);
+  if (!node->plugin) {
+    if (ylc_config.debug_cache) {
+      fprintf(stderr, "module-cache bypass %s: undeclared or unsupported plugin load\n",
+              path);
+    }
+    return false;
   }
-  keys[used * GRAPH_KEY_SIZE] = 0;
-  *dependencies = keys;
+  if (!count) {
+    return true;
+  }
+  node->children = calloc(count, sizeof(*node->children));
+  if (!node->children) {
+    return false;
+  }
+  for (size_t i = 0; i < count; i++) {
+    node->children[i] = visit_module(graph, imports[i]);
+    if (!node->children[i]) {
+      return false;
+    }
+  }
+  node->child_count = count;
   return true;
 }
 
@@ -147,19 +176,9 @@ static GraphNode *visit_module(ModuleGraph *graph, YLCModule *module) {
     return NULL;
   }
   module->source = node->source;
-  node->plugin = module_plugin_prepare(module->path, node->source);
-  if (!node->plugin) {
-    if (ylc_config.debug_cache) {
-      fprintf(stderr, "module-cache bypass %s: undeclared or unsupported plugin load\n",
-              module->path);
-    }
+  if (!scan_dependencies(graph, node)) {
     return NULL;
   }
-  char *deps = NULL;
-  if (!scan_imports(graph, module->path, node->source, &deps)) {
-    return NULL;
-  }
-  free(deps);
   node->state = GRAPH_READY;
   graph->order[graph->ordered++] = node;
   return node;
@@ -210,15 +229,15 @@ ModuleGraph *module_graph_create(const Ast *entry, const char *settings,
       module_graph_free(graph);
       return NULL;
     }
-    char *deps = NULL;
-    if (!scan_imports(graph, node->module->path, node->source, &deps)) {
-      module_graph_free(graph);
-      return NULL;
+    // Postorder guarantees every child revision is available.
+    char deps[GRAPH_MAX_MODULES * GRAPH_KEY_SIZE + 1];
+    for (size_t j = 0; j < node->child_count; j++) {
+      memcpy(deps + j * GRAPH_KEY_SIZE, node->children[j]->key, GRAPH_KEY_SIZE);
     }
+    deps[node->child_count * GRAPH_KEY_SIZE] = 0;
     char *key_settings = NULL;
     asprintf(&key_settings, "%s/graph=%s/plugin=%s", settings, deps,
              graph->plugin_keys);
-    free(deps);
     node->key = key_settings ? module_store_key(node->module->path,
                                                 node->source, key_settings) : NULL;
     free(key_settings);
@@ -237,6 +256,7 @@ void module_graph_free(ModuleGraph *graph) {
   for (size_t i = 0; i < graph->count; i++) {
     GraphNode *node = &graph->nodes[i];
     node->module->source = NULL;
+    free(node->children);
     free(node->source);
     free(node->key);
     free(node->plugin);

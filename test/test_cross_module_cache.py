@@ -57,10 +57,10 @@ with tempfile.TemporaryDirectory(prefix='ylc-cross-module-') as directory:
     helper.write_text(helper.read_text() + '\n# parent edit\n')
     edited = run('parent_edit', source,
                  {'/Helper.ylc': 'miss', '/MathChild.ylc': 'hit'})
-    # A rebuilt parent can transform borrowed dependencies; reset the batch.
+    # Rebuilding the parent must leave the decoded child reusable.
     child_hit = next(line for line in edited.stderr.splitlines()
                      if line.startswith('module-cache hit ') and '/MathChild.ylc' in line)
-    assert 'native=0 decode=2' in child_hit, edited.stderr
+    assert 'native=0 decode=1' in child_hit, edited.stderr
     stamp = child.stat()
     child.write_text(child.read_text().replace('v |> min mx |> max mn', 'mn |> min mx |> max mn'))
     os.utime(child, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
@@ -134,7 +134,7 @@ with tempfile.TemporaryDirectory(prefix='ylc-cross-module-') as directory:
     result = run('link_repair', ordered,
                  {'/Leaf.ylc': 'miss', '/Ordered.ylc': 'miss'}, expected)
     assert 'reason=native-load-failed' in result.stderr, result.stderr
-    assert result.stderr.count('parse=0 infer=0 mir=0 native=1') == 2, result.stderr
+    assert result.stderr.count('parse=0 infer=0 mir=0 native=1 decode=1') == 2, result.stderr
     run('after_link_repair', ordered,
         {'/Leaf.ylc': 'hit', '/Ordered.ylc': 'hit'}, expected)
 

@@ -1516,7 +1516,7 @@ void mir_perceus_instrumentation(MirProgram *program) {
   }
 
   mir_perceus_type_env = program->type_env;
-  for (size_t i = 0; i < program->functions.len; i++) {
+  for (size_t i = program->imported_functions; i < program->functions.len; i++) {
     mir_perceus_instrument_function(program->functions.items[i]);
   }
   mir_perceus_type_env = NULL;

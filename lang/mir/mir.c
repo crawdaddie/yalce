@@ -3832,7 +3832,7 @@ static void mir_resolve_named_extract_fields_program(MirProgram *program) {
     return;
   }
 
-  for (size_t i = 0; i < program->functions.len; i++) {
+  for (size_t i = program->imported_functions; i < program->functions.len; i++) {
     MirFunction *fn =
         program->functions.items ? program->functions.items[i] : NULL;
     mir_resolve_named_extract_fields(fn);
@@ -6941,6 +6941,7 @@ static MirSymbol *mir_materialize_opened_import_member_symbol(
       const char *name = symbol->module_member_name;
       const char *alias = symbol->module_import_name;
       *symbol = *member;
+      symbol->generation = builder->program->generation;
       symbol->module_path = path;
       symbol->module_member_name = name;
       symbol->module_import_name = alias;
@@ -10061,7 +10062,7 @@ static void mir_register_function_once(MirProgram *program, MirFunction *fn) {
 
 // Retained extension helpers can first become reachable in a later REPL input.
 static void mir_register_fn_refs(MirProgram *program) {
-  for (size_t i = 0; i < program->functions.len; i++) {
+  for (size_t i = program->imported_functions; i < program->functions.len; i++) {
     MirFunction *owner = program->functions.items[i];
     if (!owner) {
       continue;
@@ -10147,21 +10148,13 @@ MirProgram *mir_build_program(MirArena *arena, Ast *prog_ast, MirCtx *ctx) {
   program->arena = arena;
   program->type_env = build_ctx.env;
   program->generation = program_generation;
-  // Seed imports before caller IDs are allocated, preserving local references.
+  // Keep imported IDs stable. Appends must allocate caller-owned vectors.
   if (build_ctx.imports) {
     program->functions = build_ctx.imports->functions;
     program->modules = build_ctx.imports->modules;
     program->functions.cap = program->functions.len;
     program->modules.cap = program->modules.len;
-    for (size_t i = 0; i < program->functions.len; i++) {
-      program->functions.items[i]->owner_generation = program_generation;
-    }
-    for (size_t i = 0; i < program->modules.len; i++) {
-      hti it = ht_iterator(&program->modules.items[i]->exports);
-      while (ht_next(&it)) {
-        ((MirSymbol *)it.value)->generation = program_generation;
-      }
-    }
+    program->imported_functions = program->functions.len;
   }
   // Inherit the durable builtin cache + durable arena from the persistent
   // root frame so core builtins are allocated once and reused across
@@ -10432,7 +10425,7 @@ static void mir_reapply_call_summaries(MirProgram *program) {
   if (!program) {
     return;
   }
-  for (size_t fi = 0; fi < program->functions.len; fi++) {
+  for (size_t fi = program->imported_functions; fi < program->functions.len; fi++) {
     MirFunction *fn =
         program->functions.items ? program->functions.items[fi] : NULL;
     if (!fn) {
@@ -10466,7 +10459,7 @@ static void mir_infer_param_uses_program(MirProgram *program) {
   }
   for (int iter = 0; iter < 64; iter++) {
     bool changed = false;
-    for (size_t fi = 0; fi < program->functions.len; fi++) {
+    for (size_t fi = program->imported_functions; fi < program->functions.len; fi++) {
       MirFunction *fn =
           program->functions.items ? program->functions.items[fi] : NULL;
       if (mir_infer_function_param_uses(fn)) {

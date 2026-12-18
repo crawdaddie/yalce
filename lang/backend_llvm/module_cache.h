@@ -4,10 +4,7 @@
 #include <llvm-c/TargetMachine.h>
 #include <stdbool.h>
 #include "mir/mir.h"
-// Fresh standalone session. False requests the unchanged source pipeline.
-bool module_cache_run(const char *path, LLVMOrcLLJITRef host,
-                       LLVMTargetMachineRef machine, int *result);
-// The interactive adapter retains owners and decoded definitions until JIT teardown.
+// Scripts and interactive submissions retain owners until JIT teardown.
 void module_cache_begin(LLVMOrcLLJITRef host, LLVMTargetMachineRef machine);
 MirProgram *module_cache_prepare(const Ast *entry, TypeEnv **env,
                                  MirStackFrame *frame);
