@@ -3,6 +3,10 @@
 
 #include <stdint.h>
 
+typedef struct {
+  double low_b0, high_b0, a1, a2;
+} OttCrossover;
+
 typedef struct OttState {
   double low_x1[4];
   double low_x2[4];
@@ -17,6 +21,7 @@ typedef struct OttState {
   double spf;
   double low_frequency;
   double high_frequency;
+  OttCrossover low_cross, high_cross;
 } OttState;
 
 double ylc_audio_ott_kernel(OttState *state, double spf, double depth,

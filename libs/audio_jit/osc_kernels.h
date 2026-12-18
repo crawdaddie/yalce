@@ -125,6 +125,12 @@ typedef struct ChangeUpState {
   uint64_t seen;
 } ChangeUpState;
 
+typedef struct {
+  double freq, q, spf, gain_db;
+  double b0, b1, b2, a1, a2;
+  double x1, x2, y1, y2;
+} BiquadState;
+
 typedef struct DecayState {
   double value;
   double prev_trig;
@@ -301,6 +307,8 @@ typedef struct DisperserState {
   double x2[DISPERSER_MAX_STAGES];
   double y1[DISPERSER_MAX_STAGES];
   double y2[DISPERSER_MAX_STAGES];
+  double freq, pinch, spf;
+  double a1, a2;
 } DisperserState;
 
 /* glue compressor: SSL-bus-style "glue" compressor. `rms` holds the one-pole
