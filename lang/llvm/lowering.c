@@ -1416,7 +1416,8 @@ static LLVMValueRef lower_mir_get_function_value(MirLlvmCtx *lctx,
                                                  MirFunction *target,
                                                  LLVMModuleRef module,
                                                  LLVMTypeRef *out_type) {
-  if (!lctx || !target) {
+  // Generic templates have no LLVM body. Only declare their specializations.
+  if (!lctx || !target || lower_mir_type_has_unresolved_vars(target->type)) {
     return NULL;
   }
 

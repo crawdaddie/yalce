@@ -33,7 +33,7 @@ ln -s "$PWD/build/ylc" "$HOME/.local/bin/ylc"
 - [Core Concepts](docs/core_concepts.md) - main language features
 - [Examples](docs/examples.md) 
 - [Reference](docs/reference.md) - language reference 
-
+- [JIT pipeline, module caching and native LTO](docs/jit_pipeline.md)
 
 ## Native executables
 

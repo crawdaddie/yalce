@@ -31,32 +31,15 @@ if [ -z "$YLC_FILES" ]; then
     exit 1
 fi
 
-# Initialize counters
-total_tests=0
-passed_tests=0
-
-Red='\033[0;31m'
-Green='\033[0;32m'
-Yellow='\033[0;33m'
-Blue='\033[0;34m'
-Purple='\033[0;35m'
-Cyan='\033[0;36m'
-NC='\033[0m'
-
-# Loop through each .ylc file and run the executable
-echo -e "Testing YLC lib"
-for file in $YLC_STDLIB_FILES; do
+# Finish the suite, then propagate any segmentation fault to make.
+readonly segfault_status=$((128 + $(kill -l SEGV)))
+status=0
+echo "Testing YLC lib"
+for file in $YLC_STDLIB_FILES $YLC_FILES; do
     "$EXE" --test "$file"
-    exit_code=$?
-    if [ $exit_code -eq 139 ]; then  # 139 indicates segmentation fault
-        echo -e "❌ - segfault running $file"
+    if [ "$?" -eq "$segfault_status" ]; then
+        echo "❌ - segfault running $file"
+        status=$segfault_status
     fi
 done
-for file in $YLC_FILES; do
-    "$EXE" --test "$file"
-    exit_code=$?
-    if [ $exit_code -eq 139 ]; then  # 139 indicates segmentation fault
-        echo -e "❌ - segfault running $file"
-    fi
-done
-
+exit "$status"

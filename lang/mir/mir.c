@@ -3285,8 +3285,8 @@ static void mir_call_apply_callee_summary(MirBuilder *builder, MirInstr *call);
 static Type *mir_call_type_from_operand_values(MirBuilder *builder,
                                                MirInstr *call,
                                                Type *result_type);
-static Type *mir_call_type_from_expected_operands(MirBuilder *builder,
-                                                  MirInstr *call);
+static Type *mir_infer_call_type(MirBuilder *builder, MirInstr *call,
+                                 Type *signature);
 
 typedef struct MirTypeSubst {
   int id;
@@ -3972,9 +3972,13 @@ static MirFunction *mir_clone_specialized_function(MirProgram *program,
     return NULL;
   }
 
-  MirArena *fn_arena = source->arena == program->durable_arena
-                           ? program->durable_arena
-                           : program->arena;
+  // Later REPL inputs must register specializations of imported templates too.
+  bool imported = source->id < program->imported_functions &&
+                  program->functions.items[source->id] == source;
+  MirArena *fn_arena = program->arena;
+  if (program->durable_arena && (imported || source->arena == program->durable_arena)) {
+    fn_arena = program->durable_arena;
+  }
   Type *fn_type = fn_arena == program->durable_arena
                       ? deep_copy_type(specialized_type)
                       : specialized_type;
@@ -4091,7 +4095,7 @@ static MirFunction *mir_clone_specialized_function(MirProgram *program,
       MirValueId result = MIR_NO_VALUE;
       if (clone.kind == MIR_FN_REF && clone.data.fn_ref.fn == source &&
           !mir_type_has_type_vars(fn_type)) {
-        clone.type = fn_type;
+        clone.type = mir_closure_callable_type(fn_arena, fn_type);
         clone.data.fn_ref.fn = fn;
         clone.data.fn_ref.name = fn->name;
       }
@@ -4149,7 +4153,7 @@ static MirFunction *mir_clone_specialized_function(MirProgram *program,
             mir_call_type_from_operand_values(&builder, &clone, clone.type);
         if (!callee_type || mir_type_has_type_vars(callee_type)) {
           callee_type =
-              mir_call_type_from_expected_operands(&builder, &clone);
+              mir_infer_call_type(&builder, &clone, clone.data.call.callee_type);
         }
         if (callee_type && !mir_type_has_type_vars(callee_type)) {
           clone.data.call.callee_type = callee_type;
@@ -4903,16 +4907,15 @@ static Type *mir_call_type_from_operand_values(MirBuilder *builder,
   return type;
 }
 
-static Type *mir_call_type_from_expected_operands(MirBuilder *builder,
-                                                  MirInstr *call) {
+static Type *mir_infer_call_type(MirBuilder *builder, MirInstr *call,
+                                 Type *signature) {
   if (!builder || !builder->program || !builder->fn || !call ||
-      !call->data.call.callee_type ||
-      !mir_type_has_type_vars(call->data.call.callee_type)) {
+      !signature || !mir_type_has_type_vars(signature)) {
     return NULL;
   }
 
   MirTypeSubst *subst = NULL;
-  Type *cursor = call->data.call.callee_type;
+  Type *cursor = signature;
   for (size_t i = 0;
        i < call->data.call.operands.len && cursor && cursor->kind == T_FN;
        i++, cursor = cursor->data.T_FN.to) {
@@ -4926,9 +4929,43 @@ static Type *mir_call_type_from_expected_operands(MirBuilder *builder,
     }
   }
 
-  Type *type = mir_substitute_type(builder->fn->arena, subst,
-                                   call->data.call.callee_type);
+  Type *type = mir_substitute_type(builder->fn->arena, subst, signature);
   return type && !mir_type_has_type_vars(type) ? type : NULL;
+}
+
+// A constructor can lower to a pointer even when its AST describes a sample.
+static void mir_refine_generic_call(MirBuilder *builder, MirInstr *call,
+                                    MirFunction *target) {
+  if (!target || !mir_type_has_type_vars(target->type)) {
+    return;
+  }
+
+  Type *expected = call->data.call.callee_type;
+  for (size_t i = 0; i < call->data.call.operands.len; i++) {
+    if (!expected || expected->kind != T_FN) {
+      return;
+    }
+    Type *actual =
+        mir_function_value_type(builder->fn, call->data.call.operands.items[i]);
+    Type *param = expected->data.T_FN.from;
+    expected = expected->data.T_FN.to;
+    if (!actual || !is_pointer_type(actual) || !param || param->kind != T_NUM) {
+      continue;
+    }
+
+    Type *signature = mir_infer_call_type(builder, call, target->type);
+    Type *result = signature;
+    for (size_t j = 0; j < call->data.call.operands.len; j++) {
+      if (!result || result->kind != T_FN) {
+        return;
+      }
+      result = result->data.T_FN.to;
+    }
+    call->data.call.callee_type = signature;
+    mir_function_set_value_type(builder->fn, call->data.call.callee, signature);
+    call->type = result;
+    return;
+  }
 }
 
 static void mir_update_call_result_type(MirBuilder *builder, MirInstr *call,
@@ -5304,6 +5341,18 @@ static MirValueId mir_partial_application(MirBuilder *builder, Type *type,
   return mir_emit_closure(builder, type, app, fn, env, wrapper);
 }
 
+// A direct recursive reference points to code. Its environment is already in scope.
+static MirValueId mir_self_env(MirFunction *fn, MirInstr *callee) {
+  if (!callee || callee->kind != MIR_FN_REF || callee->data.fn_ref.fn != fn ||
+      !is_closure(fn->type) || !fn->type->closure_meta || !fn->params.len) {
+    return MIR_NO_VALUE;
+  }
+
+  callee->type = mir_closure_callable_type(fn->arena, fn->type);
+  mir_function_set_value_type(fn, callee->result, callee->type);
+  return fn->params.items[0].value;
+}
+
 MirValueId mir_application(MirBuilder *builder, Type *type, Ast *ast,
                            MirCtx *ctx) {
 
@@ -5493,11 +5542,14 @@ MirValueId mir_application(MirBuilder *builder, Type *type, Ast *ast,
         mir_update_closure_value_type(builder, callee_def, function_type);
       }
 
-      MirValueId env = mir_closure_get_env(builder, function_type->closure_meta,
-                                           function, callee_value);
+      MirValueId env = mir_self_env(builder->fn, callee_def);
+      MirValueId fn = callee_value;
       Type *callable_type = mir_closure_callable_type(arena, function_type);
-      MirValueId fn =
-          mir_closure_fn(builder, callable_type, function, callee_value);
+      if (env == MIR_NO_VALUE) {
+        env = mir_closure_get_env(builder, function_type->closure_meta, function,
+                                  callee_value);
+        fn = mir_closure_fn(builder, callable_type, function, callee_value);
+      }
       if (env == MIR_NO_VALUE || fn == MIR_NO_VALUE) {
         return MIR_NO_VALUE;
       }
@@ -5528,6 +5580,7 @@ MirValueId mir_application(MirBuilder *builder, Type *type, Ast *ast,
     if (callee_def && callee_def->kind == MIR_FN_REF &&
         call.data.call.callee_type &&
         !mir_type_has_type_vars(call.data.call.callee_type)) {
+      mir_refine_generic_call(builder, &call, callee_def->data.fn_ref.fn);
       mir_specialize_fn_ref_instr(builder->program, callee_def,
                                   call.data.call.callee_type);
     }
@@ -8447,13 +8500,13 @@ static bool mir_tail_self_application(MirBuilder *builder, Ast *ast,
   }
 
   MirValueIdVec args = {0};
-  for (size_t i = 0; i < ast->data.AST_APPLICATION.len; i++) {
-    MirValueId arg = mir_expr(builder, ast->data.AST_APPLICATION.args + i, ctx);
-    if (arg == MIR_NO_VALUE) {
-      mir_builder_set_unreachable_if_open(builder);
-      return false;
-    }
-    mir_value_id_vec_push(builder->fn->arena, &args, arg);
+  MirValueId env = mir_self_env(builder->fn, callee_def);
+  if (env != MIR_NO_VALUE) {
+    mir_value_id_vec_push(builder->fn->arena, &args, env);
+  }
+  if (!mir_collect_restart_args(builder, ast, ctx, &args)) {
+    mir_builder_set_unreachable_if_open(builder);
+    return false;
   }
 
   mir_builder_set_tail_call(builder, callee, args);

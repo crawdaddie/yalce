@@ -466,7 +466,7 @@ static LLVMValueRef codegen_array_to_string_impl(LLVMValueRef array_val,
 
   LLVMValueRef is_empty =
       LLVMBuildICmp(builder, LLVMIntEQ, size,
-                    LLVMConstInt(LLVMInt32Type(), 0, 0), "is_empty");
+                    LLVMConstNull(LLVMTypeOf(size)), "is_empty");
 
   LLVMBasicBlockRef current_bb = LLVMGetInsertBlock(builder);
   LLVMValueRef func = LLVMGetBasicBlockParent(current_bb);

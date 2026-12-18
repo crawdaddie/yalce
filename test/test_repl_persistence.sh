@@ -358,7 +358,19 @@ assert_not_contains "$OUT" 'Symbols not found: \[ play_pattern \]' "second play_
 assert_not_contains "$OUT" 'duplicate definition of symbol' "second play_pattern start does not duplicate module init"
 assert_not_contains "$OUT" 'corrupted size|Segmentation fault|SIGSEGV|JIT session error|Error' "second play_pattern start does not crash"
 
+# Verify each failure independently before exercising task replacement.
+OUT=$(printf '%s\n' 'array_fill_const 1 (Ptr 0);' '%quit' |
+  "$YLC" -i --verify-ir --base "$ROOT_DIR" 2>&1 | strip_ansi)
+assert_contains "$OUT" 'Array of Ptr:' "REPL prints an array of pointers"
+
 OUT=$(printf '%s\n' \
+  'open test/fixtures/audio_jit/DSP_noinit; \' \
+  'let fx = @Audio fn lo dr -> lo;; \' \
+  'fx 200. 0.01 |> play_node;' \
+  '%quit' | "$YLC" -i --verify-ir --base "$ROOT_DIR" 2>&1 | strip_ansi)
+assert_contains "$OUT" 'Ptr: Ptr' "generic identity preserves audio node pointers"
+
+task_session=$(printf '%s\n' \
   'open test/fixtures/audio_jit/DSP_noinit; \' \
   'let tempo_mul = fn () -> 60. / 150.;; \' \
   'let scheduler_event_loop = extern fn () -> Int; \' \
@@ -378,16 +390,19 @@ OUT=$(printf '%s\n' \
   '' \
   'usleep 50000; co () |> play_pattern 0. |> task;' \
   'usleep 50000; task (Ptr 0);' \
-  '%quit' | "$YLC" -i --base "$ROOT_DIR" 2>&1)
-STATUS=$?
-OUT=$(printf '%s' "$OUT" | strip_ansi)
-if [ "$STATUS" -eq 0 ]; then
-  pass "imported rrand task replacement exits cleanly"
-else
-  fail "imported rrand task replacement exits cleanly (status $STATUS)"
-  printf '%s\n' "$OUT" | sed 's/^/      | /' >&2
-fi
-assert_not_contains "$OUT" 'corrupted size|Segmentation fault|SIGSEGV|JIT session error|Error' "imported rrand task replacement does not crash"
+  '%quit')
+for mode in --cache --no-cache; do
+  OUT=$("$YLC" -i "$mode" --verify-ir --base "$ROOT_DIR" 2>&1 <<< "$task_session")
+  STATUS=$?
+  OUT=$(printf '%s' "$OUT" | strip_ansi)
+  if [ "$STATUS" -eq 0 ] && [ "$(grep -c 'Array of Ptr:' <<< "$OUT")" -eq 3 ]; then
+    pass "REPL starts, replaces and stops the imported rrand task ($mode)"
+  else
+    fail "REPL task replacement ($mode, status $STATUS)"
+    printf '%s\n' "$OUT" | sed 's/^/      | /' >&2
+  fi
+  assert_not_contains "$OUT" 'corrupted size|Segmentation fault|SIGSEGV|JIT session error|IR verification failed|Error' "task replacement verifies ($mode)"
+done
 
 # ---------------------------------------------------------------------------
 

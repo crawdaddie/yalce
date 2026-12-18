@@ -13,7 +13,7 @@ changes. Check the untracked demo separately. `./se` is a local binary.
 
 ## Open findings in suggested order
 
-1. **Concurrent writers can displace a valid bundle.** In
+1. **Deferred until concurrent `ylc` processes sharing a cache matter.** In
    [module_store.cpp](../lang/backend_llvm/module_store.cpp#L262), two producers
    can both miss. The second then moves the winner aside before publishing.
    A failed second rename can lose the winner. A stale `module_store_discard`
@@ -22,34 +22,19 @@ changes. Check the untracked demo separately. `./se` is a local binary.
    Force the interleaving in a test. Today's two-writer test checks the final
    result, not continuous availability or preservation of the first winner.
 
-2. **Remove the unused standalone loader first when changing MIR ownership.**
-   [module_cache_run](../lang/backend_llvm/module_cache.c#L447) has no in-tree
-   callers. Check external consumers before deleting it, its private `execute`,
-   `fresh_graph`, and the non-live branches. Scripts and the REPL both use
-   `module_cache_begin → prepare → lower → end` through
-   [orc.c](../lang/backend_llvm/orc.c). Keep the host JIT alive for callbacks.
+2. **Check failed native repair.** Force both link attempts to fail, then
+   submit valid code. Verify that prior bindings survive and no partial
+   initializers remain registered.
 
-3. **Stop mutating canonical imported MIR.** [mir_build_program](../lang/mir/mir.c#L10150)
-   borrows function/module pointers and rewrites generations. Caller passes
-   run before partitioning. [owner_passes and mir_native_lower](../lang/llvm/module_abi.c#L248)
-   hide bodies with `blocks.len = 0` and temporarily rename functions.
-   If any new owner was compiled or repaired, [prepare](../lang/backend_llvm/module_cache.c#L815)
-   decodes the entire new batch again, including hits. It also ignores failures
-   from `decode_unit` and `mir_native_create` after linking. Check those results
-   before committing state. Test a failed repair followed by a valid submission.
-   Prefer immutable definitions, explicit lowering names/visibility, temporary
-   owner pass data and caller-local type instantiation. Preserve initializer
-   order, shared mutable globals, generic specializations and old closures.
-
-4. **Measure REPL retention.** The working tree fixed full graph decoding on
-   every prompt. [refresh_types](../lang/backend_llvm/module_cache.c#L701)
+3. **Measure REPL retention.** The working tree fixed full graph decoding on
+   every prompt. [refresh_types](../lang/backend_llvm/module_cache.c#L468)
    still republishes module ASTs/operators and copies the type environment.
    `stage_submission` copies symbols into durable storage. Decoded and caller
    arenas accumulate until shutdown. Measure RSS over repeated trivial and
    failed submissions after one import. Check predicate/type-variable isolation
    before sharing more state. Some retention is needed for live closures.
 
-5. **Unify dependency discovery.** [scan_imports](../lang/backend_llvm/module_graph.c#L34)
+4. **Unify dependency discovery.** [scan_imports](../lang/backend_llvm/module_graph.c#L34)
    scans imported source twice and duplicates lexer rules. Even `"open file"`
    can cause bypass. [module_plugin_prepare](../lang/backend_llvm/module_plugin.c#L46)
    counts `dlopen` in comments and requires exact line formatting. Reuse lexer
@@ -59,7 +44,7 @@ changes. Check the untracked demo separately. `./se` is a local binary.
    registration and constructor effects on fallback. Declared libraries load
    before provider validation. These edge cases need tests.
 
-6. **Share bounded reads.** [Store](../lang/backend_llvm/module_store.cpp#L43)
+5. **Share bounded reads.** [Store](../lang/backend_llvm/module_store.cpp#L43)
    and [inspector](../lang/backend_llvm/module_inspect.cpp#L39) still duplicate
    read loops and limits. Preserve inspector diagnostics, quiet cache misses,
    and private-file checks only for executable cache inputs. C++ supplies LLVM
@@ -75,9 +60,15 @@ changes. Check the untracked demo separately. `./se` is a local binary.
   symlinks, special files, oversized files, truncation and growth, and retry
   interrupted reads. Bundle files must be private. Limits are 1 KiB for
   manifests and 64 MiB per artifact or compiler resource.
-- Warm module hits now decode once. Type substitution copies module environment
-  chains. Use `--debug-cache` to check `parse=0 infer=0 mir=0 native=0 decode=1`
-  on all-hit runs. `--no-cache` is the source baseline.
+- Scripts and the REPL share the host JIT. Removed the unused standalone
+  loader. Caller passes skip writes to imported functions. Owner passes and
+  LLVM symbol naming use a temporary arena. Cold, mixed and repaired imports
+  now decode once per valid unit. Warm hits still report
+  `parse=0 infer=0 mir=0 native=0 decode=1` with `--debug-cache`.
+- Local profile with Math and MathHelpers, 31 alternating runs per build.
+  Median total decode time fell from 0.314 to 0.150 ms cold and 0.356 to
+  0.182 ms after a helper-only edit. Median startup changed by under 1%
+  in both cases. Cold native compilation took about 14 ms.
 - Audio owns its resource list through `MirExtProvider.resources`. The loader
   fingerprints provider resources and loaded images. Leading literal entry
   loads register before import compilation. Editor SF, Math and Str went from

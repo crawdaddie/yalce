@@ -21,10 +21,9 @@ reading/hashing and typed-graph decoding still run on hits. Debug output reports
 `recompile` with the module path before source work, `stored` after publication,
 `retained` when another writer already published, and `bypass` on unsupported
 scopes or unavailable storage. A failed write is never reported as stored.
-The summary also includes `decode`; a fully warm initial graph decodes each unit
-once into session-owned working MIR. Later prompts reuse it without decoding.
-A source miss or native-object repair still resets the newly loaded batch after
-owner passes, giving two decodes. A hit in that mixed batch is also reset.
+The summary includes `decode`. Cold, warm, mixed and repaired batches decode
+each valid unit once. Later prompts reuse loaded units without decoding.
+See the [full pipeline](jit_pipeline.md) for a runnable example.
 
 ## Graph and ownership
 
@@ -39,9 +38,9 @@ invalidates dependent parents. Cold parsing consumes the same source snapshots.
 `module_cache.c` owns the persistent script/REPL session. It loads modules in dependency
 order through the existing `module_set_loader` callback. On a miss, the capture
 callback builds and encodes an import-only unit before compilation transforms it.
-Serialized bytes remain immutable; decoded MIR is a session-owned working copy.
-Owner compilation currently requires a reset from those bytes afterward. Warm
-owners skip this reset, and caller specializations have their own function copies.
+The session retains decoded definitions. Owner passes transform temporary
+copies of function bodies. Caller passes skip the imported prefix and
+specialise their own copies.
 
 `mir_codec_decode_into` borrows a destination prefix and owns its appended arena.
 Module/function references resolve by module identity and local function index;
@@ -66,10 +65,11 @@ the source graph is validated before execution. Direct imports, aliases and
 two-parent diamonds share storage and initialization.
 
 Owner objects and initializer roots are validated in an unpublished JIT, then
-loaded transactionally into the persistent host JIT before runtime effects. A corrupt pair rebuilds from source.
-A link failure discards the unpublished JIT and retries the ordinary source
-pipeline. Unsupported MIR/AST semantics also fall back; exports are never dropped
-to force acceptance. No initializer executes during decoding or linking.
+loaded into the persistent host JIT. A corrupt pair rebuilds from source.
+If linking fails, the loader can rebuild native objects from validated typed
+units and retry once before falling back to source. Unsupported semantics
+also trigger source fallback to preserve exports. No YLC initializer runs
+during decoding or linking.
 
 Bundles live under `$XDG_CACHE_HOME/ylc/modules`, otherwise
 `$HOME/.cache/ylc/modules`. `module_store.cpp` owns secure filesystem access and
@@ -101,8 +101,7 @@ from them without decoding.
 
 Module substitution now copies member entries before rewriting types and
 predicates, including nested modules. Caller substitutions leave shared definitions
-intact. MIR setup and transformation passes may mutate the session working copy;
-this is not an immutable, process-wide decoded cache.
+intact. The session shares decoded definitions across submissions.
 
 Decoded definitions, caller MIR arenas and JIT code remain alive until session
 shutdown. Old closures retain their code after redefinition and after later
@@ -132,16 +131,10 @@ object emission, test mode and dump/debug modes bypass. Arrays/Lists AST-backed 
 the existing Helpers fixture retains its source fallback. Module substitution is
 isolated, but general source-inference rollback remains outside this adapter.
 
-Discovery accepts at most 256 modules and conservatively rejects ambiguous/local
-opens, cycles, undeclared plugin text, unterminated quoted sections and import/open text in
-quoted sections, including interpolations. Comments/strings can therefore cause
-harmless bypasses. This scanner is an eligibility guard, not a second language
-parser.
-
-Warm loads decode each unit once. Cold loads and native repair retain both the
-owner-compilation graph and its reset session graph. The older standalone runner
-also refreshes dependency prefixes during capture. Reclaiming completed graphs
-remains future work; no large-library startup claim follows from these counts.
+Discovery accepts at most 256 modules. A single scan per imported snapshot
+finds `import`, `open` and `dlopen`, skipping comments and quoted text.
+Cycles, unterminated quotes, unsupported loads and dependencies inside
+interpolation can trigger source fallback.
 
 ## Validation
 

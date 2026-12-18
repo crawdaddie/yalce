@@ -1,5 +1,7 @@
 # JIT startup, object caching and lazy compilation
 
+See the [current JIT and native pipeline](jit_pipeline.md) for implementation details.
+
 Module caching is enabled by default. Eligible imports reuse typed MIR and objects;
 caller scripts and unsupported imports compile from source. Whole-script caching
 has been removed. Use `--no-cache` to disable caching and `--debug-cache` for
