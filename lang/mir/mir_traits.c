@@ -91,10 +91,24 @@ MirValueId mir_trait_impl(MirBuilder *builder, Ast *ast, MirCtx *ctx) {
     return trait_error(builder, ast, "trait implementation is not a module");
   }
 
-  // Trait methods are ordinary MIR functions in the enclosing module.
-  MirValueId body = mir_expr(builder, module->data.AST_LAMBDA.body, ctx);
+  // Trait methods are resolved through the instance, not module exports.
+  MIR_STACK_ALLOC_CTX_PUSH(methods, builder, ctx)
+  methods.export_bindings = false;
+  size_t first = builder->program->functions.len;
+  MirValueId body = mir_expr(builder, module->data.AST_LAMBDA.body, &methods);
   if (body == MIR_NO_VALUE) {
     return MIR_NO_VALUE;
+  }
+
+  // Imported callers can request a conversion after the owner has compiled.
+  for (size_t i = first; i < builder->program->functions.len; i++) {
+    MirFunction *fn = builder->program->functions.items[i];
+    for (TypeEnv *e = ast->type->data.T_MODULE.env; e; e = e->next) {
+      if (has_method_name(fn->name, e->name)) {
+        fn->metadata.trait_method = true;
+        break;
+      }
+    }
   }
 
   return mir_const_void(builder, &t_void, ast);

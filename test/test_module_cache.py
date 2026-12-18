@@ -100,9 +100,25 @@ with tempfile.TemporaryDirectory(prefix='ylc-module-cache-') as directory:
     run('copy_edit', copied_source, 'value=True', 'miss')
     run('original', DOUBLE, 'value=True', 'hit')
 
-    # Unsupported dependencies and plugins are rejected before speculative inference.
-    nested = 'import test/fixtures/module_cache/Helpers; print "fallback\\n"; ()'
-    run('nested', nested, 'fallback', 'bypass')
+    for status in ('miss', 'hit'):
+        run('filter', 'import std/Arrays; let xs = Arrays.filter (fn x -> x > 1) [|1,2,3|]; '
+            'let empty = Arrays.filter (fn x -> x > 3) [|1,2,3|]; '
+            'print `value={xs[0] * 10 + xs[1]},{array_size empty}\\n`; ()', 'value=23,0', status)
+
+    # Keep the original tail-recursive cons binding independent of Arrays.filter.
+    (root / 'Cons.ylc').write_text("""
+        let sum = fn xs n acc ->
+          match n with
+          | 0 -> acc
+          | _ -> (
+            let x::rest = xs;
+            sum rest (n - 1) (acc + x)
+          )
+        ;;
+    """)
+    for status in ('miss', 'hit'):
+        run('binding', 'import Cons; print `value={Cons.sum [1,2,3] 3 0}\\n`; ()',
+            'value=6', status)
     run('repl', INT, 'value=10', 'hit', ('-i',))
 
     blocked = root / 'blocked'

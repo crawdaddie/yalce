@@ -516,6 +516,7 @@ typedef struct {
   MirCoroOp coro_op;
   // Function-local allocations are lifetime-managed outside Perceus lowering.
   bool skip_rc_markers;
+  bool trait_method;
 } MirFnMetadata;
 
 typedef struct MirFunction {

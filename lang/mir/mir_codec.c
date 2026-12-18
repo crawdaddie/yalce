@@ -8,7 +8,7 @@
 // Every scalar is little endian; graph references precede inline definitions.
 enum {
   CODEC_MAGIC = 0x52494d59,
-  CODEC_VERSION = 2,
+  CODEC_VERSION = 3,
   CODEC_MAX_BYTES = 64 * 1024 * 1024,
   CODEC_MAX_ITEMS = 100000,
   CODEC_MAX_DEPTH = 1024,
@@ -607,7 +607,8 @@ static MirFunction *resolve_fn(Codec *c, MirUnitRef r, Type *type) {
     unsigned local = 0;
     for (size_t i = 0; c->status == MIR_UNIT_OK && i < p->functions.len; i++) {
       MirFunction *fn = p->functions.items[i];
-      if (!fn->is_extern && fn->materialization_module == owner && local++ == r.index) {
+      if (!fn->is_extern && fn->materialization_module == owner &&
+          local++ == r.index) {
         return fn;
       }
     }
@@ -628,7 +629,8 @@ static MirFunction *resolve_fn(Codec *c, MirUnitRef r, Type *type) {
     if (!fn->is_extern || !fn->name || strcmp(fn->name, r.name)) {
       continue;
     }
-    // One C symbol may accept differently typed function pointers (e.g. kernels).
+    // One C symbol may accept differently typed function pointers (e.g.
+    // kernels).
     if (types_equal(fn->type, type)) {
       return fn;
     }
@@ -879,10 +881,11 @@ static void instr_fields(Codec *c, MirInstr *v) {
         v->data.call.builtin_name) {
       MirBuiltinSymbol *b =
           ht_get(&c->decoded->program.builtins, v->data.call.builtin_name);
-      const MirExtProvider *expected = mir_ext_find(provider_name, provider_version);
-      if (!b || b->data || (provider_name
-              ? !expected || mir_ext_builtin(b) != expected
-              : b->kind != MIR_BUILTIN_SYMBOL_CORE)) {
+      const MirExtProvider *expected =
+          mir_ext_find(provider_name, provider_version);
+      if (!b || b->data ||
+          (provider_name ? !expected || mir_ext_builtin(b) != expected
+                         : b->kind != MIR_BUILTIN_SYMBOL_CORE)) {
         c->status = MIR_UNIT_UNSUPPORTED;
       }
       v->data.call.builtin = b;
@@ -907,6 +910,7 @@ static void function_fields(Codec *c, MirFunction *f) {
   GRAPH(c, f->specialization_type, NODE_TYPE);
   TAG(c, f->metadata.coro_op, MIR_CORO_OP_ZIP);
   TAG(c, f->metadata.skip_rc_markers, 1);
+  TAG(c, f->metadata.trait_method, 1);
   TAG(c, f->summary.result, MIR_RESULT_BORROWED);
   use_vec(c, &f->summary.param_uses);
   size_t n = count(c, f->params.len);
@@ -1027,9 +1031,10 @@ static void unit_fields(Codec *c, MirUnitView *v) {
     U32(c, e.id);
     ref_fields(c, &e.definition);
     ref_fields(c, &e.template_ref);
-    MirFunction *target = c->mode == CODEC_READ
-                              ? c->decoded->program.functions.items[c->decoded->function_base + i]
-                              : (MirFunction *)e.source;
+    MirFunction *target =
+        c->mode == CODEC_READ
+            ? c->decoded->program.functions.items[c->decoded->function_base + i]
+            : (MirFunction *)e.source;
     MirFunction f = *target;
     function_fields(c, &f);
     if (c->mode == CODEC_READ) {
@@ -1180,7 +1185,8 @@ static bool valid_function(const MirFunction *f) {
 
 // Every execution reference must resolve before the new unit is published.
 static bool validate_ref(Codec *c, const MirUnitView *view, MirUnitRef ref) {
-  if (c->mode != CODEC_READ || c->decoded->mode == DECODE_INSPECTION || !ref.module) {
+  if (c->mode != CODEC_READ || c->decoded->mode == DECODE_INSPECTION ||
+      !ref.module) {
     return true;
   }
   MirModuleId module = resolve_module(c, ref.module);
@@ -1201,8 +1207,8 @@ static bool validate_ref(Codec *c, const MirUnitView *view, MirUnitRef ref) {
     }
     return false;
   }
-  MirSymbol *symbol = ht_get(&c->decoded->program.modules.items[module]->exports,
-                             ref.name);
+  MirSymbol *symbol =
+      ht_get(&c->decoded->program.modules.items[module]->exports, ref.name);
   return symbol && symbol->kind == MIR_SYMBOL_GLOBAL;
 }
 
@@ -1332,7 +1338,8 @@ static MirModule *find_scope(Codec *c, MirModuleId root, const char *name) {
       continue;
     }
     MirModuleId parent = m->parent;
-    for (size_t depth = 0; parent < p->modules.len && depth < CODEC_MAX_DEPTH; depth++) {
+    for (size_t depth = 0; parent < p->modules.len && depth < CODEC_MAX_DEPTH;
+         depth++) {
       if (parent == root) {
         return m;
       }
@@ -1350,10 +1357,12 @@ static MirModule *new_scope(Codec *c, const char *name) {
   if (!m || !type) {
     return NULL;
   }
-  *m = (MirModule){.id = p->modules.len, .name = name ? name : d->view.identity,
+  *m = (MirModule){.id = p->modules.len,
+                   .name = name ? name : d->view.identity,
                    .path = name ? NULL : d->view.identity,
                    .init = d->function_base + d->view.initializer,
-                   .parent = name ? d->module_id : MIR_NO_MODULE, .type = type};
+                   .parent = name ? d->module_id : MIR_NO_MODULE,
+                   .type = type};
   *type = (Type){.kind = T_MODULE};
   ht_init_with_allocator(
       &m->exports, (ht_allocator){.alloc = arena_ht_alloc, .ctx = d->arena});
@@ -1372,7 +1381,8 @@ static void publish_module(Codec *c) {
   if (d->module_id) {
     memcpy(modules, p->modules.items, d->module_id * sizeof(*modules));
   }
-  p->modules = (MirModuleVec){.items = modules, .len = d->module_id, .cap = capacity};
+  p->modules =
+      (MirModuleVec){.items = modules, .len = d->module_id, .cap = capacity};
   MirModule *root = new_scope(c, NULL);
   if (!root) {
     return;
@@ -1381,7 +1391,8 @@ static void publish_module(Codec *c) {
   p->build_module = MIR_NO_MODULE;
 
   // Allocate namespace shells before resolving aliases and nested exports.
-  for (size_t i = 0; i < d->view.export_count && c->status == MIR_UNIT_OK; i++) {
+  for (size_t i = 0; i < d->view.export_count && c->status == MIR_UNIT_OK;
+       i++) {
     const MirUnitExport *e = &d->view.exports[i];
     if (e->target.kind == MIR_UNIT_MODULE && e->target.name &&
         !strcmp(e->target.module, d->view.identity) &&
@@ -1408,7 +1419,8 @@ static void publish_module(Codec *c) {
     }
     m->parent = parent->id;
   }
-  for (size_t i = 0; i < d->view.export_count && c->status == MIR_UNIT_OK; i++) {
+  for (size_t i = 0; i < d->view.export_count && c->status == MIR_UNIT_OK;
+       i++) {
     const MirUnitExport *e = &d->view.exports[i];
     MirModule *m = find_scope(c, d->module_id, e->scope);
     MirSymbol *s = codec_alloc(c, 1, sizeof(*s));
@@ -1429,7 +1441,8 @@ static void publish_module(Codec *c) {
     case MIR_UNIT_FUNCTION:
     case MIR_UNIT_EXTERN:
       s->kind = e->target.kind == MIR_UNIT_FUNCTION
-                    ? MIR_SYMBOL_FUNCTION : MIR_SYMBOL_EXTERN_FUNCTION;
+                    ? MIR_SYMBOL_FUNCTION
+                    : MIR_SYMBOL_EXTERN_FUNCTION;
       s->as.function = resolve_fn(c, e->target, s->type);
       break;
     case MIR_UNIT_GLOBAL:
@@ -1451,8 +1464,8 @@ static void publish_module(Codec *c) {
       break;
     }
     case MIR_UNIT_EXTENSION: {
-      const MirExtProvider *provider = mir_ext_find(e->extension.provider,
-                                                   e->extension.version);
+      const MirExtProvider *provider =
+          mir_ext_find(e->extension.provider, e->extension.version);
       if (!provider || !provider->unpack(&e->extension, d->arena, s)) {
         c->status = MIR_UNIT_UNSUPPORTED;
         return;
@@ -1580,7 +1593,8 @@ static MirUnitStatus decode(const unsigned char *bytes, size_t length,
 }
 
 MirUnitStatus mir_codec_decode_into(const unsigned char *bytes, size_t length,
-                                    const MirProgram *imports, MirDecoded **out) {
+                                    const MirProgram *imports,
+                                    MirDecoded **out) {
   return decode(bytes, length, imports, DECODE_EXECUTION, out);
 }
 

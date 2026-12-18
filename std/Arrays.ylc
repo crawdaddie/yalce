@@ -72,20 +72,19 @@ let filter = fn f a ->
 
   let res = array_fill_const (s[0]) val0;
 
-  let list_to_arr = fn l res i ->
-    match i with 
-    | 0 -> (
-      let x::rest = l;
-      res[i] := x;
-      res
-    )
-    | _ -> (
-      let x::rest = l;
-      res[i] := x;
-      list_to_arr rest res (i - 1)
+  let list_to_arr = fn l res n ->
+    match l with
+    | [] -> res
+    | x::rest -> (
+      match n with
+      | 0 -> res
+      | _ -> (
+        res[n - 1] := x;
+        list_to_arr rest res (n - 1)
+      )
     )
   ;;
-  list_to_arr (l[0]) res (s[0] - 1)
+  list_to_arr (l[0]) res (s[0])
 ;;
 
 # let list_into_arr = fn l res i ->

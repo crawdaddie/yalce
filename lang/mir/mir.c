@@ -704,6 +704,12 @@ static Type *mir_sum_constructor_by_name(Type *sum_type, const char *name,
   return NULL;
 }
 
+static bool mir_is_list_cons_pattern(Ast *pattern);
+static bool mir_lower_pattern_to_cfg(MirBuilder *builder, MirCtx *ctx,
+                                     Ast *pattern, MirValueId value,
+                                     Type *value_type, MirBlockId success_block,
+                                     MirBlockId fail_block);
+
 static bool mir_bind_pattern(MirBuilder *builder, MirCtx *ctx, Ast *pattern,
                              MirValueId value, Type *value_type) {
   if (!ctx || !pattern) {
@@ -735,6 +741,27 @@ static bool mir_bind_pattern(MirBuilder *builder, MirCtx *ctx, Ast *pattern,
     return mir_bind_pattern(builder, ctx,
                             pattern->data.AST_MATCH_GUARD_CLAUSE.test_expr,
                             value, value_type);
+  case AST_APPLICATION: {
+    if (!builder || !builder->fn || value == MIR_NO_VALUE ||
+        !mir_is_list_cons_pattern(pattern) || !is_list_type(value_type)) {
+      return false;
+    }
+
+    // A cons binding is a single-arm match with no fallback.
+    MirBlock *bound = mir_function_add_block(builder->fn, "let.cons");
+    MirBlock *failed = mir_function_add_block(builder->fn, "let.no_match");
+    if (!bound || !failed ||
+        !mir_lower_pattern_to_cfg(builder, ctx, pattern, value, value_type,
+                                  bound->id, failed->id)) {
+      mir_builder_error_at(builder, pattern, "cannot lower list binding");
+      return false;
+    }
+
+    mir_builder_position_at_end(builder, failed);
+    mir_builder_set_unreachable(builder);
+    mir_builder_position_at_end(builder, bound);
+    return true;
+  }
   case AST_TUPLE:
     if (!builder || value == MIR_NO_VALUE) {
       return false;
@@ -6301,6 +6328,22 @@ static MirFunction *mir_build_module_init_fn(MirBuilder *parent_builder,
     return NULL;
   }
 
+  // Type declarations emit no instructions, but cached imports need their schemes.
+  if (module->type && module->type->kind == T_MODULE) {
+    for (TypeEnv *e = module->type->data.T_MODULE.env; e; e = e->next) {
+      if ((e->md.type != BT_TYPE_DECL && e->md.type != BT_TYPE_CONSTRUCTOR) ||
+          ht_get(&module->exports, e->name)) {
+        continue;
+      }
+
+      MirSymbol *type = mir_symbol_new(init_fn->arena, MIR_SYMBOL_TYPE, e->type,
+                                       module_ast, module->id);
+      if (!mir_module_bind_symbol(init_builder.program, module->id, e->name, type)) {
+        return NULL;
+      }
+    }
+  }
+
   if (init_builder.block && init_builder.block->term.kind == MIR_TERM_NONE) {
     mir_builder_set_return(&init_builder,
                            mir_const_void(&init_builder, &t_void, module_ast));
@@ -7487,11 +7530,6 @@ static MirValueId mir_eq_for_type(MirBuilder *builder, Ast *origin, Type *type,
     return MIR_NO_VALUE;
   }
 }
-
-static bool mir_lower_pattern_to_cfg(MirBuilder *builder, MirCtx *ctx,
-                                     Ast *pattern, MirValueId value,
-                                     Type *value_type, MirBlockId success_block,
-                                     MirBlockId fail_block);
 
 static bool mir_lower_tuple_pattern_to_cfg(MirBuilder *builder, MirCtx *ctx,
                                            Ast *pattern, MirValueId value,

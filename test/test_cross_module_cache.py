@@ -144,10 +144,27 @@ with tempfile.TemporaryDirectory(prefix='ylc-cross-module-') as directory:
                  {}, ('leaf-init', 'value=42'))
     assert 'unsupported import graph' in result.stderr, result.stderr
 
-    # Unsupported AST-backed module exports retain the source fallback.
-    result = run('unsupported', 'import test/fixtures/module_cache/Helpers; '
-                 'print "fallback\\n"; ()', {}, ('helpers initialized', 'fallback'))
-    assert 'module-cache bypass' in result.stderr, result.stderr
+    # Arrays must not force the entire import graph back to source.
+    for status in ('miss', 'hit'):
+        run('nested_' + status, 'import test/fixtures/module_cache/Helpers; '
+            'print "ready\\n"; ()', {'/Helpers.ylc': status, '/std/Arrays.ylc': status},
+            ('helpers initialized', 'ready'))
+
+    # From methods belong to the trait, outside the module's public bindings.
+    for status in ('miss', 'hit'):
+        run('patterns_' + status, 'open Patterns; let ctx = PatternCtx 100. 1. 0. []; print "ready\\n"; ()',
+            {'/Patterns.ylc': status}, ('ready',))
+
+    (root / 'Wrapped.ylc').write_text("""
+        type Wrapped = | Wrap of Int;
+        let read = fn value: (Wrapped) -> match value with | Wrap n -> n;;
+        let Wrapped : From = module () ->
+          let from_int = fn n: (Int) -> Wrap n;;
+        ;
+    """)
+    for status in ('miss', 'hit'):
+        run('from_' + status, 'open Wrapped; print `value={read 7 == 7}\\n`; ()',
+            {'/Wrapped.ylc': status})
 
     # The normal debug flag enables imported-module diagnostics without an env var.
     flag_env = dict(env, XDG_CACHE_HOME=str(root / 'flag-cache'))

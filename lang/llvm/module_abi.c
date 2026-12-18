@@ -189,7 +189,8 @@ const char *mir_native_symbol(const MirNative *n, MirUnitRef ref) {
 
 static bool exported_fn(const MirUnitView *v, size_t index) {
   // Later modules may reuse already materialized generic demands.
-  if (index == v->initializer || v->functions[index].source->specialization_of) {
+  if (index == v->initializer || v->functions[index].source->specialization_of ||
+      v->functions[index].source->metadata.trait_method) {
     return true;
   }
   for (size_t i = 0; i < v->export_count; i++) {
