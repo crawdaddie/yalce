@@ -18,6 +18,8 @@ int stereo_init(void) {
 
 int stereo_check(NodeRef node, double left, double right) {
   const int frames = 32;
+  assert(node && node->block_perform && node->frame_perform);
+  node->frame_perform = NULL;
   NodeRef buffer = render_to_buf(frames, node);
   assert(buffer && buffer->output.layout == 2);
   for (int i = 0; i < frames; i++) {
@@ -71,6 +73,7 @@ stereo_check (stereo_scale 2. 3.) 6. 6.;
             ROOT / 'build/ylc', level, '--dump-ir', '--verify-ir', '--base', ROOT, source,
         ], cwd=ROOT, text=True, capture_output=True, timeout=60)
         assert result.returncode == 0, result.stdout + result.stderr
+        assert 'call double @ylc_read_inlet_node_lane_i32(' not in result.stderr, level
         # A standalone synth should only JIT the DSP it uses.
         assert '@ylc_audio_pitchshift_kernel(' not in result.stderr, level
     print('Nested stereo channel arithmetic, broadcast, and filtering passed')

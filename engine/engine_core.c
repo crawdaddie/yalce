@@ -526,13 +526,6 @@ static void zero_output(double *out, int nframes, int layout) {
   }
 }
 
-static void *node_state(Node *node) {
-  if (!node) {
-    return NULL;
-  }
-  return node->state_ptr ? node->state_ptr : (void *)(node + 1);
-}
-
 static Node *node_alloc(int state_size, int layout, int size,
                         const char *meta) {
   if (layout <= 0) {
@@ -626,7 +619,8 @@ static int render_plan_add_node(AudioRenderPlan *plan, Node *node) {
     }
   }
 
-  if (!node->frame_perform && !node->write_to_output && !node->bus) {
+  if (!node->block_perform && !node->frame_perform &&
+      !node->write_to_output && !node->bus) {
     return 1;
   }
 
@@ -684,7 +678,9 @@ static void render_plan_execute_op(Ctx *ctx, AudioRenderOp *op, int frame_count,
     return;
   }
 
-  if (node->frame_perform) {
+  if (node->block_perform) {
+    node->block_perform(node, op->state, op->inputs, frame_offset, frame_count, spf);
+  } else if (node->frame_perform) {
     for (int frame = frame_offset; frame < frame_count; frame++) {
       node->frame_perform(node, op->state, op->inputs, frame, spf);
     }
@@ -743,15 +739,7 @@ double ylc_read_inlet_node(void *node_raw, int64_t frame) {
 }
 
 double ylc_read_inlet_node_lane_i32(void *node_raw, int frame, int lane) {
-  Node *node = (Node *)node_raw;
-  if (!node || !node->output.buf || frame < 0 || frame >= node->output.size ||
-      lane < 0) {
-    return 0.0;
-  }
-
-  int layout = node->output.layout > 0 ? node->output.layout : 1;
-  int source_lane = lane < layout ? lane : 0;
-  return node->output.buf[(size_t)frame * (size_t)layout + source_lane];
+  return node_read_lane(node_raw, frame, lane);
 }
 
 static const ylc_node_allocator_t *ylc_current_node_allocator = NULL;
@@ -1290,6 +1278,8 @@ typedef struct SfBuffer {
   struct SfBuffer *next;
 } SfBuffer;
 
+_Static_assert(offsetof(SfBuffer, view) == 0, "sf_buffer_view requires a prefix");
+
 static SfBuffer *sf_buffers;
 static int sf_buffer_next;
 
@@ -1490,8 +1480,7 @@ bool sf_ref_valid(void *raw) {
 }
 
 const SfBufferView *sf_ref_view(void *raw) {
-  SfBuffer *buffer = raw;
-  return buffer ? &buffer->view : NULL;
+  return sf_buffer_view(raw);
 }
 
 _DoubleArray sf_buffer_data(void *raw_buffer) {

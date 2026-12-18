@@ -34,8 +34,12 @@ int cache_audio_check(NodeRef node, double left, double right) {
   return 0;
 }
 int cache_audio_state(NodeRef first, NodeRef second) {
-  const int frames = 32;
-  assert(first != second);
+  // Compare a delayed start and a short final block against frame dispatch.
+  const int frames = BUF_SIZE + 17;
+  assert(first != second && first->block_perform && second->frame_perform);
+  first->frame_perform = NULL;
+  second->block_perform = NULL;
+  first->frame_offset = second->frame_offset = 7;
   NodeRef a = render_to_buf(frames, first);
   NodeRef b = render_to_buf(frames, second);
   assert(a && b && a->output.layout == 1 && b->output.layout == 1);
@@ -183,7 +187,7 @@ cache_audio_interactive ();
             assert index >= 0, 'Missing synth descriptor'
             offset = index + len(provider)
             version, words, strings, functions = struct.unpack_from('<IIII', blob, offset)
-            if version == 1 and words >= 4 and strings >= 1 and functions == 4:
+            if version == 2 and words >= 4 and strings >= 1 and functions == 5:
                 break
             cursor = offset
         field = offset if corruption == 'version' else offset + 7 * 4

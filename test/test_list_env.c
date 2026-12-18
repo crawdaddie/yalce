@@ -4,11 +4,6 @@
 #include <math.h>
 #include <stdio.h>
 
-const SfBufferView *sf_ref_view(void *buffer) {
-  (void)buffer;
-  return NULL;
-}
-
 static void check_snapshot(void) {
   ListEnvNode tail = {{1.0, 1.0, 0.0}, NULL};
   ListEnvNode head = {{0.0, 0.0, 0.0}, &tail};

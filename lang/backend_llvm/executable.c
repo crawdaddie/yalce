@@ -3,6 +3,7 @@
 #include "ht.h"
 #include "input.h"
 #include "mir/mir_core.h"
+#include <llvm-c/BitWriter.h>
 #include <llvm-c/Core.h>
 #include <errno.h>
 #include <stdio.h>
@@ -67,9 +68,24 @@ static int link_executable(const char *object, const char *output, ht *libraries
   if (!compiler || !*compiler) {
     compiler = "cc";
   }
+  const char *archive = ylc_config.lto ? YLC_LTO_ARCHIVE : YLC_RUNTIME_ARCHIVE;
+  if (ylc_config.lto) {
+    compiler = YLC_LLVM_BIN "/clang";
+    if (access(archive, R_OK)) {
+      fprintf(stderr, "Cannot read %s. Run make runtime-lto\n", archive);
+      return EXIT_FAILURE;
+    }
+    if (access(compiler, X_OK) || access(YLC_LLVM_BIN "/ld.lld", X_OK)) {
+      fprintf(stderr, "Install Clang and LLD in %s for --lto\n", YLC_LLVM_BIN);
+      return EXIT_FAILURE;
+    }
+  }
+
   // Scan twice: runtime and user libraries may reference each other.
-  const char *prefix[] = {compiler, object, YLC_RUNTIME_ARCHIVE};
-  const char *suffix[] = {YLC_RUNTIME_ARCHIVE, "-lm",
+  const char *prefix[] = {compiler, object, archive};
+  const char *lto_flags[] = {"-flto=full", "-fuse-ld=lld", "-B" YLC_LLVM_BIN,
+                             ylc_config.link_opt ? ylc_config.link_opt : "-O3"};
+  const char *suffix[] = {archive, "-lm",
 #ifndef __APPLE__
                           "-ldl",
 #endif
@@ -82,12 +98,18 @@ static int link_executable(const char *object, const char *output, ht *libraries
   // Each library supplies its path and a runtime search directory for its SONAME.
   enum { LIB_ARGS = 5, HOST_ARGS = 2 };
   size_t extra = LIB_ARGS * ht_length(libraries) + HOST_ARGS;
-  char **args = malloc(sizeof(prefix) + bytes + sizeof(suffix) + extra * sizeof(char *));
+  size_t flags = ylc_config.lto ? sizeof(lto_flags) : 0;
+  char **args = malloc(sizeof(prefix) + flags + bytes + sizeof(suffix) +
+                       extra * sizeof(char *));
   if (!args) {
     return EXIT_FAILURE;
   }
   memcpy(args, prefix, sizeof(prefix));
   char **libs = args + sizeof(prefix) / sizeof(*prefix);
+  if (flags) {
+    memcpy(libs, lto_flags, flags);
+    libs += flags / sizeof(*libs);
+  }
   if (count) {
     memcpy(libs, ylc_config.link_args, bytes);
   }
@@ -183,15 +205,24 @@ int emit_executable(LLVMTargetMachineRef target, LLVMModuleRef module,
   }
   close(fd);
   add_main(module);
-  char *error = NULL;
-  int result = LLVMTargetMachineEmitToFile(target, module, object,
-                                          LLVMObjectFile, &error);
-  if (result) {
-    fprintf(stderr, "Cannot emit executable object: %s\n", error);
+  int result;
+  if (ylc_config.lto) {
+    result = LLVMWriteBitcodeToFile(module, object);
+    if (result) {
+      fprintf(stderr, "Cannot write executable bitcode to %s\n", object);
+    }
   } else {
+    char *error = NULL;
+    result = LLVMTargetMachineEmitToFile(target, module, object,
+                                         LLVMObjectFile, &error);
+    if (result) {
+      fprintf(stderr, "Cannot emit executable object: %s\n", error);
+    }
+    LLVMDisposeMessage(error);
+  }
+  if (!result) {
     result = link_module(module, object, output);
   }
-  LLVMDisposeMessage(error);
   if (!result && rename(output, path) != 0) {
     perror("Cannot publish executable");
     result = EXIT_FAILURE;

@@ -9,8 +9,50 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+// Link node access into each voice so LLVM can inline it in JIT and native code.
+__attribute__((always_inline))
+double ylc_read_inlet_node_lane_i32(void *node, int frame, int lane) {
+  return node_read_lane(node, frame, lane);
+}
+
+__attribute__((always_inline))
+void *ylc_get_output_buf(void *node) {
+  return ((Node *)node)->output.buf;
+}
+
+__attribute__((always_inline))
+void *ylc_audio_node_inline_state(void *node) {
+  return node_state(node);
+}
+
+void ylc_audio_set_callbacks(Node *node, node_state_init_func_t init,
+                             block_perform_func_t block) {
+  if (node) {
+    node->state_init = init;
+    node->block_perform = block;
+  }
+}
+
+// Specialize the loop with the voice's constant frame function before inlining.
+__attribute__((always_inline))
+void ylc_audio_render_block(frame_perform_func_t perform, void *node,
+                            void *state, void *inputs, int begin, int end,
+                            double spf) {
+  for (int frame = begin; frame < end; frame++) {
+    perform(node, state, inputs, frame, spf);
+  }
+}
+
 static inline double audio_jit_wrap_index(double index, double size) {
+  if (index >= 0. && index < size) {
+    return index;
+  }
   return index - floor(index / size) * size;
+}
+
+// Keep fmod's signed remainder for reverse and multi-cycle steps.
+static inline double phase_remainder(double phase) {
+  return fabs(phase) < 1. ? phase : fmod(phase, 1.);
 }
 
 static inline double *audio_jit_array_data(int32_t offset, double *data) {
@@ -496,7 +538,7 @@ ylc_audio_sin_osc_kernel(SinOscState *state, double spf, double freq) {
   double b = sin_table[(index + 1) & table_mask];
 
   double sample = (1.0 - frac) * a + (frac * b);
-  state->phase = fmod(state->phase + freq * spf, 1.0);
+  state->phase = phase_remainder(state->phase + freq * spf);
 
   return sample;
 }
@@ -560,7 +602,7 @@ ylc_audio_sq_osc_kernel(SqOscState *state, double spf, double freq) {
   double b = sq_table[(index + 1) & table_mask];
 
   double sample = (1.0 - frac) * a + (frac * b);
-  state->phase = fmod(state->phase + freq * spf, 1.0);
+  state->phase = phase_remainder(state->phase + freq * spf);
   return sample;
 }
 
@@ -580,7 +622,7 @@ ylc_audio_saw_osc_kernel(SawOscState *state, double spf, double freq) {
   double b = saw_table[(index + 1) & table_mask];
 
   double sample = (1.0 - frac) * a + (frac * b);
-  state->phase = fmod(state->phase + freq * spf, 1.0);
+  state->phase = phase_remainder(state->phase + freq * spf);
   return sample;
 }
 
@@ -668,7 +710,7 @@ ylc_audio_pm_osc_kernel(PmOscState *state, double spf, double mod_index,
 __attribute__((always_inline)) double
 ylc_audio_phasor_kernel(PhasorState *state, double spf, double freq) {
   double phase = state->phase;
-  state->phase = fmod(state->phase + freq * spf, 1.0);
+  state->phase = phase_remainder(state->phase + freq * spf);
   return phase;
 }
 
@@ -765,7 +807,7 @@ __attribute__((always_inline)) double
 ylc_audio_phasor_retrig_kernel(PhasorState *state, double spf, double freq,
                                double trig) {
   double phase = state->phase;
-  state->phase = fmod(state->phase + freq * spf, 1.0);
+  state->phase = phase_remainder(state->phase + freq * spf);
   if (trig) {
     state->phase = 0.;
   }
@@ -789,7 +831,7 @@ ylc_audio_trig_kernel(TrigState *state, double spf, double freq) {
   double wrapped = step >= 0.0 ? advanced >= 1.0 : advanced < 0.0;
   double out = (!state->initialized || wrapped) ? 1.0 : 0.0;
 
-  state->phase = advanced - floor(advanced);
+  state->phase = audio_jit_wrap_index(advanced, 1.);
   state->initialized = 1;
   return out;
 }
@@ -803,7 +845,7 @@ ylc_audio_trig_retrig_kernel(TrigState *state, double spf, double freq,
   double wrapped = step >= 0.0 ? advanced >= 1.0 : advanced < 0.0;
   double out = (!state->initialized || wrapped) ? 1.0 : 0.0;
 
-  state->phase = advanced - floor(advanced);
+  state->phase = audio_jit_wrap_index(advanced, 1.);
   if (retrig) {
     state->phase = 0.;
     out = 1.;
@@ -849,9 +891,8 @@ static inline double audio_jit_tabread_core(int32_t size, int32_t offset,
     wrapped = 0.0;
   }
 
-  double i0_f = floor(wrapped);
-  int32_t i0 = (int32_t)i0_f;
-  double frac = wrapped - i0_f;
+  int32_t i0 = (int32_t)wrapped;
+  double frac = wrapped - i0;
   int32_t i1 = i0 + 1;
   if (i1 >= len) {
     i1 = 0;
@@ -887,7 +928,7 @@ ylc_audio_bufplay_kernel(BufplayState *state, double spf, int32_t size,
   double phase = rising ? start_pos : state->phase;
 
   double sample = audio_jit_tabread_core(size, offset, buf, phase, 1);
-  double next_phase = fmod(phase + rate / (double)size, 1.0);
+  double next_phase = phase_remainder(phase + rate / (double)size);
   if (next_phase < 0.0) {
     next_phase += 1.0;
   }
@@ -901,7 +942,7 @@ ylc_audio_bufplay_kernel(BufplayState *state, double spf, int32_t size,
 __attribute__((always_inline)) double
 sf_play_kernel(BufplayState *state, double spf, void *buffer, double rate,
                double start, double trigger, int32_t output_channel) {
-  const SfBufferView *view = sf_ref_view(buffer);
+  const SfBufferView *view = sf_buffer_view(buffer);
   if (!view || view->frames <= 0 || view->channels < 1 ||
       view->channels > SF_PLAY_CHANNELS) {
     return 0.0;
@@ -910,8 +951,8 @@ sf_play_kernel(BufplayState *state, double spf, void *buffer, double rate,
   double phase =
       audio_jit_rising_edge(trigger, state->prev_trig) ? start : state->phase;
   double position = audio_jit_wrap_index(phase * view->frames, view->frames);
-  int first = (int)floor(position);
-  int second = (first + 1) % view->frames;
+  int first = (int)position;
+  int second = first + 1 == view->frames ? 0 : first + 1;
   double sample = 0.0;
   /* Mix for SF.play; select one channel for each SF.play2 output lane. */
   int first_channel =
@@ -935,7 +976,7 @@ __attribute__((always_inline)) double sf_play_loop_kernel(
     BufplayState *state, double spf, void *buffer, double rate, double start,
     double loop_start, double loop_duration, double trigger,
     int32_t output_channel) {
-  const SfBufferView *view = sf_ref_view(buffer);
+  const SfBufferView *view = sf_buffer_view(buffer);
   if (!state || !view || view->frames <= 0 || view->channels < 1 ||
       view->channels > SF_PLAY_CHANNELS || view->samplerate <= 0 ||
       !isfinite(rate) ||
@@ -961,8 +1002,8 @@ __attribute__((always_inline)) double sf_play_loop_kernel(
   }
 
   double position = audio_jit_wrap_index(phase * view->frames, view->frames);
-  int first = (int)floor(position);
-  int second = (first + 1) % view->frames;
+  int first = (int)position;
+  int second = first + 1 == view->frames ? 0 : first + 1;
   double second_phase = (first + 1.) / view->frames;
   if (phase >= first_phase && second_phase >= end_phase) {
     second = (int)floor(first_phase * view->frames) % view->frames;
@@ -1003,7 +1044,7 @@ ylc_audio_mbufplay_kernel(BufplayState *state, double spf, int32_t channels,
   int rising = audio_jit_rising_edge(trig, state->prev_trig);
   double phase = rising ? start_pos : state->phase;
   double frame = audio_jit_wrap_index(phase * (double)frames, (double)frames);
-  int32_t frame0 = (int32_t)floor(frame);
+  int32_t frame0 = (int32_t)frame;
   int32_t frame1 = frame0 + 1;
   if (frame1 >= frames) {
     frame1 = 0;
@@ -1015,7 +1056,7 @@ ylc_audio_mbufplay_kernel(BufplayState *state, double spf, int32_t channels,
   double sample1 = base[frame1 * channels + channel];
   double sample = audio_jit_lerp(sample0, sample1, frac);
 
-  double next_phase = fmod(phase + rate / (double)frames, 1.0);
+  double next_phase = phase_remainder(phase + rate / (double)frames);
   if (next_phase < 0.0) {
     next_phase += 1.0;
   }
@@ -1428,28 +1469,7 @@ audio_jit_grain_state_arrays(GrainOscState *state, int32_t max_grains) {
 
 static inline double audio_jit_read_linear(double *data, int32_t size,
                                            double sample_index) {
-  if (!data || size <= 0 || !isfinite(sample_index)) {
-    return 0.0;
-  }
-
-  double len_f = (double)size;
-  double wrapped = audio_jit_wrap_index(sample_index, len_f);
-  if (wrapped < 0.0) {
-    wrapped += len_f;
-  }
-  if (wrapped >= len_f) {
-    wrapped = 0.0;
-  }
-
-  double i0_f = floor(wrapped);
-  int32_t i0 = (int32_t)i0_f;
-  double frac = wrapped - i0_f;
-  int32_t i1 = i0 + 1;
-  if (i1 >= size) {
-    i1 = 0;
-  }
-
-  return audio_jit_lerp(data[i0], data[i1], frac);
+  return audio_jit_tabread_core(size, 0, data, sample_index, 0);
 }
 
 static inline double audio_jit_table_read_clamped(double pos, int32_t tabsize,
@@ -1651,8 +1671,13 @@ __attribute__((always_inline)) double ylc_audio_decay_kernel(DecayState *state,
                                                              double trig) {
   double current =
       audio_jit_rising_edge(trig, state->prev_trig) ? 1.0 : state->value;
-  double multiplier = decay_time > 0.0 ? exp(-spf / decay_time) : 0.0;
-  state->value = current * multiplier;
+  // Recompute on modulation or sample-rate changes.
+  if (decay_time != state->decay_time || spf != state->spf) {
+    state->multiplier = decay_time > 0.0 ? exp(-spf / decay_time) : 0.0;
+    state->decay_time = decay_time;
+    state->spf = spf;
+  }
+  state->value = current * state->multiplier;
   state->prev_trig = trig;
   return current;
 }

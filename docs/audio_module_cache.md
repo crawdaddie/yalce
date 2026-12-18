@@ -4,7 +4,7 @@ Imported audio libraries use the ordinary typed-MIR/native-object bundle.
 `DSP.ylc` declares its compiler plugin with:
 
 ```ylc
-# module-cache-plugin audio_jit v1
+# module-cache-plugin audio_jit v2
 let _ = dlopen "./libaudio_jit.so";
 ```
 
@@ -28,9 +28,13 @@ compilation, before linking/publication.
 The core extension registry binds a provider name and schema version. Audio owns
 its synth schema; core encodes bounded words, strings and symbolic function
 references. The descriptor preserves parameter names/kinds, signal mapping,
-resource offsets, state size, output lanes, constructor, initializer, kernel and
-frame adapter. Metadata IDs are regenerated. Handler addresses, ASTs and live
-nodes are never serialized. Captured ASTs reject the unit.
+resource offsets, state size, output lanes, constructor, initializer, kernel, frame
+adapter and block adapter. Metadata IDs are regenerated. Handler addresses,
+ASTs and live nodes are never serialized. Captured ASTs reject the unit.
+
+Rebuild native hosts with the v2 engine. The optional block callback changes
+`sizeof(Node)` and the offset of inline state. The engine passes a half-open
+frame range to the callback and falls back to frame dispatch when absent.
 
 Inline namespaces, qualified globals and operator names remain inside their
 owning file bundle. Reexports preserve those namespaces and shared storage.

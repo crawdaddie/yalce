@@ -2,10 +2,6 @@
 #include <assert.h>
 #include <math.h>
 
-const SfBufferView *sf_ref_view(void *buffer) {
-  return buffer;
-}
-
 #include "libs/audio_jit/osc_kernels.c"
 
 static void assert_sample(double actual, double expected) {
@@ -67,7 +63,18 @@ static void test_duration_uses_sample_rate(void) {
   assert_sample(play(&state, &view, 1., 0.25, 0.25, 0.5, 0.), 4.);
 }
 
+static void test_fractional_wrap(void) {
+  double samples[] = {0., 2., 4., 6.};
+  SfBufferView view = {samples, 4, 1, 8};
+  BufplayState state = {0};
+  assert_sample(play(&state, &view, -0.5, 0., 0., 0.5, 1.), 0.);
+  assert_sample(play(&state, &view, -0.5, 0., 0., 0.5, 0.), 3.);
+  assert_sample(audio_jit_read_linear(samples, 4, -0.5), 3.);
+  assert_sample(audio_jit_read_linear(samples, 4, 8.5), 1.);
+}
+
 int main(void) {
+  test_fractional_wrap();
   test_forward_loop();
   test_reverse_loop();
   test_points_are_clamped();

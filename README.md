@@ -61,6 +61,20 @@ absolute library search paths. Keep the shared libraries available at runtime.
 For additional objects or linker flags, use `ylc --exe app.ylc --link -Llib -lfoo`.
 Output targets the compiler's host.
 
+### Full link-time optimization (Linux)
+
+```bash
+make -j4 runtime-lto
+build/ylc --exe --lto -O3 -o app script.ylc
+```
+
+Install Clang, LLD and llvm-ar alongside the selected LLVM 21 tools
+(`llvm-config --bindir`). Rebuild `runtime-lto` after runtime changes.
+`--lto` requires `--exe` and uses that Clang and LLD instead of `CC`.
+`-O0` through `-O3` select the script and link optimization level (default
+`-O3`). The linker optimizes script and runtime bitcode together. Engine,
+GUI and editor libraries remain dynamic.
+
 ## Examples
 
 ### Fibonacci with pattern matching

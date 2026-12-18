@@ -83,6 +83,10 @@ endif
 
 CFLAGS += -DYLC_RUNTIME_ARCHIVE=\"$(abspath $(BUILD_DIR)/libylc_runtime.a)\"
 
+LLVM_BIN := $(shell $(LLVM_CONFIG) --bindir)
+LTO_ARCHIVE := $(BUILD_DIR)/libylc_runtime_lto.a
+CFLAGS += -DYLC_LLVM_BIN=\"$(LLVM_BIN)\" -DYLC_LTO_ARCHIVE=\"$(abspath $(LTO_ARCHIVE))\"
+
 LANG_CC := $(CC) $(CFLAGS)
 LANG_CC += -g
 LANG_CC += -Wall
@@ -104,7 +108,7 @@ endif
 
 LANG_CC += -DLLVM_BACKEND
 LANG_LD_FLAGS += -L`$(LLVM_CONFIG) --libdir`
-LANG_LD_FLAGS += `$(LLVM_CONFIG) --libs --cflags --ldflags core linker bitreader analysis executionengine mcjit interpreter native`
+LANG_LD_FLAGS += `$(LLVM_CONFIG) --libs --cflags --ldflags core linker bitreader bitwriter analysis executionengine mcjit interpreter native`
 
 ifeq ($(ASAN),1)
     LANG_LD_FLAGS += -fsanitize=address
@@ -240,6 +244,23 @@ $(MIR_OPERAND_METADATA_TEST_OBJ): $(MIR_OPERAND_METADATA_TEST_SRC) $(LANG_HEADER
 # Native scripts link only runtime code; LLVM remains a compiler dependency.
 $(BUILD_DIR)/libylc_runtime.a: $(BUILD_DIR)/runtime/ylc_stdlib.o $(BUILD_DIR)/runtime/cor.o $(BUILD_DIR)/common.o $(PERSIST_OBJ) audio_jit
 	$(AR) rcs $@ $(filter %.o,$^) libs/audio_jit/build/frame_runtime.o
+
+# Keep bitcode separate so ordinary builds need no LTO tools.
+LTO_SRCS := lang/runtime/ylc_stdlib.c lang/runtime/cor.c lang/common.c $(PERSIST_SRC) libs/audio_jit/audio_jit.c
+LTO_OBJS := $(LTO_SRCS:%.c=$(BUILD_DIR)/lto/%.o)
+
+.PHONY: runtime-lto
+runtime-lto: $(LTO_ARCHIVE)
+
+$(LTO_ARCHIVE): $(LTO_OBJS)
+	$(LLVM_BIN)/llvm-ar rcs $@ $^
+
+$(BUILD_DIR)/lto/libs/audio_jit/audio_jit.o: CFLAGS += -Iengine -O3 -DYLC_AUDIO_RUNTIME_ONLY
+$(LTO_OBJS): $(BUILD_DIR)/lto/%.o: %.c $(YACC_OUTPUT) $(LEX_OUTPUT) | $(BUILD_DIR)
+	mkdir -p $(@D)
+	$(LLVM_BIN)/clang $(CFLAGS) -DLLVM_BACKEND -fPIC -flto=full -MMD -MP -c $< -o $@
+
+-include $(LTO_OBJS:.o=.d)
 
 $(BUILD_DIR)/ylc: $(LANG_OBJS) | $(BUILD_DIR)/libylc_runtime.a gui
 	$(LANG_CXX) -o $@ $(LANG_OBJS) $(LANG_LD_FLAGS)

@@ -8,6 +8,8 @@
 
 typedef void (*frame_perform_func_t)(void *ptr, void *state, void *inputs,
                                      int frame, double spf);
+typedef void (*block_perform_func_t)(void *node, void *state, void *inputs,
+                                     int begin, int end, double spf);
 typedef void (*node_state_init_func_t)(void *state);
 
 // Buffer / Signal information
@@ -43,11 +45,30 @@ typedef struct Node {
   struct Node *mix_head;  // Mix bus: head of summed source nodes (this node is
                           // a mix bus when non-NULL)
   struct Node *mix_next;  // Mix bus: link to the next source in the bus's list
+  block_perform_func_t block_perform; // Optional, renders [begin, end).
 } Node;
 
 typedef Node *NodeRef;
 typedef Signal *SignalRef;
 typedef Node *Synth;
+
+static inline void *node_state(Node *node) {
+  if (!node) {
+    return NULL;
+  }
+  return node->state_ptr ? node->state_ptr : (void *)(node + 1);
+}
+
+static inline double node_read_lane(const Node *node, int frame, int lane) {
+  if (!node || !node->output.buf || frame < 0 || frame >= node->output.size ||
+      lane < 0) {
+    return 0.0;
+  }
+
+  int layout = node->output.layout > 0 ? node->output.layout : 1;
+  int source_lane = lane < layout ? lane : 0;
+  return node->output.buf[(size_t)frame * (size_t)layout + source_lane];
+}
 
 static inline void **node_buf_slot(NodeRef node, int param) {
   if (!node || !node->state_ptr || param < 0 || param >= MAX_INPUTS ||
