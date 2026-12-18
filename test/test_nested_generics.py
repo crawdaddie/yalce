@@ -1,4 +1,4 @@
-"""Exercise script -> helper -> stdlib before adding module artifact reuse."""
+"""Unsupported generic module exports retain source compilation semantics."""
 import os
 from pathlib import Path
 import subprocess
@@ -11,10 +11,9 @@ EXPECTED = ['helpers initialized', 'math=True', 'choose=True',
             'array=True', 'list=True', 'caller=True']
 
 with tempfile.TemporaryDirectory(prefix='ylc-nested-generics-') as directory:
-    # Callers share a cache; each still has its own whole-script object.
+    # These AST-backed exports fall back to source on every run.
     for name in ('integers', 'doubles', 'conversion'):
-        for flags, events in ((['--no-cache'], []), (['--debug-cache'], ['miss', 'stored']),
-                              (['--debug-cache'], ['hit'])):
+        for flags in (['--no-cache'], ['--debug-cache'], ['--debug-cache']):
             result = subprocess.run(
                 [str(ROOT / 'build/ylc'), *flags, '--base', str(ROOT),
                  str(FIXTURES / f'{name}.ylc')],
@@ -23,8 +22,7 @@ with tempfile.TemporaryDirectory(prefix='ylc-nested-generics-') as directory:
             output = result.stdout + result.stderr
             assert result.returncode == 0, output
             assert result.stdout.splitlines() == EXPECTED, output
-            actual = [line.split()[1] for line in result.stderr.splitlines()
-                      if line.startswith('cache ')]
-            assert actual == events, output
+            assert not any(line.startswith('cache ') for line in result.stderr.splitlines()), output
+            assert not (Path(directory) / 'ylc/jit').exists()
 
-print('Nested generic imports passed; independent module reuse remains untested')
+print('Nested generic source fallback passed')

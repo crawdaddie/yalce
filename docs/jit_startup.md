@@ -1,11 +1,12 @@
 # JIT startup, object caching and lazy compilation
 
-Caching is enabled by default. Eligible imports reuse typed MIR and objects;
-other standalone or initial interactive scripts can reuse whole-script objects.
-Use `--no-cache` to disable both, and `--debug-cache` for cache diagnostics.
-Prompt imports reuse module bundles. Prompt-demanded specializations stay in
-session memory; they are not written to the whole-script cache. See
-[interactive lifetime](module_loader.md#interactive-lifetime). Remaining work follows below.
+Module caching is enabled by default. Eligible imports reuse typed MIR and objects;
+caller scripts and unsupported imports compile from source. Whole-script caching
+has been removed. Use `--no-cache` to disable caching and `--debug-cache` for
+diagnostics. Prompt-demanded specializations stay in session memory. See
+[interactive lifetime](module_loader.md#interactive-lifetime).
+
+The measurements and whole-script cache proposal below describe the earlier design.
 
 Keep `-O3` and start with a disk cache for a single script. Cache
 the native object ORC produces for the entire compilation unit, including
@@ -164,8 +165,6 @@ captured environments across [REPL transactions](repl_jit_transactions.md).
 - Before enabling lazy compilation, test callbacks, recursive functions,
   closure drops and unloaded commands. Check audio deadlines during first use.
 
-Whole-script diagnostics identify both source and object:
-`cache hit caller.ylc: /…/ylc/jit/<key>.o`. These events describe the caller's
-whole-script artifact; `module-cache hit <module-path>` identifies an independent
-imported-module bundle. Audio modules now use the latter when their declared
+`module-cache hit <module-path>` identifies an independent imported-module bundle.
+Audio modules use these bundles when their declared
 plugin and typed interface are supported; see [audio bundles](audio_module_cache.md).

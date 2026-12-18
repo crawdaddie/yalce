@@ -4,7 +4,8 @@
 
 typedef struct ModuleGraph ModuleGraph;
 // Snapshot and validate all imports before inference can register plugin effects.
-ModuleGraph *module_graph_create(const char *source, const char *settings);
+ModuleGraph *module_graph_create(const Ast *entry, const char *settings,
+                                 const char **reason);
 bool module_graph_valid(const ModuleGraph *graph);
 void module_graph_free(ModuleGraph *graph);
 size_t module_graph_count(const ModuleGraph *graph);

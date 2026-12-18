@@ -1,0 +1,10 @@
+print "helper: before Math\n";
+import std/Math;
+print "helper: initialized\n";
+
+# This Double specialization belongs to Helpers' object.
+let unit = fn value: (Double) -> Math.clamp 0. 1. value;;
+let pi = Math.PI;
+
+# Each caller chooses its own element type.
+let choose = fn values -> Math.array_choose values;;

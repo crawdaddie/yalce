@@ -1,8 +1,9 @@
 # Optional imported-module loader
 
-Caching is enabled by default. Eligible scripts and interactive sessions reuse imported-module bundles;
-unsupported initial scripts can use the whole-script object cache.
-Use `--no-cache` to disable both caches and `--debug-cache` to print cache events.
+Caching is enabled by default. Eligible scripts and interactive sessions reuse imported-module bundles.
+Unsupported imports and caller scripts compile from source; whole-script caching
+has been removed. Use `--no-cache` to disable module caching and `--debug-cache`
+to print cache events.
 Debugging does not re-enable a disabled cache. `--cache` remains an explicit enable
 flag; `--cache-debug` is a compatibility alias for `--debug-cache`.
 `YLC_MODULE_CACHE` no longer controls caching or diagnostics.
@@ -20,8 +21,10 @@ reading/hashing and typed-graph decoding still run on hits. Debug output reports
 `recompile` with the module path before source work, `stored` after publication,
 `retained` when another writer already published, and `bypass` on unsupported
 scopes or unavailable storage. A failed write is never reported as stored.
-The summary also includes `decode`; a fully warm initial graph decodes each unit three times,
-for initial hydration, canonical owners and refreshed caller schemes.
+The summary also includes `decode`; a fully warm initial graph decodes each unit
+once into session-owned working MIR. Later prompts reuse it without decoding.
+A source miss or native-object repair still resets the newly loaded batch after
+owner passes, giving two decodes. A hit in that mixed batch is also reset.
 
 ## Graph and ownership
 
@@ -35,9 +38,10 @@ invalidates dependent parents. Cold parsing consumes the same source snapshots.
 
 `module_cache.c` owns the persistent script/REPL session. It loads modules in dependency
 order through the existing `module_set_loader` callback. On a miss, the capture
-callback builds and encodes an import-only unit before its caller can mutate its
-schemes. Before another inference consumer, the loader decodes canonical bytes
-again. Owner compilation and caller specialization therefore use separate graphs.
+callback builds and encodes an import-only unit before compilation transforms it.
+Serialized bytes remain immutable; decoded MIR is a session-owned working copy.
+Owner compilation currently requires a reset from those bytes afterward. Warm
+owners skip this reset, and caller specializations have their own function copies.
 
 `mir_codec_decode_into` borrows a destination prefix and owns its appended arena.
 Module/function references resolve by module identity and local function index;
@@ -91,14 +95,14 @@ Validated owners can remain loaded after a failed caller, still uninitialized.
 Cached submissions stage root bindings and global-slot allocation, publishing
 them only after caller linking succeeds. Caller link failures remove that
 submission's resources. This is not a general rollback of source inference or
-plugin registration: source type graphs can still be shared. Cached imported
-schemes are decoded separately before each submission, preserving canonical
-predicates for later Int/Double specialization.
+plugin registration: source type graphs can still be shared. Imported schemes
+are reused within the session; submission-local environment entries are refreshed
+from them without decoding.
 
 Module substitution now copies member entries before rewriting types and
 predicates, including nested modules. Caller substitutions leave shared definitions
-intact. The separate decoding remains until the other inference/native consumers
-have been checked; this change alone does not establish graph-wide immutability.
+intact. MIR setup and transformation passes may mutate the session working copy;
+this is not an immutable, process-wide decoded cache.
 
 Decoded definitions, caller MIR arenas and JIT code remain alive until session
 shutdown. Old closures retain their code after redefinition and after later
@@ -110,9 +114,9 @@ a module already handled by source stays on that path.
 Prompt-demanded specializations live only in session memory. They neither rewrite
 module bundles nor create caller cache files. Disk hit/miss counters appear only
 when an owner first loads. Warm hits still decode, validate and link objects.
-Subsequent submissions currently decode and retain a complete scratch type/MIR
-graph to refresh schemes. Memory therefore grows with submissions and imported
-graph size; reclamation and a smaller scheme-only copier remain future work.
+Subsequent submissions copy environment entries, without creating another decoded
+type/MIR graph. Caller MIR and code still accumulate; reclaiming obsolete
+submissions remains future work.
 The host-loop callback uses the same submission path on its control thread;
 cache work does not run in audio callbacks.
 
@@ -125,8 +129,8 @@ storage through the native ABI, dependency invalidation, shared array mutation a
 
 Undeclared plugin modules, multiple input scripts,
 object emission, test mode and dump/debug modes bypass. Arrays/Lists AST-backed exports remain unsupported;
-the existing Helpers fixture retains its source fallback. This does not fix the general inference problem where sharing schemes within
-one submission mutates predicates.
+the existing Helpers fixture retains its source fallback. Module substitution is
+isolated, but general source-inference rollback remains outside this adapter.
 
 Discovery accepts at most 256 modules and conservatively rejects ambiguous/local
 opens, cycles, undeclared plugin text, unterminated quoted sections and import/open text in
@@ -134,12 +138,10 @@ quoted sections, including interpolations. Comments/strings can therefore cause
 harmless bypasses. This scanner is an eligibility guard, not a second language
 parser.
 
-Warm loads append to a clean graph and decode each unit twice. After a source
-miss, the loader refreshes and retains the preceding canonical graph to discard
-inference mutations. Cold decode time and retained memory can therefore grow
-quadratically with graph size. Large-library readiness and benchmarks require
-limiting snapshots to dependency closures and reclaiming completed generations.
-No large-library startup claim follows from this gate.
+Warm loads decode each unit once. Cold loads and native repair retain both the
+owner-compilation graph and its reset session graph. The older standalone runner
+also refreshes dependency prefixes during capture. Reclaiming completed graphs
+remains future work; no large-library startup claim follows from these counts.
 
 ## Validation
 

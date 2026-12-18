@@ -5,6 +5,7 @@
 #include <string>
 #include <cstdlib>
 #include <cstring>
+#include <cerrno>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -19,9 +20,11 @@ using llvm::SHA256;
 using llvm::StringRef;
 static constexpr size_t DIGEST_HEX_SIZE = 64;
 static constexpr size_t MAX_BYTES = 64 * 1024 * 1024;
+static constexpr size_t MAX_MANIFEST = 1024;
 static constexpr mode_t PRIVATE_DIR = 0700;
 static constexpr mode_t PRIVATE_FILE = 0600;
 static const char FORMAT[] = "ylc-module-bundle-v1";
+enum class FileAccess { Resource, Private };
 
 static std::string digest(const void *data, size_t size) {
   SHA256 hash;
@@ -36,14 +39,18 @@ static std::string digest(const void *data, size_t size) {
   return result;
 }
 
-static bool read_file(const fs::path &path, std::string &out) {
-  int fd = open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+// Reject special files before reading; cache artifacts must also remain private.
+static bool read_file(const fs::path &path, size_t limit, FileAccess access,
+                       std::string &out) {
+  int fd = open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
   if (fd < 0) {
     return false;
   }
   struct stat st;
   if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size < 0 ||
-      static_cast<uint64_t>(st.st_size) > MAX_BYTES) {
+      static_cast<uint64_t>(st.st_size) > limit ||
+      (access == FileAccess::Private &&
+       (st.st_uid != geteuid() || (st.st_mode & (S_IRWXG | S_IRWXO))))) {
     close(fd);
     return false;
   }
@@ -51,14 +58,24 @@ static bool read_file(const fs::path &path, std::string &out) {
   size_t offset = 0;
   while (offset < out.size()) {
     ssize_t n = read(fd, out.data() + offset, out.size() - offset);
+    if (n < 0 && errno == EINTR) {
+      continue;
+    }
     if (n <= 0) {
       close(fd);
       return false;
     }
     offset += n;
   }
+
+  // Detect growth instead of accepting only the prefix reported by fstat.
+  char extra;
+  ssize_t remaining;
+  do {
+    remaining = read(fd, &extra, 1);
+  } while (remaining < 0 && errno == EINTR);
   close(fd);
-  return true;
+  return remaining == 0;
 }
 
 // Image identity changes on rebuild/replacement without rereading LLVM at startup.
@@ -141,7 +158,7 @@ extern "C" char *module_store_files(const char *const *paths, size_t count) {
   SHA256 hash;
   for (size_t i = 0; i < count; i++) {
     std::string bytes;
-    if (!read_file(paths[i], bytes)) {
+    if (!read_file(paths[i], MAX_BYTES, FileAccess::Resource, bytes)) {
       return nullptr;
     }
     hash.update(paths[i]);
@@ -187,9 +204,9 @@ extern "C" int module_store_read(const char *key, unsigned char **mir,
     return 0;
   }
   std::string manifest, typed, native;
-  if (!read_file(entry / "manifest", manifest) ||
-      !read_file(entry / "module.mir", typed) ||
-      !read_file(entry / "module.o", native)) {
+  if (!read_file(entry / "manifest", MAX_MANIFEST, FileAccess::Private, manifest) ||
+      !read_file(entry / "module.mir", MAX_BYTES, FileAccess::Private, typed) ||
+      !read_file(entry / "module.o", MAX_BYTES, FileAccess::Private, native)) {
     return 0;
   }
   std::string expected = std::string(FORMAT) + '\n' + key + '\n' +

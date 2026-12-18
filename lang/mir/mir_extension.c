@@ -5,6 +5,10 @@ enum { EXT_MAX_PROVIDERS = 16 };
 static const MirExtProvider *providers[EXT_MAX_PROVIDERS];
 static size_t provider_count;
 
+const MirExtProvider *mir_ext_at(size_t index) {
+  return index < provider_count ? providers[index] : NULL;
+}
+
 bool mir_ext_register(const MirExtProvider *provider) {
   if (!provider || !provider->name || !provider->version || !provider->pack ||
       !provider->unpack || !provider->builtin || !provider->ready) {

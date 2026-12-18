@@ -1,0 +1,9 @@
+let unrelated = [|99.|];
+print "caller: before Helpers\n";
+import Helpers;
+import std/Math;
+import Helpers;
+
+print `Double choice={Helpers.choose [|2.5, 2.5|]}\n`;
+print `unit={Helpers.unit 2.}; caller state={unrelated[0]}\n`;
+();

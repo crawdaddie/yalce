@@ -23,10 +23,8 @@ audio_jit:
 native: libedit_audio.so
 	$(MAKE) -C ../.. build/ylc
 	mkdir -p build
-	# ImGui references the host callback indirectly through libedit_audio.
 	cd ../.. && build/ylc -O3 --verify-ir --exe -o examples/audio_edit/build/editor \
-		examples/audio_edit/editor.ylc --link -Wl,-u,ylc_host_loop_register -Lexamples/audio_edit -ledit_audio \
-		-Lengine/build -lyalce_synth -lsndfile -Wl,-rpath,'$$ORIGIN/..:$$ORIGIN/../../../engine/build'
+		examples/audio_edit/editor.ylc
 
 test: native
 	EDIT_OVERWITCH="$(overwitch)" python3 test.py

@@ -55,10 +55,11 @@ neither YLC, LLVM, source files, nor compiler caches; system libraries remain
 dynamic dependencies. Compilation requires `cc` (or `CC`, a single executable
 name/path) and `build/libylc_runtime.a` at its original build location.
 Optimization, debug, and IR flags also apply. Native builds bypass JIT caches.
-For external symbols, append `--link` and the C compiler's link arguments
-after the script, e.g. `ylc --exe app.ylc --link -Llib -lfoo`. Shared libraries
-must remain available at runtime. See `examples/audio_edit/Makefile` for an
-example with runtime search paths. Output targets the compiler's host.
+`--exe` resolves used externs through libraries loaded by `dlopen` in the
+script and its imports, including dependencies of those libraries. It records
+absolute library search paths. Keep the shared libraries available at runtime.
+For additional objects or linker flags, use `ylc --exe app.ylc --link -Llib -lfoo`.
+Output targets the compiler's host.
 
 ## Examples
 

@@ -31,6 +31,7 @@ with tempfile.TemporaryDirectory(prefix='ylc-module-cache-') as directory:
             assert 'module-cache ' + status in result.stderr, output
         if status == 'hit':
             assert 'parse=0 infer=0 mir=0 native=0' in result.stderr, output
+            assert 'native=0 decode=1' in result.stderr, output
         return result
 
     def rewrite_manifest(entry):
@@ -81,6 +82,7 @@ with tempfile.TemporaryDirectory(prefix='ylc-module-cache-') as directory:
     output = run('wrong_native', DOUBLE, 'value=True', 'miss')
     assert 'module-init' not in output.stdout, output.stdout
     assert 'parse=0 infer=0 mir=0 native=1' in output.stderr, output.stderr
+    assert 'native=1 decode=2' in output.stderr, output.stderr
     run('repair_native', DOUBLE, 'value=True', 'hit')
 
     shutil.copyfile(leaf_entry / 'module.mir', entry / 'module.mir')

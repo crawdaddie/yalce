@@ -9,7 +9,7 @@ examples/audio_edit/build/editor "path/to/audio file.wav"
 ```
 
 Omit the file to start empty. Rebuild after changing YLC code.
-The native build uses `ylc -O3 --exe` with `--link` for the editor and engine libraries.
+The native build uses `ylc -O3 --exe` to discover the editor and engine libraries.
 The executable needs the editor, engine and ImGui shared libraries in their
 build locations. It runs without YLC or LLVM.
 

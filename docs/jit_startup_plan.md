@@ -1,16 +1,18 @@
 # Startup compilation plan
 
-Status: optional cache adapter implemented; remaining stages planned.
+Status: historical plan. Whole-script caching was replaced by module bundles.
 
 Next milestone: [typed MIR and native module artifacts](module_cache.md), using
 `std/Math.ylc` for cross-caller specialization tests. Object partitioning alone
 does not provide the required reusable typed definitions.
 
-The first change moves eligibility into `jit_cache_probe` and enables caching
+Source/REPL regression coverage is now `test/test_source_repl.py`.
+
+The first change moved eligibility into `jit_cache_probe` and enabled caching
 the initial interactive script. The compiler supplies script/submission context;
 the adapter decides whether to participate. Session and standalone objects have
 separate, versioned identities. No MIR, inference or lowering changes are needed.
-Run `python3 test/test_jit_cache.py` after building to check this boundary.
+The original boundary was covered by the former `test/test_jit_cache.py`.
 
 Keep subsequent work similarly isolated: CUDA reuse inside `Kernels`, and
 reachability as an optional pass before LLVM lowering. Static synth demand needs
@@ -24,7 +26,7 @@ separately from model loading, GPU transfers, device initialization and executio
 
 ## Checked against the implementation
 
-- [Object caching](../lang/backend_llvm/jit_cache.cpp) already supports opt-in
+- The former object cache supported opt-in
   whole-script objects. Fresh-process probes confirmed miss/store/hit, including
   an Audio definition. Lowering and library loading still run on hits.
 - Original eligibility excluded interactive sessions. The adapter now supports

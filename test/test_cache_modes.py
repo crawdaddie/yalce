@@ -37,10 +37,10 @@ with tempfile.TemporaryDirectory(prefix='ylc-cache-modes-') as directory:
         assert not disabled.exists()
 
     source.write_text('print "value=10\\n"; ()')
-    cache = root / 'whole-script'
+    cache = root / 'no-imports'
     assert not run(cache)
-    assert list((cache / 'ylc/jit').glob('*.o'))
     assert not run(cache)
-    assert 'cache hit ' in run(cache, '--debug-cache')
+    assert 'cache hit ' not in run(cache, '--debug-cache')
+    assert not cache.exists()
 
 print('Cache mode controls passed')

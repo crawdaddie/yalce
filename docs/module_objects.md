@@ -90,7 +90,7 @@ and layout mismatch, identity changes, missing dependencies/roots and duplicate
 symbols. A failed batch returns no JIT; the same bytes subsequently link and run.
 
 The Math-only nested fixture now exercises independent MathHelpers and Math
-objects. The Math/Arrays/Lists fixture still uses source/whole-script fallback
+objects. The Math/Arrays/Lists fixture still uses source fallback
 because its AST-backed exports are unsupported. Measurement of lost cross-module
 optimization remains open. These tests
 establish object compilation, not an artifact-cache hit.

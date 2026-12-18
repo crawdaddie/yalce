@@ -21,8 +21,11 @@ typedef struct {
   bool (*pack)(const MirSymbol *, MirArena *, MirExtPayload *);
   bool (*unpack)(const MirExtPayload *, MirArena *, MirSymbol *);
   bool (*builtin)(const MirBuiltinSymbol *);
+  // Validate the resolved library and return borrowed compiler resource paths.
+  const char *const *(*resources)(const char *library, size_t *count);
 } MirExtProvider;
 
+const MirExtProvider *mir_ext_at(size_t index);
 bool mir_ext_register(const MirExtProvider *provider);
 const MirExtProvider *mir_ext_find(const char *name, unsigned version);
 bool mir_ext_pack(const MirSymbol *symbol, MirArena *arena, MirExtPayload *out);

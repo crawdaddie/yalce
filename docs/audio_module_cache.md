@@ -8,10 +8,13 @@ Imported audio libraries use the ordinary typed-MIR/native-object bundle.
 let _ = dlopen "./libaudio_jit.so";
 ```
 
-Discovery accepts this declaration only for the known audio library in the
-current project layout. Other plugin loads retain source fallback. All declared
-plugins load before graph keys are computed. Loading registers compiler services;
-`init_audio` remains a runtime effect at the original import site.
+Discovery resolves the declared library and loads it before looking up its
+provider name and schema version. Declared constructors must only register compiler
+services. The provider's `resources` callback validates the library and returns
+the files to fingerprint; audio owns its project-layout checks and resource list.
+Undeclared loads and providers without cache resources retain source fallback.
+All declared plugins load before graph keys are computed. `init_audio` remains
+a runtime effect at the original import site.
 
 Keys include the plugin, engine and kernel-bitcode contents. The bitcode
 fingerprint applies conservatively to every unit in the graph, including

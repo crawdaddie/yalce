@@ -40,6 +40,7 @@ with tempfile.TemporaryDirectory(prefix='ylc-repl-cache-') as directory:
                 'Math.ilog10 1000', 'padding + 1'])
     assert 'module-cache hit' in warm.stderr, warm.stdout + warm.stderr
     assert 'parse=0 infer=0 mir=0 native=0' in warm.stderr, warm.stderr
+    assert 'native=0 decode=1' in warm.stderr, warm.stderr
     for expected in ('Int: 10', 'Double: 1', 'Int: 3', 'Int: 72'):
         assert expected in warm.stdout, warm.stdout + warm.stderr
 
@@ -51,10 +52,14 @@ with tempfile.TemporaryDirectory(prefix='ylc-repl-cache-') as directory:
                      'let closure = make 7', 'closure 1000',
                      'let make = fn n: (Int) -> (fn x: (Int) -> x + n);;',
                      'closure 100',
-                     'Math.ilog10 "bad"', 'let =', 'Math.ilog10 100'], prelude)
+                     'Math.ilog10 "bad"', 'let =', 'Math.ilog10 100',
+                     'Math.clamp 0 1 "bad"', 'Math.clamp 0. 1. 2.',
+                     'Math.clamp 0 10 12'], prelude)
     assert 'module-cache hit' in preloaded.stderr, preloaded.stderr
     for expected in ('Int: 10', 'Double: 1', 'Int: 3', 'Int: 1001', 'Int: 2', 'Int: 9'):
         assert expected in preloaded.stdout, preloaded.stdout + preloaded.stderr
+    assert preloaded.stdout.splitlines().count('Double: 1.000000') == 2, preloaded
+    assert preloaded.stdout.splitlines().count('Int: 10') == 3, preloaded
 
     failed = run(['import std/Math', 'let kept = 17',
                   'let ylc_cache_missing = extern fn Int -> Int;',

@@ -55,7 +55,12 @@ with tempfile.TemporaryDirectory(prefix='ylc-cross-module-') as directory:
     statuses = {'/Helper.ylc': 'miss', '/MathChild.ylc': 'miss'}
     run('copy', source, statuses)
     helper.write_text(helper.read_text() + '\n# parent edit\n')
-    run('parent_edit', source, {'/Helper.ylc': 'miss', '/MathChild.ylc': 'hit'})
+    edited = run('parent_edit', source,
+                 {'/Helper.ylc': 'miss', '/MathChild.ylc': 'hit'})
+    # A rebuilt parent can transform borrowed dependencies; reset the batch.
+    child_hit = next(line for line in edited.stderr.splitlines()
+                     if line.startswith('module-cache hit ') and '/MathChild.ylc' in line)
+    assert 'native=0 decode=2' in child_hit, edited.stderr
     stamp = child.stat()
     child.write_text(child.read_text().replace('v |> min mx |> max mn', 'mn |> min mx |> max mn'))
     os.utime(child, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
@@ -158,8 +163,8 @@ with tempfile.TemporaryDirectory(prefix='ylc-cross-module-') as directory:
             assert 'module-cache recompile ' not in result.stderr, result.stderr
             assert 'module-cache stored ' not in result.stderr, result.stderr
             summaries = [line for line in result.stderr.splitlines() if line.startswith('module-cache hit ')]
-            # Load, restore canonical MIR, then isolate caller inference schemes.
-            assert all('decode=3' in line for line in summaries), result.stderr
+            # A session hydrates each hit once; callers reuse its working graph.
+            assert all('decode=1' in line for line in summaries), result.stderr
     child.write_text(child.read_text() + '\n# changed dependency\n')
     result = run('flag_dependency_edit', source,
         {'/Helper.ylc': 'miss', '/MathChild.ylc': 'miss'},

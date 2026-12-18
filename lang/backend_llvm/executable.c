@@ -1,5 +1,8 @@
 #include "executable.h"
 #include "../config.h"
+#include "ht.h"
+#include "input.h"
+#include "mir/mir_core.h"
 #include <llvm-c/Core.h>
 #include <errno.h>
 #include <stdio.h>
@@ -36,7 +39,30 @@ static void add_main(LLVMModuleRef module) {
   LLVMDisposeBuilder(builder);
 }
 
-static int link_executable(const char *object, const char *output) {
+// Only used externs need a runtime library. Compiler plugins may also export
+// helpers already provided by the runtime archive.
+static void find_library(ht *libraries, LLVMValueRef value) {
+  if (!LLVMIsDeclaration(value) || !LLVMGetFirstUse(value)) {
+    return;
+  }
+  const char *path = mir_symbol_library(LLVMGetValueName(value));
+  if (!path || ht_get(libraries, path)) {
+    return;
+  }
+  char *absolute = realpath(path, NULL);
+  if (!absolute) {
+    return;
+  }
+  if (!ht_get(libraries, absolute)) {
+    char *directory = get_dirname(absolute);
+    if (directory && !ht_set(libraries, absolute, directory)) {
+      free(directory);
+    }
+  }
+  free(absolute);
+}
+
+static int link_executable(const char *object, const char *output, ht *libraries) {
   const char *compiler = getenv("CC");
   if (!compiler || !*compiler) {
     compiler = "cc";
@@ -53,7 +79,10 @@ static int link_executable(const char *object, const char *output) {
     count++;
   }
   size_t bytes = count * sizeof(char *);
-  char **args = malloc(sizeof(prefix) + bytes + sizeof(suffix));
+  // Each library supplies its path and a runtime search directory for its SONAME.
+  enum { LIB_ARGS = 5, HOST_ARGS = 2 };
+  size_t extra = LIB_ARGS * ht_length(libraries) + HOST_ARGS;
+  char **args = malloc(sizeof(prefix) + bytes + sizeof(suffix) + extra * sizeof(char *));
   if (!args) {
     return EXIT_FAILURE;
   }
@@ -62,7 +91,26 @@ static int link_executable(const char *object, const char *output) {
   if (count) {
     memcpy(libs, ylc_config.link_args, bytes);
   }
-  memcpy(libs + count, suffix, sizeof(suffix));
+  char **next = libs + count;
+  if (ht_length(libraries)) {
+    // Shared libraries can reference host callbacks indirectly.
+#ifdef __APPLE__
+    *next++ = "-Wl,-u,_ylc_host_loop_register";
+    *next++ = "-Wl,-dead_strip_dylibs";
+#else
+    *next++ = "-Wl,-u,ylc_host_loop_register";
+    *next++ = "-Wl,--as-needed";
+#endif
+  }
+  hti it = ht_iterator(libraries);
+  while (ht_next(&it)) {
+    *next++ = (char *)it.key;
+    *next++ = "-Xlinker";
+    *next++ = "-rpath";
+    *next++ = "-Xlinker";
+    *next++ = it.value;
+  }
+  memcpy(next, suffix, sizeof(suffix));
 
   pid_t child = fork();
   if (child == 0) {
@@ -88,6 +136,25 @@ static int link_executable(const char *object, const char *output) {
     return EXIT_FAILURE;
   }
   return EXIT_SUCCESS;
+}
+
+static int link_module(LLVMModuleRef module, const char *object, const char *output) {
+  ht libraries;
+  ht_init(&libraries);
+  for (LLVMValueRef fn = LLVMGetFirstFunction(module); fn; fn = LLVMGetNextFunction(fn)) {
+    find_library(&libraries, fn);
+  }
+  for (LLVMValueRef g = LLVMGetFirstGlobal(module); g; g = LLVMGetNextGlobal(g)) {
+    find_library(&libraries, g);
+  }
+
+  int result = link_executable(object, output, &libraries);
+  hti it = ht_iterator(&libraries);
+  while (ht_next(&it)) {
+    free(it.value);
+  }
+  ht_destroy(&libraries);
+  return result;
 }
 
 int emit_executable(LLVMTargetMachineRef target, LLVMModuleRef module,
@@ -122,7 +189,7 @@ int emit_executable(LLVMTargetMachineRef target, LLVMModuleRef module,
   if (result) {
     fprintf(stderr, "Cannot emit executable object: %s\n", error);
   } else {
-    result = link_executable(object, output);
+    result = link_module(module, object, output);
   }
   LLVMDisposeMessage(error);
   if (!result && rename(output, path) != 0) {

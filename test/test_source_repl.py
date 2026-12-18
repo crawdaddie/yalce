@@ -1,4 +1,4 @@
-"""Check optional object caching and subsequent REPL use in fresh processes."""
+"""Source scripts retain state and plugin definitions without whole-script caching."""
 import os
 from pathlib import Path
 import re
@@ -32,17 +32,13 @@ def run(path, cache, flags, session=''):
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
     assert not re.search(r'Error|failed|unresolved identifier', output), output
-    for _, source, _ in CACHE_EVENT.findall(result.stderr):
-        assert source == str(path), result.stderr
+    assert not CACHE_EVENT.search(result.stderr), result.stderr
+    assert not (cache / 'ylc/jit').exists()
     return result
 
 
-def events(result):
-    return [(event, detail) for event, _, detail in CACHE_EVENT.findall(result.stderr)]
-
-
 def check_session(result):
-    # Mutable state must be initialized anew, including after a prior warm run.
+    # Each process initializes state once, regardless of earlier executions.
     assert result.stdout.count('initialized\n') == 1, result.stdout
     for expected in ('answer=42', 'updated=52', 'generic=True', 'redefined=102'):
         assert expected in result.stdout, result.stdout
@@ -55,49 +51,34 @@ with tempfile.TemporaryDirectory(prefix='ylc-cache-test-') as directory:
     cache = root / 'cache'
     flags = ['--debug-cache']
 
-    # A cached base script must leave compiler state usable by later inputs.
+    # Initial scripts leave compiler state usable by later inputs.
     baseline = run(path, cache, ['--no-cache', '-i'], SESSION)
     check_session(baseline)
-    assert not events(baseline)
     assert not cache.exists()
-    cold = run(path, cache, [*flags, '-i'], SESSION)
-    check_session(cold)
-    assert [event for event, _ in events(cold)] == ['miss', 'stored'], cold.stderr
     for _ in range(2):
-        warm = run(path, cache, [*flags, '-i'], SESSION)
-        check_session(warm)
-        assert [event for event, _ in events(warm)] == ['hit'], warm.stderr
+        check_session(run(path, cache, [*flags, '-i'], SESSION))
 
-    # Session and standalone objects have distinct identities.
+    # Standalone execution also initializes once on each invocation.
     standalone = run(path, cache, flags)
-    assert [event for event, _ in events(standalone)] == ['miss', 'stored']
-    assert events(standalone)[0][1] != events(cold)[0][1]
-    assert [event for event, _ in events(run(path, cache, flags))] == ['hit']
-
-    # Corrupt objects fall back without duplicating initialization.
-    Path(events(cold)[0][1]).write_bytes(b'truncated')
-    repaired = run(path, cache, [*flags, '-i'], SESSION)
-    check_session(repaired)
-    assert [event for event, _ in events(repaired)] == ['miss', 'stored']
+    assert standalone.stdout == 'initialized\n', standalone.stdout
+    assert run(path, cache, flags).stdout == standalone.stdout
 
     changed = run(path, cache, [*flags, '-O0', '-i'], SESSION)
     check_session(changed)
-    assert [event for event, _ in events(changed)] == ['miss', 'stored']
     path.write_text(SOURCE.replace('[|40|]', '[|41|]'))
     changed = run(path, cache, [*flags, '-i'], 'print `answer={add 2}\\n`;\n%quit\n')
     assert 'answer=43' in changed.stdout, changed.stdout
-    assert [event for event, _ in events(changed)] == ['miss', 'stored']
 
     # Diagnostic modes retain their normal compilation path.
     for mode in ('--dump-ir-pre', '--dump-ir', '--dump-mir', '-g'):
-        assert not events(run(path, cache, [*flags, mode]))
+        run(path, cache, [*flags, mode])
 
     path.write_text('print `verified\\n`;\n')
-    for expected in (['miss', 'stored'], ['hit']):
+    for _ in range(2):
         result = run(path, cache, [*flags, '--verify-ir'])
-        assert [event for event, _ in events(result)] == expected, result.stderr
+        assert result.stdout == 'verified\n', result.stdout
 
-    # Plugins and retained synth definitions must survive an initial cache hit.
+    # Plugins and retained synth definitions survive later REPL submissions.
     path.write_text(f'''
 let _ = dlopen "{ROOT}/libs/audio_jit/libaudio_jit.so";
 open libs/audio_jit/DSP_common;
@@ -105,10 +86,9 @@ let tone = @Audio fn hz -> sin_osc hz;;
 print `audio ready\\n`;
 ''')
     audio_session = 'let node = tone 220.;\nprint `constructed\\n`;\n%quit\n'
-    for expected in (['miss', 'stored'], ['hit']):
+    for _ in range(2):
         result = run(path, cache, [*flags, '-i'], audio_session)
-        assert [event for event, _ in events(result)] == expected, result.stderr
         assert result.stdout.count('audio ready\n') == 1, result.stdout
         assert 'constructed\n' in result.stdout, result.stdout
 
-print('Object cache and cached REPL startup passed')
+print('Source scripts and REPL startup passed')

@@ -439,6 +439,11 @@ static bool execute(ModuleCache *c, MirProgram *program) {
   return true;
 }
 
+static bool validate_plugins(const ModuleGraph *graph) {
+  return module_graph_valid(graph) ||
+         cache_fail("plugin resources changed during compilation");
+}
+
 bool module_cache_run(const char *path, LLVMOrcLLJITRef host,
                        LLVMTargetMachineRef machine, int *result) {
   bool debug = ylc_config.debug_cache;
@@ -478,14 +483,14 @@ bool module_cache_run(const char *path, LLVMOrcLLJITRef host,
   const char *settings = mir_object_settings(cache.target);
   char *identity = malloc(strlen(settings) + sizeof("/rc=1"));
   sprintf(identity, "%s/rc=%u", settings, ylc_config.perceus_rc);
-  cache.graph = ast ? module_graph_create(source, identity) : NULL;
+  cache.graph = ast ? module_graph_create(ast, identity, &cache.reason) : NULL;
   free(identity);
   cache.count = module_graph_count(cache.graph);
   cache.units = calloc(cache.count, sizeof(*cache.units));
   cache.mappings = calloc(cache.count, sizeof(*cache.mappings));
   bool eligible = cache.graph && cache.count && cache.units && cache.mappings;
-  if (!eligible) {
-    cache.reason = "unsupported import graph or plugin registration";
+  if (!eligible && !cache.reason) {
+    cache.reason = "unsupported import graph";
   }
   for (size_t i = 0; eligible && i < cache.count; i++) {
     cache.units[i].module = module_graph_at(cache.graph, i);
@@ -495,7 +500,7 @@ bool module_cache_run(const char *path, LLVMOrcLLJITRef host,
     init_import(cache.units[i].module);
     eligible = cache.units[i].state == LOAD_READY;
   }
-  eligible = eligible && compile_owners() && module_graph_valid(cache.graph) &&
+  eligible = eligible && compile_owners() && validate_plugins(cache.graph) &&
              fresh_graph(cache.count);
   TICtx types = {.err_stream = stderr};
   Type *type = eligible ? infer(ast, &types) : NULL;
@@ -695,19 +700,9 @@ static bool load_live_owners(size_t first) {
 
 static void refresh_types(TypeEnv **env, MirStackFrame *frame) {
   ModuleCache *c = active;
-  MirProgram *imports = c->imports;
-  MirDecoded *definitions[SESSION_MODULE_LIMIT];
+  // Substitution copies module entries; reuse this session's decoded schemes.
   for (size_t i = 0; i < c->count; i++) {
-    definitions[i] = c->units[i].decoded;
-  }
-  // Decode inference schemes separately; canonical MIR and predicates stay intact.
-  bool ready = fresh_graph(c->count);
-  for (size_t i = 0; i < c->count; i++) {
-    c->units[i].decoded = definitions[i];
-  }
-  c->imports = imports;
-  if (!ready) {
-    return;
+    publish_type(&c->units[i]);
   }
   TypeEnv **tail = env;
   for (TypeEnv *old = *env; old; old = old->next) {
@@ -733,7 +728,7 @@ static void refresh_types(TypeEnv **env, MirStackFrame *frame) {
   *tail = NULL;
 }
 
-MirProgram *module_cache_prepare(const char *source, TypeEnv **env,
+MirProgram *module_cache_prepare(const Ast *entry, TypeEnv **env,
                                  MirStackFrame *frame) {
   ModuleCache *c = live_cache;
   if (!c) {
@@ -750,7 +745,7 @@ MirProgram *module_cache_prepare(const char *source, TypeEnv **env,
       break;
     }
   }
-  // Already loaded owners need only fresh inference schemes, never filesystem I/O.
+  // Loaded owners reuse session schemes without decoding or filesystem I/O.
   if (!pending) {
     if (c->count) {
       refresh_types(env, frame);
@@ -760,7 +755,7 @@ MirProgram *module_cache_prepare(const char *source, TypeEnv **env,
   const char *settings = mir_object_settings(c->target);
   char *identity = malloc(strlen(settings) + sizeof("/rc=1"));
   sprintf(identity, "%s/rc=%u", settings, ylc_config.perceus_rc);
-  ModuleGraph *graph = module_graph_create(source, identity);
+  ModuleGraph *graph = module_graph_create(entry, identity, &c->reason);
   free(identity);
   size_t first = c->count;
   MirProgram *prefix = c->imports;
@@ -794,7 +789,7 @@ MirProgram *module_cache_prepare(const char *source, TypeEnv **env,
     init_import(c->units[i].module);
     eligible = c->units[i].state == LOAD_READY;
   }
-  eligible = eligible && compile_owners() && module_graph_valid(graph);
+  eligible = eligible && compile_owners() && validate_plugins(graph);
   module_set_loader(NULL);
   if (eligible && c->count > first) {
     eligible = load_live_owners(first);
@@ -817,9 +812,15 @@ MirProgram *module_cache_prepare(const char *source, TypeEnv **env,
     module_graph_free(graph);
   } else {
     c->graphs[c->graph_count++] = graph;
-    // Owner passes are temporary. Keep the final decoded definitions stable.
-    c->imports = prefix;
+    bool transformed = false;
     for (size_t i = first; i < c->count; i++) {
+      transformed |= c->units[i].natives != 0;
+    }
+    // Only compilation or native repair ran owner passes. Hits remain reusable.
+    if (transformed) {
+      c->imports = prefix;
+    }
+    for (size_t i = first; transformed && i < c->count; i++) {
       CacheUnit *unit = &c->units[i];
       mir_native_free(unit->native);
       decode_unit(unit);

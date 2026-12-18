@@ -9,7 +9,6 @@
 #include "function.h"
 #include "globals.h"
 #include "input.h"
-#include "jit_cache.h"
 #include "module_cache.h"
 #include "mir/mir.h"
 #include "module.h"
@@ -102,8 +101,6 @@ typedef struct {
   LLVMContextRef context;
   char entry_name[64];
   bool returns_bool;
-  LLVMOrcExecutorAddress cached;
-  CacheEntry *pending;
   OrcSubmission *submission;
 } ORCCompiledModule;
 
@@ -387,7 +384,7 @@ static ORCCompiledModule compile_source(const char *filename,
   }
 
   TypeEnv *submission_env = *env;
-  MirProgram *imports = module_cache_prepare(source, &submission_env,
+  MirProgram *imports = module_cache_prepare(prog, &submission_env,
                                               mir_root_frame);
   if (!imports) {
     setup_global_storage(module, builder);
@@ -519,15 +516,7 @@ static ORCCompiledModule compile_source(const char *filename,
     LLVMDisposeMessage(verify_err);
   }
 
-  // Probe after specialization and library registration, before optimization.
-  if (!imports) {
-    compiled.cached = jit_cache_probe(jit, module, compiled.entry_name,
-                                      print_result ? CACHE_SUBMISSION : CACHE_SCRIPT,
-                                      &compiled.pending);
-  }
-  if (!compiled.cached) {
-    module_passes(module, target_machine);
-  }
+  module_passes(module, target_machine);
 
   if (ylc_config.dump_ir) {
     LLVMDumpModule(module);
@@ -595,17 +584,11 @@ static int execute_module_top(ORCCompiledModule compiled, LLVMOrcLLJITRef jit,
     return 1;
   }
 
-  LLVMOrcExecutorAddress addr = compiled.cached;
-  if (addr) {
-    LLVMDisposeModule(compiled.module);
-    LLVMContextDispose(compiled.context);
-  } else {
-    LLVMErrorRef err = link_module(compiled, jit, jd, &addr);
-    jit_cache_finish(jit, compiled.pending, err);
-    if (err) {
-      discard_submission(compiled.submission);
-      return consume_llvm_error(err, "Error linking JIT module");
-    }
+  LLVMOrcExecutorAddress addr = 0;
+  LLVMErrorRef err = link_module(compiled, jit, jd, &addr);
+  if (err) {
+    discard_submission(compiled.submission);
+    return consume_llvm_error(err, "Error linking JIT module");
   }
 
   commit_submission(compiled.submission);

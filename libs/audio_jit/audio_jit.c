@@ -10164,10 +10164,26 @@ static void audio_cache_record(void) {
   }
 }
 
+// Audio owns its supported layout and every resource that affects generated code.
+static const char *const *audio_cache_resources(const char *library,
+                                                size_t *count) {
+  static const char *const paths[] = {
+      "libs/audio_jit/libaudio_jit.so", "engine/build/libyalce_synth.so",
+      "libs/audio_jit/build/osc_kernels.bc"};
+  char *expected = realpath(paths[0], NULL);
+  bool matches = expected && !strcmp(library, expected);
+  free(expected);
+  if (!matches) {
+    return NULL;
+  }
+  *count = sizeof(paths) / sizeof(*paths);
+  return paths;
+}
+
 static const MirExtProvider audio_cache_provider = {
     .name = "audio_jit", .version = AUDIO_CODEC_VERSION, .ready = audio_cache_ready,
     .pack = audio_cache_pack, .unpack = audio_cache_unpack,
-    .builtin = audio_cache_builtin};
+    .builtin = audio_cache_builtin, .resources = audio_cache_resources};
 
 __attribute__((constructor)) static void ylc_audio_jit_init(void) {
   audio_cache_record();

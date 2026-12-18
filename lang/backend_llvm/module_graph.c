@@ -21,22 +21,11 @@ struct ModuleGraph {
   GraphNode *order[GRAPH_MAX_MODULES];
   size_t count;
   size_t ordered;
-  const char *settings;
+  char *plugin_keys;
 };
 
 static bool word_char(char c) {
   return isalnum((unsigned char)c) || c == '_';
-}
-
-static bool plugin_source(const char *source) {
-  const char *word = "dlopen";
-  size_t size = strlen(word);
-  for (const char *p = source; (p = strstr(p, word)); p += size) {
-    if ((p == source || !word_char(p[-1])) && !word_char(p[size])) {
-      return true;
-    }
-  }
-  return false;
 }
 
 static GraphNode *visit_module(ModuleGraph *graph, YLCModule *module);
@@ -176,15 +165,20 @@ static GraphNode *visit_module(ModuleGraph *graph, YLCModule *module) {
   return node;
 }
 
-ModuleGraph *module_graph_create(const char *source, const char *settings) {
-  if (!source || plugin_source(source) || !ht_length(&module_registry)) {
+ModuleGraph *module_graph_create(const Ast *entry, const char *settings,
+                                 const char **reason) {
+  if (!entry || !ht_length(&module_registry)) {
     return NULL;
   }
   ModuleGraph *graph = calloc(1, sizeof(*graph));
   if (!graph) {
     return NULL;
   }
-  graph->settings = settings;
+  if (!module_entry_load(entry)) {
+    *reason = "unsupported or failed entry library load";
+    module_graph_free(graph);
+    return NULL;
+  }
   YLCModule *roots[GRAPH_MAX_MODULES];
   size_t count = 0;
   hti it = ht_iterator(&module_registry);
@@ -201,34 +195,29 @@ ModuleGraph *module_graph_create(const char *source, const char *settings) {
       return NULL;
     }
   }
-  // Bitcode can feed sibling owners; conservatively key the complete graph.
-  char plugins[GRAPH_MAX_MODULES * GRAPH_KEY_SIZE + 1] = {0};
-  size_t plugin_size = 0;
-  for (size_t i = 0; i < graph->ordered; i++) {
-    const char *plugin = graph->order[i]->plugin;
-    size_t size = strlen(plugin);
-    if (!size) {
-      continue;
-    }
-    bool present = false;
-    for (size_t j = 0; j < plugin_size; j += GRAPH_KEY_SIZE) {
-      present |= !memcmp(plugins + j, plugin, GRAPH_KEY_SIZE);
-    }
-    if (!present) {
-      memcpy(plugins + plugin_size, plugin, size);
-      plugin_size += size;
-    }
+  // Compiler hooks can contribute bitcode to any owner.
+  graph->plugin_keys = module_plugin_keys();
+  if (!graph->plugin_keys) {
+    *reason = "unavailable compiler plugin resources";
+    module_graph_free(graph);
+    return NULL;
   }
-  // Bootstrap every declared plugin before any loaded-image fingerprint is taken.
+  // Each declared library must match a registered provider's resources.
   for (size_t i = 0; i < graph->ordered; i++) {
     GraphNode *node = graph->order[i];
+    if (*node->plugin && !strstr(graph->plugin_keys, node->plugin)) {
+      *reason = "declared plugin resource mismatch";
+      module_graph_free(graph);
+      return NULL;
+    }
     char *deps = NULL;
     if (!scan_imports(graph, node->module->path, node->source, &deps)) {
       module_graph_free(graph);
       return NULL;
     }
     char *key_settings = NULL;
-    asprintf(&key_settings, "%s/graph=%s/plugin=%s", settings, deps, plugins);
+    asprintf(&key_settings, "%s/graph=%s/plugin=%s", settings, deps,
+             graph->plugin_keys);
     free(deps);
     node->key = key_settings ? module_store_key(node->module->path,
                                                 node->source, key_settings) : NULL;
@@ -252,6 +241,7 @@ void module_graph_free(ModuleGraph *graph) {
     free(node->key);
     free(node->plugin);
   }
+  free(graph->plugin_keys);
   free(graph);
 }
 
@@ -272,21 +262,8 @@ bool module_graph_valid(const ModuleGraph *graph) {
   if (!graph) {
     return false;
   }
-  for (size_t i = 0; i < graph->count; i++) {
-    const GraphNode *node = &graph->nodes[i];
-    if (!node->plugin || !*node->plugin) {
-      continue;
-    }
-    char *current = module_plugin_prepare(node->module->path, node->source);
-    bool matches = current && !strcmp(current, node->plugin);
-    free(current);
-    if (!matches) {
-      if (ylc_config.debug_cache) {
-        fprintf(stderr, "module-cache bypass %s: plugin resources changed during compilation\n",
-                node->module->path);
-      }
-      return false;
-    }
-  }
-  return true;
+  char *current = module_plugin_keys();
+  bool matches = current && !strcmp(current, graph->plugin_keys);
+  free(current);
+  return matches;
 }

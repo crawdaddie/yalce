@@ -1,0 +1,8 @@
+print "caller: before Helpers\n";
+import Helpers;
+import std/Math;
+import Helpers;
+
+print `Int choice={Helpers.choose [|42, 42|]}\n`;
+print `unit={Helpers.unit 2.}; shared PI={Helpers.pi == Math.PI}\n`;
+();

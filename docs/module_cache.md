@@ -100,10 +100,9 @@ recursive folds, callback values, different preceding global-slot allocations,
 and exactly-once helper initialization. Helpers owns its Double `Math.clamp`
 specialization; callers determine the exported generic wrappers' types.
 
-Run `python3 test/test_nested_generics.py` for uncached and whole-script cached
-semantics. It does not yet test independent module reuse. Once the artifact
-loader exists, require Helpers/stdlib hits when switching caller files, not
-merely a hit when repeating the same whole script.
+Run `python3 test/test_nested_generics.py` for source fallback semantics with
+caching enabled and disabled. This fixture does not test independent module
+reuse; whole-script caching has been removed.
 
 ## Implementation sequence
 

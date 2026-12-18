@@ -3,6 +3,7 @@ from pathlib import Path
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -69,6 +70,25 @@ with tempfile.TemporaryDirectory(prefix="ylc-executable-") as directory:
     assert result.returncode == 0, result.stderr
     assert run([root / "main"]).stdout == "73"
     assert run([COMPILER, "--exe", source, "--link"]).returncode != 0
+
+    # Discover native symbols through an import, including a transitive library.
+    libs = root / "native libs"
+    libs.mkdir()
+    leaf = libs / "libleaf.so"
+    bridge = libs / "libbridge.so"
+    subprocess.run(["cc", "-shared", "-fPIC", native, "-o", leaf], check=True)
+    native.write_text("extern int native_value(void); int bridge(void) { return native_value(); }")
+    soname = ["-Wl,-soname,libbridge.so"] if sys.platform == "linux" else []
+    subprocess.run(["cc", "-shared", "-fPIC", native, leaf, *soname, "-o", bridge], check=True)
+    (libs / "Helper.ylc").write_text('let _ = dlopen "./libbridge.so"; '
+                                    'let native_value = extern fn () -> Int; '
+                                    'let bridge = extern fn () -> Int;')
+    caller = libs / "caller.ylc"
+    caller.write_text('import Helper; print `{Helper.bridge () + Helper.native_value ()}`; ()')
+    result = run([COMPILER, "--exe", "-o", output, caller])
+    assert result.returncode == 0, result.stderr
+    result = run([output], cwd=standalone, env={"PATH": str(standalone)})
+    assert result.returncode == 0 and result.stdout == "146", result.stderr
 
     # Failed compilation/linking must preserve an existing artifact.
     output.write_text("preserve")

@@ -16,5 +16,6 @@ typedef enum {
 
 struct MirProgram;
 void mir_register_core_builtins(struct MirProgram *program);
+const char *mir_symbol_library(const char *name);
 
 #endif

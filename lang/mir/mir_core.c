@@ -22,6 +22,7 @@ typedef struct MirComparisonBuiltin {
 
 typedef struct MirDlopenCacheEntry {
   char *path;
+  void *handle;
   struct MirDlopenCacheEntry *next;
 } MirDlopenCacheEntry;
 
@@ -2120,7 +2121,26 @@ static bool mir_compile_time_dlopen_cache_contains(const char *path) {
   return false;
 }
 
-static void mir_compile_time_dlopen_cache_insert(const char *path) {
+// Match JIT lookup order, including symbols supplied by indirect dependencies.
+const char *mir_symbol_library(const char *name) {
+  if (!mir_compile_time_dlopen_cache) {
+    return NULL;
+  }
+  void *symbol = dlsym(RTLD_DEFAULT, name);
+  Dl_info info;
+  if (!symbol || !dladdr(symbol, &info)) {
+    return NULL;
+  }
+  for (MirDlopenCacheEntry *entry = mir_compile_time_dlopen_cache; entry;
+       entry = entry->next) {
+    if (dlsym(entry->handle, name) == symbol) {
+      return info.dli_fname;
+    }
+  }
+  return NULL;
+}
+
+static void remember_library(const char *path, void *handle) {
   if (!path || mir_compile_time_dlopen_cache_contains(path)) {
     return;
   }
@@ -2130,6 +2150,7 @@ static void mir_compile_time_dlopen_cache_insert(const char *path) {
     return;
   }
   entry->path = strdup(path);
+  entry->handle = handle;
   if (!entry->path) {
     free(entry);
     return;
@@ -2192,7 +2213,7 @@ static MirValueId MirDlopenHandler(MirBuilder *builder, Ast *app, MirCtx *ctx,
     return fallback;
   }
 
-  mir_compile_time_dlopen_cache_insert(full_path);
+  remember_library(full_path, handle);
   fprintf(stderr, "loaded %s\n", full_path);
   free(full_path);
   return mir_const_void(builder, app->type, app);
