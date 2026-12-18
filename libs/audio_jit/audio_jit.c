@@ -3783,6 +3783,22 @@ static const AudioBuiltin audio_builtins[] = {
      .arg_order = NULL,
      .kernel_argc = 0},
 
+#define BIQUAD(filter, argc)                                                   \
+  {.name = #filter "_tick", .source_argc = argc,                               \
+   .kernel_symbol = "ylc_audio_" #filter "_kernel",                            \
+   .emit = audio_builtin_emit_num_state, .state_size = sizeof(BiquadState),    \
+   .state_align = __alignof__(BiquadState), .state_name = #filter ".state",    \
+   .lane_expand_mask = AUDIO_ARG_MASK_ALL(argc)}
+    BIQUAD(lpf, 3),
+    BIQUAD(hpf, 3),
+    BIQUAD(bpf, 3),
+    BIQUAD(notch, 3),
+    BIQUAD(lowshelf, 4),
+    BIQUAD(highshelf, 4),
+    BIQUAD(peak, 4),
+    BIQUAD(allpass2, 3),
+#undef BIQUAD
+
     {.name = "decay",
      .source_argc = 2,
      .kernel_symbol = "ylc_audio_decay_kernel",

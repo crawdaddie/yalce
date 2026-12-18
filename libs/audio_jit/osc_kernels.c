@@ -1665,6 +1665,149 @@ __attribute__((always_inline)) double ylc_audio_grains_env_kernel(
   return sample;
 }
 
+typedef enum {
+  LPF, HPF, BPF, NOTCH, LOWSHELF, HIGHSHELF, PEAK, ALLPASS2
+} BiquadKind;
+
+// The wrapper fixes the filter kind so LLVM can discard unrelated formulas.
+static inline __attribute__((always_inline)) void
+biquad_update(BiquadState *s, BiquadKind kind, double spf, double freq,
+              double q, double gain_db) {
+  double w = 2. * M_PI * freq * spf;
+  double c = cos(w);
+  double alpha = sin(w) / (2. * q);
+  double a0 = 1. + alpha;
+  double a1 = -2. * c;
+  double a2 = 1. - alpha;
+  double b0, b1, b2;
+
+  switch (kind) {
+  case LPF:
+    b0 = b2 = (1. - c) / 2.;
+    b1 = 1. - c;
+    break;
+  case HPF:
+    b0 = b2 = (1. + c) / 2.;
+    b1 = -(1. + c);
+    break;
+  case BPF:
+    b0 = alpha;
+    b1 = 0.;
+    b2 = -alpha;
+    break;
+  case NOTCH:
+    b0 = b2 = 1.;
+    b1 = a1;
+    break;
+  case ALLPASS2:
+    b0 = a2;
+    b1 = a1;
+    b2 = a0;
+    break;
+  case PEAK: {
+    double gain = pow(10., gain_db / 40.);
+    b0 = 1. + alpha * gain;
+    b1 = a1;
+    b2 = 1. - alpha * gain;
+    a0 = 1. + alpha / gain;
+    a2 = 1. - alpha / gain;
+    break;
+  }
+  case LOWSHELF:
+  case HIGHSHELF: {
+    double gain = pow(10., gain_db / 40.);
+    double sign = kind == LOWSHELF ? 1. : -1.;
+    double beta = 2. * sqrt(gain) * alpha;
+    double sum = gain + 1.;
+    double diff = gain - 1.;
+    double num = sum - sign * diff * c;
+    double den = sum + sign * diff * c;
+    b0 = gain * (num + beta);
+    b1 = sign * 2. * gain * (diff - sign * sum * c);
+    b2 = gain * (num - beta);
+    a0 = den + beta;
+    a1 = -sign * 2. * (diff + sign * sum * c);
+    a2 = den - beta;
+    break;
+  }
+  }
+
+  s->b0 = b0 / a0;
+  s->b1 = b1 / a0;
+  s->b2 = kind == ALLPASS2 ? 1. : b2 / a0;
+  s->a1 = a1 / a0;
+  s->a2 = a2 / a0;
+  s->freq = freq;
+  s->q = q;
+  s->spf = spf;
+  s->gain_db = gain_db;
+}
+
+// Reuse coefficients across blocks while tracking audio-rate modulation.
+static inline __attribute__((always_inline)) double
+biquad_tick(BiquadState *s, BiquadKind kind, double spf, double freq,
+            double q, double gain_db, double x) {
+  if (freq != s->freq || q != s->q || spf != s->spf || gain_db != s->gain_db) {
+    biquad_update(s, kind, spf, freq, q, gain_db);
+  }
+
+  double y = s->b0 * x + s->b1 * s->x1 + s->b2 * s->x2 -
+             s->a1 * s->y1 - s->a2 * s->y2;
+  s->x2 = s->x1;
+  s->x1 = x;
+  s->y2 = s->y1;
+  s->y1 = y;
+  return y;
+}
+
+__attribute__((always_inline)) double
+ylc_audio_lpf_kernel(BiquadState *s, double spf, double freq, double q,
+                     double x) {
+  return biquad_tick(s, LPF, spf, freq, q, 0., x);
+}
+
+__attribute__((always_inline)) double
+ylc_audio_hpf_kernel(BiquadState *s, double spf, double freq, double q,
+                     double x) {
+  return biquad_tick(s, HPF, spf, freq, q, 0., x);
+}
+
+__attribute__((always_inline)) double
+ylc_audio_bpf_kernel(BiquadState *s, double spf, double freq, double q,
+                     double x) {
+  return biquad_tick(s, BPF, spf, freq, q, 0., x);
+}
+
+__attribute__((always_inline)) double
+ylc_audio_notch_kernel(BiquadState *s, double spf, double freq, double q,
+                     double x) {
+  return biquad_tick(s, NOTCH, spf, freq, q, 0., x);
+}
+
+__attribute__((always_inline)) double
+ylc_audio_lowshelf_kernel(BiquadState *s, double spf, double freq, double q,
+                     double gain_db, double x) {
+  return biquad_tick(s, LOWSHELF, spf, freq, q, gain_db, x);
+}
+
+__attribute__((always_inline)) double
+ylc_audio_highshelf_kernel(BiquadState *s, double spf, double freq, double q,
+                     double gain_db, double x) {
+  return biquad_tick(s, HIGHSHELF, spf, freq, q, gain_db, x);
+}
+
+__attribute__((always_inline)) double
+ylc_audio_peak_kernel(BiquadState *s, double spf, double freq, double q,
+                     double gain_db, double x) {
+  return biquad_tick(s, PEAK, spf, freq, q, gain_db, x);
+}
+
+__attribute__((always_inline)) double
+ylc_audio_allpass2_kernel(BiquadState *s, double spf, double freq, double q,
+                     double x) {
+  return biquad_tick(s, ALLPASS2, spf, freq, q, 0., x);
+}
+
 __attribute__((always_inline)) double ylc_audio_decay_kernel(DecayState *state,
                                                              double spf,
                                                              double decay_time,
@@ -2237,19 +2380,22 @@ ylc_audio_disperser_kernel(DisperserState *state, double spf, double freq,
   } else if (p > 1.0) {
     p = 1.0;
   }
-  double q = 0.5 * pow(100.0, 1.0 - p);
 
-  double w0 = 2.0 * M_PI * f * spf;
-  if (w0 > M_PI) {
-    w0 = M_PI;
+  // All active stages share one tuning, independent of the stage count.
+  if (state->freq != f || state->pinch != p || state->spf != spf) {
+    double q = 0.5 * pow(100.0, 1.0 - p);
+    double w0 = fmin(2.0 * M_PI * f * spf, M_PI);
+    double alpha = sin(w0) / (2.0 * q);
+    double a0 = 1.0 + alpha;
+    state->a1 = -2.0 * cos(w0) / a0;
+    state->a2 = (1.0 - alpha) / a0;
+    state->freq = f;
+    state->pinch = p;
+    state->spf = spf;
   }
-  double cosw = cos(w0);
-  double sinw = sin(w0);
-  double alpha = sinw / (2.0 * q);
-  double a0 = 1.0 + alpha;
-  double a1 = -2.0 * cosw / a0;
-  double a2 = (1.0 - alpha) / a0;
 
+  double a1 = state->a1;
+  double a2 = state->a2;
   double x = input;
   for (int i = 0; i < n; i++) {
     double x1 = state->x1[i];

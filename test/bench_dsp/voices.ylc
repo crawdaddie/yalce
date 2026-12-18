@@ -1,0 +1,15 @@
+open test/fixtures/audio_jit/DSP_noinit;
+let setup = extern fn () -> ();
+let add_voice = extern fn Ptr -> ();
+let run = extern fn () -> ();
+
+let voice = @Audio fn freq cutoff ->
+  Filter.lpf cutoff 0.707 (saw_osc freq) * decay 0.3 (trig 4.)
+;;
+
+let moving = @Audio fn freq cutoff ->
+  Filter.lpf (cutoff + 300. * sin_osc 2.)
+    (0.7 + 0.1 * sin_osc 1.) (saw_osc freq)
+;;
+
+setup ();

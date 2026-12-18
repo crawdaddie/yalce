@@ -13,27 +13,64 @@ static inline double ott_clamp(double value, double lo, double hi) {
   return value;
 }
 
-static inline double audio_jit_ott_filter(double input, double spf,
-                                          double frequency, int high, int stage,
-                                          double *x1, double *x2, double *y1,
-                                          double *y2) {
+// Each crossover shares its denominator across both paths and stages.
+static inline OttCrossover ott_coeffs(double spf, double frequency) {
   const double sqrt_two = 1.4142135623730951;
   double warp = 1.0 / tan(M_PI * frequency * spf);
   double warp_squared = warp * warp;
   double mult = 1.0 / (1.0 + sqrt_two * warp + warp_squared);
-  double b0 = high ? warp_squared * mult : mult;
-  double b1 = high ? -2.0 * b0 : 2.0 * mult;
-  double b2 = b0;
-  double a1 = 2.0 * (1.0 - warp_squared) * mult;
-  double a2 = (1.0 - sqrt_two * warp + warp_squared) * mult;
-  double output = b0 * input + b1 * *x1 + b2 * *x2 - a1 * *y1 - a2 * *y2;
+  return (OttCrossover){
+      .low_b0 = mult,
+      .high_b0 = warp_squared * mult,
+      .a1 = 2.0 * (1.0 - warp_squared) * mult,
+      .a2 = (1.0 - sqrt_two * warp + warp_squared) * mult,
+  };
+}
 
+static inline double ott_stage(double input, const OttCrossover *c,
+                               double b0, double b1, double *x1, double *x2,
+                               double *y1, double *y2) {
+  double output = b0 * input + b1 * *x1 + b0 * *x2 - c->a1 * *y1 - c->a2 * *y2;
   *x2 = *x1;
   *x1 = input;
   *y2 = *y1;
   *y1 = output;
-  (void)stage;
   return output;
+}
+
+static inline void ott_split(OttState *s, double spf, double low_freq,
+                             double high_freq, double input, double *low,
+                             double *mid, double *high) {
+  // Retuning resets both histories, but only changed cutoffs need new coefficients.
+  int low_changed = s->spf != spf || s->low_frequency != low_freq;
+  int high_changed = s->spf != spf || s->high_frequency != high_freq;
+  if (low_changed || high_changed) {
+    OttCrossover lo = low_changed ? ott_coeffs(spf, low_freq) : s->low_cross;
+    OttCrossover hi = high_changed ? ott_coeffs(spf, high_freq) : s->high_cross;
+    *s = (OttState){.spf = spf,
+                    .low_frequency = low_freq,
+                    .high_frequency = high_freq,
+                    .low_cross = lo,
+                    .high_cross = hi};
+  }
+
+  const OttCrossover *c = &s->low_cross;
+  *low = *high = isfinite(input) ? input : 0.;
+  for (int i = 0; i < 2; i++) {
+    *low = ott_stage(*low, c, c->low_b0, 2. * c->low_b0, &s->low_x1[i],
+                     &s->low_x2[i], &s->low_y1[i], &s->low_y2[i]);
+    *high = ott_stage(*high, c, c->high_b0, -2. * c->high_b0, &s->high_x1[i],
+                      &s->high_x2[i], &s->high_y1[i], &s->high_y2[i]);
+  }
+
+  c = &s->high_cross;
+  *mid = *high;
+  for (int i = 2; i < 4; i++) {
+    *mid = ott_stage(*mid, c, c->low_b0, 2. * c->low_b0, &s->low_x1[i],
+                     &s->low_x2[i], &s->low_y1[i], &s->low_y2[i]);
+    *high = ott_stage(*high, c, c->high_b0, -2. * c->high_b0, &s->high_x1[i],
+                      &s->high_x2[i], &s->high_y1[i], &s->high_y2[i]);
+  }
 }
 
 static inline double audio_jit_ott_band(double sample, double spf, int band,
@@ -120,42 +157,10 @@ audio_jit_ott_process(OttState *state, double spf, double depth,
       high_cross_frequency >= 0.5 / spf) {
     return input;
   }
-  if (state->spf != spf || state->low_frequency != low_cross_frequency ||
-      state->high_frequency != high_cross_frequency) {
-    *state = (OttState){0};
-    state->spf = spf;
-    state->low_frequency = low_cross_frequency;
-    state->high_frequency = high_cross_frequency;
-  }
 
-  double x = isfinite(input) ? input : 0.0;
-  double low = audio_jit_ott_filter(x, spf, low_cross_frequency, 0, 0,
-                                    &state->low_x1[0], &state->low_x2[0],
-                                    &state->low_y1[0], &state->low_y2[0]);
-  low = audio_jit_ott_filter(low, spf, low_cross_frequency, 0, 1,
-                             &state->low_x1[1], &state->low_x2[1],
-                             &state->low_y1[1], &state->low_y2[1]);
-
-  double rest = audio_jit_ott_filter(x, spf, low_cross_frequency, 1, 0,
-                                     &state->high_x1[0], &state->high_x2[0],
-                                     &state->high_y1[0], &state->high_y2[0]);
-  rest = audio_jit_ott_filter(rest, spf, low_cross_frequency, 1, 1,
-                              &state->high_x1[1], &state->high_x2[1],
-                              &state->high_y1[1], &state->high_y2[1]);
-
-  double mid = audio_jit_ott_filter(rest, spf, high_cross_frequency, 0, 0,
-                                    &state->low_x1[2], &state->low_x2[2],
-                                    &state->low_y1[2], &state->low_y2[2]);
-  mid = audio_jit_ott_filter(mid, spf, high_cross_frequency, 0, 1,
-                             &state->low_x1[3], &state->low_x2[3],
-                             &state->low_y1[3], &state->low_y2[3]);
-
-  double high = audio_jit_ott_filter(rest, spf, high_cross_frequency, 1, 0,
-                                     &state->high_x1[2], &state->high_x2[2],
-                                     &state->high_y1[2], &state->high_y2[2]);
-  high = audio_jit_ott_filter(high, spf, high_cross_frequency, 1, 1,
-                              &state->high_x1[3], &state->high_x2[3],
-                              &state->high_y1[3], &state->high_y2[3]);
+  double low, mid, high;
+  ott_split(state, spf, low_cross_frequency, high_cross_frequency, input,
+            &low, &mid, &high);
 
   return audio_jit_ott_band(low, spf, 0, depth, upward, downward, attack,
                             release, state) +
@@ -233,36 +238,10 @@ ylc_audio_lr_comp_kernel(OttState *state, double spf, double thresh,
   if (!state || spf <= 0.0 || !isfinite(spf)) {
     return input;
   }
-  if (state->spf != spf) {
-    *state = (OttState){0};
-    state->spf = spf;
-  }
 
-  double x = isfinite(input) ? input : 0.0;
-  double low = audio_jit_ott_filter(x, spf, low_cross_frequency, 0, 0,
-                                    &state->low_x1[0], &state->low_x2[0],
-                                    &state->low_y1[0], &state->low_y2[0]);
-  low = audio_jit_ott_filter(low, spf, low_cross_frequency, 0, 1,
-                             &state->low_x1[1], &state->low_x2[1],
-                             &state->low_y1[1], &state->low_y2[1]);
-  double rest = audio_jit_ott_filter(x, spf, low_cross_frequency, 1, 0,
-                                     &state->high_x1[0], &state->high_x2[0],
-                                     &state->high_y1[0], &state->high_y2[0]);
-  rest = audio_jit_ott_filter(rest, spf, low_cross_frequency, 1, 1,
-                              &state->high_x1[1], &state->high_x2[1],
-                              &state->high_y1[1], &state->high_y2[1]);
-  double mid = audio_jit_ott_filter(rest, spf, high_cross_frequency, 0, 0,
-                                    &state->low_x1[2], &state->low_x2[2],
-                                    &state->low_y1[2], &state->low_y2[2]);
-  mid = audio_jit_ott_filter(mid, spf, high_cross_frequency, 0, 1,
-                             &state->low_x1[3], &state->low_x2[3],
-                             &state->low_y1[3], &state->low_y2[3]);
-  double high = audio_jit_ott_filter(rest, spf, high_cross_frequency, 1, 0,
-                                     &state->high_x1[2], &state->high_x2[2],
-                                     &state->high_y1[2], &state->high_y2[2]);
-  high = audio_jit_ott_filter(high, spf, high_cross_frequency, 1, 1,
-                              &state->high_x1[3], &state->high_x2[3],
-                              &state->high_y1[3], &state->high_y2[3]);
+  double low, mid, high;
+  ott_split(state, spf, low_cross_frequency, high_cross_frequency, input,
+            &low, &mid, &high);
 
   return audio_jit_lr_band(low, spf, 0, thresh, ratio, attack, release, state) +
          audio_jit_lr_band(mid, spf, 1, thresh, ratio, attack, release, state) +
