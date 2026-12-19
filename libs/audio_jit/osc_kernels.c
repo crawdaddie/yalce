@@ -995,7 +995,7 @@ __attribute__((always_inline)) double sf_play_loop_kernel(
 
   int rising = audio_jit_rising_edge(trigger, state->prev_trig);
   double phase = rising ? audio_jit_clamp(start, 0., 1.) : state->phase;
-  if (rate >= 0. && phase >= end_phase) {
+  if (rate >= 0. && phase >= 1.) {
     phase = first_phase;
   } else if (rate < 0. && phase < first_phase) {
     phase = fmax(first_phase, end_phase - 1. / view->frames);
@@ -1005,7 +1005,8 @@ __attribute__((always_inline)) double sf_play_loop_kernel(
   int first = (int)position;
   int second = first + 1 == view->frames ? 0 : first + 1;
   double second_phase = (first + 1.) / view->frames;
-  if (phase >= first_phase && second_phase >= end_phase) {
+  if (phase >= first_phase &&
+      ((phase < end_phase && second_phase >= end_phase) || second_phase >= 1.)) {
     second = (int)floor(first_phase * view->frames) % view->frames;
   }
 
@@ -1020,10 +1021,13 @@ __attribute__((always_inline)) double sf_play_loop_kernel(
                              position - first);
   }
 
+  // Starts past the loop audition the tail before entering the range.
+  double wrap_end = phase >= end_phase ? 1. : end_phase;
   double next = phase + view->samplerate * spf * rate / view->frames;
-  if ((rate >= 0. && next >= end_phase) ||
+  if ((rate >= 0. && next >= wrap_end) ||
       (rate < 0. && next < first_phase)) {
-    next = first_phase + audio_jit_wrap_index(next - first_phase, loop_size);
+    next = first_phase + audio_jit_wrap_index(
+        next - (rate >= 0. ? wrap_end : first_phase), loop_size);
   }
   state->phase = next;
   state->prev_trig = trigger;
