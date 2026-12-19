@@ -21,7 +21,7 @@ with tempfile.TemporaryDirectory() as tmp:
         file.writeframes(b"".join(struct.pack("<hh", *pair) for pair in samples))
 
     env = dict(os.environ, XDG_STATE_HOME=tmp, LD_PRELOAD=str(keys), SDL_AUDIO_DRIVER="invalid",
-               SDL_VIDEO_DRIVER="dummy", EDIT_KEYS="+klvHH:w base.wav\r ........P........q")
+               SDL_VIDEO_DRIVER="dummy", EDIT_KEYS="+klvHH:w base.wav\rP........P........q")
     start = time.monotonic_ns()
     log = subprocess.check_output(
         [here / "edit", "input file.wav"], cwd=root, timeout=5, text=True,
@@ -33,7 +33,7 @@ with tempfile.TemporaryDirectory() as tmp:
     audio = list(struct.iter_unpack("<ff", data[offset:]))
     mix = list(struct.iter_unpack("<dd", (root / "playback.raw").read_bytes()))
     live = [pair for pair in mix if any(pair)]
-    # Both Space and P should render exactly the selection at device rate.
+    # Replaying should render exactly the selection at device rate.
     ratio = 48000 // rate
     assert len(live) == len(audio) * ratio * 2, len(live)
     for actual, expected in zip(live[::ratio], audio * 2, strict=True):
@@ -60,7 +60,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert other.read_bytes()[offset:] == data[offset:], layout
         other.unlink()
     # At sample zoom, a nearby crossing must not swallow a single-frame step.
-    env["EDIT_KEYS"] = "+" * 12 + "vK:w single.wav\rq"
+    env["EDIT_KEYS"] = "+" * 12 + "vL:w single.wav\rq"
     subprocess.run([here / "edit", "input file.wav"], cwd=root, env=env, timeout=5,
                    check=True, stdout=subprocess.PIPE)
     single = root / "single.wav"
@@ -198,7 +198,7 @@ with tempfile.TemporaryDirectory() as tmp:
         file.setparams((1, 2, rate, 0, "NONE", ""))
         file.writeframes(b"".join(struct.pack("<h", i + 1) for i in range(2 * rate)))
     # A successful open replaces file metadata and clears the previous selection.
-    commands = "vK:e ramp.wav\r:e missing.wav\ryq"
+    commands = "vL:e ramp.wav\r:e missing.wav\ryq"
     log = subprocess.check_output([here / "build/editor", "input file.wav"], cwd=root,
                                   env=dict(env, EDIT_KEYS=commands), timeout=5, text=True)
     assert 'ramp.wav" 0.000000000 2.000000000' in log, log
@@ -214,7 +214,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert ramp[-1] > rate / 8
 
     # Pause inside a selection and resume with Space.
-    env["EDIT_KEYS"] = "vGP....p.... ....q"
+    env["EDIT_KEYS"] = "KKP....p.... ....q"
     subprocess.run([here / "edit", "ramp.wav"], cwd=root, env=env,
                    timeout=5, check=True, stdout=subprocess.PIPE)
     mix = [l for l, _ in struct.iter_unpack("<dd", (root / "playback.raw").read_bytes())]
@@ -222,20 +222,21 @@ with tempfile.TemporaryDirectory() as tmp:
     assert len(starts) == 2 and mix[starts[1]] > mix[starts[0]], starts
 
     # Seek while stopped, then paused. Both runs keep the same visual range.
-    env["EDIT_KEYS"] = "lvGjhp....pkjlp....yq"
+    env["EDIT_KEYS"] = "lKKjhp....pkjlp....yq"
     log = subprocess.check_output([here / "edit", "ramp.wav"], cwd=root, env=env,
                                   timeout=5, text=True)
     mix = [l for l, _ in struct.iter_unpack("<dd", (root / "playback.raw").read_bytes())]
     starts = [round(s * 32768) - 1 for i, s in enumerate(mix) if s and not mix[i - 1]]
     fine = 2 * rate // 100
-    assert starts == [rate - fine, rate - 1 + fine], starts
+    assert starts == [rate - fine, rate + fine], starts
     assert 'ramp.wav" 0.020000000 2.000000000' in log, log
 
-    # Change both loop edges, then drag a new range backwards at 2x and resize it.
-    env["EDIT_KEYS"] = "vKK:loop\rp.......K........L........+~86~.......89.......65.......c.......q"
+    # Commit each edited selection as loop points, then disable looping.
+    env["EDIT_KEYS"] = ("LLhhBp.......llLBgBp........cglLLhhBgBp........"
+                        "p+~86~BBp.......p89hBBp.......p65BBp.......cB.......q")
     log = subprocess.check_output([here / "edit", "ramp.wav"], cwd=root, env=dict(env, EDIT_DRAG="1"),
                                   timeout=5, text=True)
-    assert log.count("layout 1") == 1
+    assert log.count("layout 1") == 2
     ramp = [l * 32768 - 1 for l, _ in struct.iter_unpack("<dd", (root / "playback.raw").read_bytes()) if l]
     # Look across the interpolated samples at each wrap.
     wraps = [(a, b) for a, b in zip(ramp, ramp[ratio + 1:]) if a - b > 100]
@@ -246,7 +247,7 @@ with tempfile.TemporaryDirectory() as tmp:
     for lower, upper in [(0, 640), (0, 960), (320, 960), (mouse(6), mouse(8)),
                          (mouse(6), mouse(9)), (mouse(5), mouse(9))]:
         assert any(abs(a - upper) < 3 and abs(b - lower) < 3 for a, b in wraps), (lower, upper)
-    assert ramp[-1] > mouse(9)  # Clearing the selection releases the old end.
+    assert ramp[-1] > mouse(9)  # Disabling looping releases the old end.
 
     # Plain dragging empty space must leave the range alone.
     log = subprocess.check_output([here / "edit", "ramp.wav"], cwd=root, timeout=5,
@@ -312,7 +313,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # Help must consume navigation keys and leave the selection intact.
     result = subprocess.run([here / "edit", "ramp.wav"], cwd=root, timeout=5, check=True,
-                            env=dict(env, EDIT_KEYS="vK:?\rjk\033:'<,'>w helped.wav\rq"),
+                            env=dict(env, EDIT_KEYS="vL:?\rjk\033:'<,'>w helped.wav\rq"),
                             capture_output=True, text=True)
     for binding in ("h/l", "H/L", "J/K", "Ngg", "vw", "Shift+Tab", "Shift+drag", "Up/Down", "Ctrl+P/N",
                     ":?", ":e", ":cd", ":w", ":'<,'>w", ":inputs", ":input", ":monitor",
@@ -356,7 +357,7 @@ with tempfile.TemporaryDirectory() as tmp:
     sounds.mkdir()
     (sounds / "in a.wav").write_bytes(b"keep")
     (sounds / "in b.wav").write_bytes((root / "ramp.wav").read_bytes())
-    commands = (":e ~/sou\tin\t\t\rvK:e missing.wav\r:w cancel.wav\033"
+    commands = (":e ~/sou\tin\t\t\rvL:e missing.wav\r:w cancel.wav\033"
                 ":unknown arg\r:w\r"
                 ":w ~/sou\tin a.wav\r:w ~/sou\tq + 1.wav\rq")
     result = subprocess.run([here / "edit"], cwd=root, timeout=5, check=True,
@@ -370,7 +371,7 @@ with tempfile.TemporaryDirectory() as tmp:
         struct.pack("<f", (i + 1) / 32768) for i in range(2 * rate // 100))
 
     # Vim's explicit range requires a selection, including with path completion.
-    commands = ":'<,'>w empty.wav\rvK:'<,'>w ~/sou\tvisual.wav\rq"
+    commands = ":'<,'>w empty.wav\rvL:'<,'>w ~/sou\tvisual.wav\rq"
     subprocess.run([here / "edit", "ramp.wav"], cwd=root, timeout=5, check=True,
                    env=dict(env, HOME=tmp, EDIT_KEYS=commands), capture_output=True)
     assert not (root / "empty.wav").exists()
@@ -435,7 +436,7 @@ with tempfile.TemporaryDirectory() as tmp:
         selection = rate // 100
         file.writeframes(lane * selection + struct.pack("<hh", -16384, 16384) * selection
                          + lane * (rate - 2 * selection))
-    env.update(EDIT_KEYS="vKBp.......B....:input scarlett 1\rr......rp....q", CHECK_LANES="1")
+    env.update(EDIT_KEYS="vLhBp.......vB....:input scarlett 1\rr......rp....q", CHECK_LANES="1")
     log = subprocess.check_output([here / "edit", "lanes.wav"], cwd=root, env=dict(env, EDIT_LIVE="1"),
                                   timeout=5, text=True)
     left = [int(line.split()[1]) for line in log.splitlines() if line.startswith("left ")]

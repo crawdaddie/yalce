@@ -13,14 +13,35 @@ static struct SoundIoInStream *test_input;
 static atomic_bool heard_input;
 static const float surround[] = {.25f, -.5f, 1.f, -.75f, .125f, -1.f};
 
+// Find the bottom loop handles without depending on window padding.
+static int loop_handle_y(SDL_Surface *screen) {
+  const int handle_inset = 4;
+  for (int y = screen->h - 1; y >= 0; --y) {
+    for (int x = 0; x < screen->w; ++x) {
+      Uint8 r, g, b, a;
+      SDL_ReadSurfacePixel(screen, x, y, &r, &g, &b, &a);
+      if (r > 220 && g > 100 && g < 160 && b < 90) {
+        return y - handle_inset;
+      }
+    }
+  }
+  return 100;
+}
+
 // Feed real key events between frames with SDL's dummy drivers.
 bool SDL_RenderPresent(SDL_Renderer *renderer) {
   static int frame;
   static bool typing;
   const char *keys = getenv("EDIT_KEYS");
+  int drag_y = getenv("EDIT_HANDLE") ? 45 : 100;
+  if (getenv("EDIT_LOOP_HANDLE")) {
+    SDL_Surface *screen = SDL_RenderReadPixels(renderer, NULL);
+    drag_y = loop_handle_y(screen);
+    SDL_DestroySurface(screen);
+  }
   bool (*present)(SDL_Renderer *) = dlsym(RTLD_NEXT, "SDL_RenderPresent");
-  if (!typing && getenv("CHECK_BREAKS") && frame % 2 == 0 &&
-      (frame == 0 || keys[frame / 2] == '.' || keys[frame / 2] == 'q')) {
+  if (!typing && (getenv("CHECK_BREAKS") || getenv("CHECK_LOOPS") || getenv("CHECK_CURSOR")) && frame % 2 == 0 &&
+      (frame == 0 || keys[frame / 2] == '.' || keys[frame / 2] == '!' || keys[frame / 2] == 'q')) {
     SDL_Surface *screen = SDL_RenderReadPixels(renderer, NULL);
     printf("markers");
     bool inside = false;
@@ -43,6 +64,36 @@ bool SDL_RenderPresent(SDL_Renderer *renderer) {
     printf("\n");
     if (captured > 2 && original > 100) {
       printf("live waveform\n");
+    }
+    if (getenv("CHECK_CURSOR") && keys[frame / 2] == '!') {
+      printf("cursor");
+      bool inside_cursor = false;
+      for (int x = 0; x < screen->w; ++x) {
+        Uint8 r, g, b, a;
+        SDL_ReadSurfacePixel(screen, x, 110, &r, &g, &b, &a);
+        bool white = r > 220 && g > 220 && b > 220;
+        if (white && !inside_cursor) {
+          printf(" %d", x);
+        }
+        inside_cursor = white;
+      }
+      printf("\n");
+    }
+    // Loop brackets use orange, independently of selection and slice markers.
+    if (getenv("CHECK_LOOPS")) {
+      printf("loops");
+      bool inside_loop = false;
+      int loop_y = loop_handle_y(screen);
+      for (int x = 0; x < screen->w; ++x) {
+        Uint8 r, g, b, a;
+        SDL_ReadSurfacePixel(screen, x, loop_y, &r, &g, &b, &a);
+        bool orange = r > 220 && g > 100 && g < 160 && b < 90;
+        if (orange && !inside_loop) {
+          printf(" %d", x);
+        }
+        inside_loop = orange;
+      }
+      printf("\n");
     }
     SDL_DestroySurface(screen);
   }
@@ -100,7 +151,7 @@ bool SDL_RenderPresent(SDL_Renderer *renderer) {
         event.type = SDL_EVENT_MOUSE_MOTION;
         event.motion.windowID = window;
         event.motion.x = click ? atoi(getenv("EDIT_CLICK_X")) : wheel ? 68 : 8 + (key - '0') * 10;
-        event.motion.y = getenv("EDIT_HANDLE") ? 45 : 100;
+        event.motion.y = drag_y;
         if (click) {
           SDL_PushEvent(&event);
           SDL_zero(event);

@@ -61,9 +61,9 @@ let clip_help_command = extern fn String -> String -> ();
 let clip_rec_time = extern fn () -> ();
 let clip_header = extern fn Int -> Int -> String -> String -> ();
 let clip_selection = extern fn Int -> Int -> ();
-let clip_waveform = extern fn Int -> Int -> Int -> Int -> Int -> List of Int -> Int ->
+let clip_waveform = extern fn Int -> Int -> Int -> Int -> Int -> Int -> Int -> Int -> List of Int -> Int ->
   (Int -> Int -> Int -> Int -> ()) -> (Int -> ()) -> (Int -> Int -> Double -> ()) ->
-  (Int -> Int -> Int -> ()) -> ();
+  (Int -> Int -> Int -> ()) -> (Int -> Int -> ()) -> ();
 let clip_text = extern fn String -> ();
 let clip_quit = extern fn () -> ();
 
@@ -101,6 +101,9 @@ let file_channels = [| 0 |];
 let cursor = [| 0 |];
 let unset = -1;
 let anchor = [| unset |];
+let selection_end = [| 0 |];
+let loop_first = [| unset |];
+let loop_last = [| unset |];
 let zoom = [| 1 |];
 let wheel_left = [| unset |];
 let paused = [| unset |];
@@ -116,11 +119,14 @@ let play_tick = [| 0u64 |];
 let play_start = [| 0 |];
 let play_end = [| 0 |];
 let loop_start = [| unset |];
+# The first pass may reach EOF before wrapping into the selection.
+let loop_end = [| 0 |];
 
-let clip_begin = fn start finish lower ->
+let clip_begin = fn start finish lower range_end ->
   play_start[0] := start;
   play_end[0] := finish;
   loop_start[0] := lower;
+  loop_end[0] := range_end;
   play_tick[0] := get_current_sample ();
   ()
 ;;
@@ -134,7 +140,7 @@ let position = fn () ->
     let lower = loop_start[0];
     if head < (0u64 + finish) then SF.u64_to_int head else
     if lower == unset then finish else
-    lower + SF.u64_to_int ((head - finish) % (finish - lower))
+    lower + SF.u64_to_int ((head - finish) % (loop_end[0] - lower))
   )
 ;;
 let clip_playing = fn () -> position () < play_end[0];;
@@ -202,11 +208,11 @@ let clip_snap = fn head delta lower upper ->
 
 # The cursor and anchor are frame boundaries, including EOF.
 let first = fn () ->
-  if anchor[0] != unset && anchor[0] < cursor[0] then anchor[0] else cursor[0]
+  if anchor[0] == unset then cursor[0] else Math.min (anchor[0]) (selection_end[0])
 ;;
 let last = fn () ->
   if anchor[0] == unset then file_frames[0] else
-  if anchor[0] > cursor[0] then anchor[0] else cursor[0]
+  Math.max (anchor[0]) (selection_end[0])
 ;;
 
 let clip_stop = fn () ->
@@ -227,7 +233,9 @@ let set_loop = fn node lower finish ->
 let clip_play = fn start end_frame ->
   wheel_left[0] := unset;
   paused[0] := unset;
-  let buffer = clip_buffer start end_frame;
+  let range_end = if mode[0] == repeat then loop_last[0] else end_frame;
+  let finish = if start >= range_end then file_frames[0] else range_end;
+  let buffer = clip_buffer start finish;
   if SF.sf_ref_valid buffer == false then () else (
     let slot = mode[0];
     let channels = SF.sf_buffer_channels buffer;
@@ -243,38 +251,29 @@ let clip_play = fn start end_frame ->
     ) else (set_buf (voice[slot]) buffer_input buffer; ());
     let node = voice[slot];
     set_input_scalar node start_input (Double start / Double (file_frames[0]));
-    let lower = if slot == repeat then first () else unset;
-    if slot == repeat then set_loop node lower end_frame
-    else set_input_scalar node duration_input (clip_duration (end_frame - start));
+    let lower = if slot == repeat then loop_first[0] else unset;
+    if slot == repeat then set_loop node lower range_end
+    else set_input_scalar node duration_input (clip_duration (finish - start));
     set_input_scalar node gate_input 1.;
     set_input_trig node trigger_input;
-    clip_begin start end_frame lower
+    clip_begin start finish lower range_end
   )
 ;;
 
 let select_range = fn fixed moving ->
-  if fixed == moving || (fixed == anchor[0] && moving == cursor[0]) then () else (
+  if fixed == anchor[0] && moving == selection_end[0] then () else (
     anchor[0] := fixed;
+    selection_end[0] := moving;
     cursor[0] := moving;
-    let lower = first ();
-    let finish = last ();
-    let head = position ();
-    if paused[0] != unset && (paused[0] < lower || paused[0] >= finish) then
-      (paused[0] := unset; ()) else ();
-    # Keep the running voice in phase unless the new range excludes the head.
-    if mode[0] != repeat || head >= play_end[0] then () else
-    if head < lower || head >= finish then clip_play lower finish else (
-      set_loop (voice[repeat]) lower finish;
-      clip_begin head finish lower
-    )
+    paused[0] := unset;
+    ()
   )
 ;;
 
+# Leaving visual mode keeps the playhead and committed loop points.
 let clear_selection = fn () ->
-  paused[0] := unset;
-  let at_end = cursor[0] == file_frames[0];
-  let start = if at_end && mode[0] == repeat && clip_playing () then 0 else cursor[0];
-  select_range unset start
+  anchor[0] := unset;
+  ()
 ;;
 
 let seek = fn frame ->
@@ -285,23 +284,17 @@ let seek = fn frame ->
   ()
 ;;
 
-# In visual mode the cursor marks an edge. Seek the playhead independently.
+# Navigation moves the cursor without changing selection or loop points.
 let jump = fn delta ->
   wheel_left[0] := unset;
   let playing = clip_playing ();
-  let bounded = anchor[0] != unset;
-  let lower = if bounded then first () else 0;
-  let upper = last ();
-  if bounded && lower == upper then () else (
-    let head = if playing then clip_end () else
-               if paused[0] != unset then paused[0] else cursor[0];
-    let pos = clip_snap head delta lower upper;
-    if playing == false then (
-      if bounded then (paused[0] := Math.min pos (upper - 1); ()) else seek pos
-    ) else (
-      if bounded then () else (cursor[0] := pos; ());
-      if pos < upper then clip_play pos upper else (let _ = clip_stop (); ())
-    )
+  let pos = clip_snap (cursor[0]) delta 0 (file_frames[0]);
+  cursor[0] := pos;
+  let upper = if mode[0] == repeat then loop_last[0] else file_frames[0];
+  if playing && pos < file_frames[0] then clip_play pos upper else (
+    let _ = clip_stop ();
+    paused[0] := pos;
+    ()
   )
 ;;
 
@@ -309,23 +302,55 @@ let play = fn () ->
   if clip_playing () then (
     let pos = clip_stop ();
     paused[0] := pos;
+    cursor[0] := pos;
     ()
-  ) else if paused[0] != unset then (
-    clip_play (paused[0]) (last ())
+  ) else if paused[0] != unset && paused[0] < file_frames[0] then (
+    clip_play (paused[0]) (file_frames[0])
   ) else (
-    if anchor[0] == unset && cursor[0] == file_frames[0] then seek 0 else ();
-    clip_play (first ()) (last ())
+    if cursor[0] == file_frames[0] then seek 0 else ();
+    clip_play (cursor[0]) (file_frames[0])
   )
 ;;
 
+# Enabling B copies the selection into independent loop points.
 let toggle_loop = fn () ->
-  let playing = clip_playing ();
-  let pos = if playing then clip_stop () else 0;
-  mode[0] := if mode[0] == once then repeat else once;
-  if playing && first () < last () then (
-    let start = if pos < first () || pos >= last () then first () else pos;
-    clip_play start (last ())
-  ) else ()
+  let enabling = mode[0] == once;
+  let selected = anchor[0] != unset;
+  if enabling && file_frames[0] == 0 then clip_status "No audio to loop" else
+  if enabling && selected && first () == last () then clip_status "Select a nonempty loop" else (
+    let playing = clip_playing ();
+    let pos = if playing then clip_stop () else cursor[0];
+    if enabling && selected then (
+      loop_first[0] := first ();
+      loop_last[0] := last ();
+      ()
+    ) else if enabling && loop_first[0] == unset then (
+      loop_first[0] := 0;
+      loop_last[0] := file_frames[0];
+      ()
+    ) else ();
+    mode[0] := if enabling then repeat else once;
+    if playing then clip_play pos (file_frames[0]) else ()
+  )
+;;
+
+let loop_start_edge = 0;
+
+# Loop handles edit only committed points, preserving playback phase when possible.
+let move_loop = fn edge frame ->
+  if loop_first[0] == unset || loop_last[0] <= loop_first[0] then () else (
+    if edge == loop_start_edge then
+      loop_first[0] := Math.max 0 (Math.min frame (loop_last[0] - 1))
+    else loop_last[0] := Math.max (loop_first[0] + 1) (Math.min frame (file_frames[0]));
+    let head = position ();
+    if mode[0] != repeat || head >= play_end[0] then () else
+    if head < loop_first[0] || head >= loop_last[0] then
+      clip_play (loop_first[0]) (loop_last[0])
+    else (
+      set_loop (voice[repeat]) (loop_first[0]) (loop_last[0]);
+      clip_begin head (loop_last[0]) (loop_first[0]) (loop_last[0])
+    )
+  )
 ;;
 
 # SF truncates seconds to frames. Round up to the next nanosecond.
@@ -370,6 +395,9 @@ let loaded = fn frames rate channels ->
   pending_ratio[0] := 0.;
   cursor[0] := 0;
   anchor[0] := unset;
+  loop_first[0] := unset;
+  loop_last[0] := unset;
+  mode[0] := once;
   zoom[0] := 1;
   wheel_left[0] := unset;
   ()
@@ -532,7 +560,7 @@ let command_help = fn name ->
   | "inputs" -> "List recording inputs"
   | "input" -> "[source]   Show or select input, e.g. scarlett 1-2 or dn2 3"
   | "monitor" -> "[on|off]   Toggle or set input monitoring"
-  | "loop" -> "Toggle looping"
+  | "loop" -> "Toggle looping; enabling copies the selection"
   | "break" -> "Mark the cursor or playhead"
   | "chop" -> "[ratio]   Detect attacks. Default 2, lower finds more"
   | "chopn" -> "N   Split into N equal slices"
@@ -552,7 +580,7 @@ let help_commands = fn entries: (List of Command) ->
 let show_help = fn args ->
   clip_help_key "p / Space" "Play or pause";
   clip_help_key "P" "Replay from range start";
-  clip_help_key "B" "Toggle looping";
+  clip_help_key "B" "Toggle looping; enabling copies the selection";
   clip_help_key "h/l" "Seek back/forward 1% of the view";
   clip_help_key "j/k" "Seek back/forward one second";
   clip_help_key "g or 0 / G" "Jump to start/end";
@@ -561,10 +589,11 @@ let show_help = fn args ->
   clip_help_key "Ngg" "Jump to breakpoint N, starting at 1";
   clip_help_key "v" "Start or clear a selection";
   clip_help_key "vw" "Select the current slice";
-  clip_help_key "H/L" "Move selection start left/right";
-  clip_help_key "J/K" "Move selection end left/right";
+  clip_help_key "H/L" "Select left/right by a fine step";
+  clip_help_key "J/K" "Select left/right by one second";
   clip_help_key "Shift+drag" "Create a selection";
   clip_help_key "Drag" "Move a selection edge or breakpoint";
+  clip_help_key "Bottom handles" "Move loop start/end";
   clip_help_key "Double-click" "Select a slice";
   clip_help_key "y/Y" "Copy SF.load_ref_sel / SF.load_ref_sel_opt";
   clip_help_key "m" "Toggle input monitoring";
@@ -647,7 +676,7 @@ let finish_recording = fn () ->
   if finish == unset then () else (
     let start = cursor[0];
     let frames = file_frames[0];
-    let previous = (frames, file_rate[0], start, anchor[0], zoom[0], breakpoints[0], cached[0]);
+    let previous = (frames, file_rate[0], start, anchor[0], selection_end[0], zoom[0], breakpoints[0], cached[0]);
     recordings[0] := previous :: recordings[0];
     breakpoints[0] := take_points start finish frames (breakpoints[0]);
     pending_ratio[0] := 0.;
@@ -663,7 +692,7 @@ let finish_recording = fn () ->
 let undo_recording = fn () ->
   match recordings[0] with
   | [] -> clip_status "No recording to undo"
-  | (frames, rate, start, edge, scale, points, buffer)::rest -> (
+  | (frames, rate, start, edge, selected_end, scale, points, buffer)::rest -> (
       seek start;
       clip_undo ();
       # Retain the saved markers before popping their owner.
@@ -675,6 +704,7 @@ let undo_recording = fn () ->
       cached[0] := buffer;
       zoom[0] := scale;
       anchor[0] := edge;
+      selection_end[0] := selected_end;
       pending_ratio[0] := 0.;
       ()
     )
@@ -712,14 +742,11 @@ let wheel_zoom = fn steps focus: (Int) left: (Int) ->
 let steps_per_view = 100;
 let fine_step = fn () -> Math.max 1 (visible_frames () / steps_per_view);;
 
-let move_start = fn delta ->
-  let finish = last ();
-  if finish > 0 then select_range finish (clip_snap (first ()) delta 0 (finish - 1)) else ()
-;;
-let move_end = fn delta ->
-  let lower = first ();
-  if lower >= file_frames[0] then () else
-  select_range lower (clip_snap (last ()) delta (lower + 1) (file_frames[0]))
+# Shift extends from the cursor, retaining the original selection anchor.
+let extend_selection = fn delta ->
+  let fixed = if anchor[0] == unset || cursor[0] != selection_end[0] then cursor[0] else anchor[0];
+  let moving = clip_snap (cursor[0]) delta 0 (file_frames[0]);
+  select_range fixed moving
 ;;
 
 let playhead = fn pos ->
@@ -744,13 +771,9 @@ let jump_break = fn key number ->
   let pos = position ();
   let (prev, next) = find_break key number (playhead pos) unset (breakpoints[0]);
   let frame = if key == 'b' then prev else next;
-  if frame == unset then clip_status "No matching breakpoint" else
-  if pos >= play_end[0] then seek frame else
-  if anchor[0] != unset && (frame < first () || frame >= last ()) then
-    clip_status "Breakpoint outside selection"
-  else (
-    if anchor[0] == unset then (cursor[0] := frame; ()) else ();
-    clip_play frame (last ())
+  if frame == unset then clip_status "No matching breakpoint" else (
+    cursor[0] := frame;
+    if pos >= play_end[0] then seek frame else clip_play frame (file_frames[0])
   )
 ;;
 
@@ -763,16 +786,16 @@ let command = fn key ->
   | 'u' -> undo_recording ()
   | 'B' -> toggle_loop ()
   | 'b' -> jump_break key 0
-  | 'w' if anchor[0] == cursor[0] -> select_slice (playhead (position ()))
+  | 'w' if anchor[0] != unset && anchor[0] == selection_end[0] -> select_slice (playhead (position ()))
   | 'w' -> jump_break key 0
   | 'h' -> jump (0 - fine_step ())
   | 'l' -> jump (fine_step ())
   | 'j' -> jump (0 - file_rate[0])
   | 'k' -> jump (file_rate[0])
-  | 'H' -> move_start (0 - fine_step ())
-  | 'L' -> move_start (fine_step ())
-  | 'J' -> move_end (0 - fine_step ())
-  | 'K' -> move_end (fine_step ())
+  | 'H' -> extend_selection (0 - fine_step ())
+  | 'L' -> extend_selection (fine_step ())
+  | 'J' -> extend_selection (0 - file_rate[0])
+  | 'K' -> extend_selection (file_rate[0])
   | '0' -> seek 0
   | 'g' -> seek 0
   | 'G' -> seek (file_frames[0])
@@ -780,6 +803,7 @@ let command = fn key ->
       cursor[0] := playhead (position ());
       paused[0] := unset;
       anchor[0] := cursor[0];
+      selection_end[0] := cursor[0];
       ()
     )
   | 'c' -> clear_selection ()
@@ -966,11 +990,12 @@ let draw_wave = fn () ->
     if head < center || head - center >= span then
     Math.min (head / span * span) (frames - span) else center;
   let label = if playing then "PLAY" else if paused[0] != unset then "PAUSED"
-              else if anchor[0] == unset then "NORMAL" else "VISUAL";
+              else if anchor[0] == unset then "NORMAL" else "SELECT";
   clip_header (zoom[0]) head label (if mode[0] == repeat then "   LOOP" else "");
   if anchor[0] != unset then clip_selection (first ()) (last ()) else ();
-  clip_waveform (cursor[0]) (anchor[0]) head left span (breakpoints[0])
-    (drag_point[0]) press_wave drag_wave release_wave wheel_zoom
+  clip_waveform (cursor[0]) (anchor[0]) (selection_end[0]) head left span
+    (if mode[0] == repeat then loop_first[0] else unset) (loop_last[0]) (breakpoints[0])
+    (drag_point[0]) press_wave drag_wave release_wave wheel_zoom move_loop
 ;;
 
 let empty_view_seconds = 5;
@@ -979,8 +1004,8 @@ let draw_recording = fn () ->
   let span = if file_frames[0] == 0 then capture_rate * empty_view_seconds else visible_frames ();
   let left = Math.max 0 (Math.max (head - span) (Math.min (file_frames[0] - span) (cursor[0] - span / 2)));
   clip_rec_time ();
-  clip_waveform (cursor[0]) unset head left span (breakpoints[0])
-    unset press_wave drag_wave release_wave wheel_zoom
+  clip_waveform (cursor[0]) unset unset head left span unset unset (breakpoints[0])
+    unset press_wave drag_wave release_wave wheel_zoom move_loop
 ;;
 
 let frame = fn () ->

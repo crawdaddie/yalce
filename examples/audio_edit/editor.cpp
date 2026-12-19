@@ -851,11 +851,13 @@ struct FrameOffset {
   const FrameOffset *next;
 };
 
-extern "C" void clip_waveform(int cursor, int anchor, int head, int left,
-                              int span, const FrameOffset *points,
+enum class LoopEdge { None = -1, Start, End };
+
+extern "C" void clip_waveform(int cursor, int anchor, int selected_end, int head, int left,
+                              int span, int loop_first, int loop_last, const FrameOffset *points,
                               int grabbed, void (*press)(int, int, int, int),
                               void (*drag)(int), void (*release)(int, int, double),
-                              void (*wheel_zoom)(int, int, int)) {
+                              void (*wheel_zoom)(int, int, int), void (*move_loop)(int, int)) {
   double rate = info.frames ? info.samplerate : record_rate;
   ImVec2 origin = ImGui::GetCursorScreenPos();
   int width = std::max(1, int(ImGui::GetContentRegionAvail().x));
@@ -865,6 +867,7 @@ extern "C" void clip_waveform(int cursor, int anchor, int head, int left,
 
   // Hold the view still while the playhead and selection move.
   static int drag_left, drag_span;
+  static LoopEdge loop_drag = LoopEdge::None;
   if (take) {
     ImGui::Dummy(ImVec2(width, height));
   } else {
@@ -901,19 +904,24 @@ extern "C" void clip_waveform(int cursor, int anchor, int head, int left,
       wheel_zoom(steps, frame, left);
     }
   }
-  double a = std::abs(mouse - x(cursor));
+  double a = std::abs(mouse - x(selected_end));
   double b = std::abs(mouse - x(anchor));
   bool create = ImGui::GetIO().KeyShift;
-  bool edge = !create && anchor >= 0 && anchor != cursor && std::min(a, b) <= grip;
+  bool edge = !create && anchor >= 0 && anchor != selected_end && std::min(a, b) <= grip;
   bool handle = ImGui::GetMousePos().y < origin.y + handle_height;
   float delta = dragging ? ImGui::GetMouseDragDelta(ImGuiMouseButton_Left, 1.f).x : 0;
   auto *draw = ImGui::GetWindowDrawList();
   ImVec2 bottom(origin.x + width, origin.y + height);
+  double loop_a = std::abs(mouse - x(loop_first));
+  double loop_b = std::abs(mouse - x(loop_last));
+  bool loop_handle = !create && loop_first >= 0 && loop_last > loop_first &&
+      ImGui::GetMousePos().y >= bottom.y - handle_height &&
+      std::min(loop_a, loop_b) <= grip;
   draw->PushClipRect(origin, bottom, true);
   draw->AddRectFilled(origin, bottom, IM_COL32(13, 20, 29, 255));
   if (anchor >= 0) {
-    draw->AddRectFilled(ImVec2(x(std::min(cursor, anchor)), origin.y),
-                        ImVec2(x(std::max(cursor, anchor)), bottom.y),
+    draw->AddRectFilled(ImVec2(x(std::min(selected_end, anchor)), origin.y),
+                        ImVec2(x(std::max(selected_end, anchor)), bottom.y),
                         IM_COL32(55, 74, 112, 255));
   }
   int bins = std::min(span, width);
@@ -993,26 +1001,52 @@ extern "C" void clip_waveform(int cursor, int anchor, int head, int left,
     draw->AddTriangleFilled(ImVec2(px - grip, origin.y), ImVec2(px + grip, origin.y),
                             ImVec2(px, origin.y + handle_height), pink);
   }
-  if (hovered && (edge || nearest >= 0)) {
+  if (hovered && (edge || nearest >= 0 || loop_handle)) {
     ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
   }
   if (pressed) {
-    int opposite = edge ? (a <= b ? anchor : cursor) : -1;
-    press(create ? frame : -1, opposite, nearest, ImGui::GetMouseClickedCount(ImGuiMouseButton_Left));
+    loop_drag = loop_handle ? (loop_a <= loop_b ? LoopEdge::Start : LoopEdge::End)
+                            : LoopEdge::None;
+    if (loop_drag == LoopEdge::None) {
+      int opposite = edge ? (a <= b ? anchor : selected_end) : -1;
+      press(create ? frame : -1, opposite, nearest, ImGui::GetMouseClickedCount(ImGuiMouseButton_Left));
+    }
   } else {
     if (delta != 0 && ImGui::GetIO().MouseDelta.x != 0) {
-      drag(frame);
+      if (loop_drag != LoopEdge::None) {
+        move_loop(static_cast<int>(loop_drag), frame);
+      } else {
+        drag(frame);
+      }
     }
     if (released) {
-      release(frame, preview, delta);
+      if (loop_drag == LoopEdge::None) {
+        release(frame, preview, delta);
+      }
+      loop_drag = LoopEdge::None;
     }
   }
-  if (anchor >= 0) {
-    marker(anchor, IM_COL32(255, 195, 86, 255));
+  constexpr auto loop_color = IM_COL32(255, 132, 48, 255);
+  if (loop_first >= 0 && loop_last > loop_first) {
+    marker(loop_first, loop_color);
+    marker(loop_last, loop_color);
   }
-  marker(cursor, IM_COL32(255, 195, 86, 255));
+  if (anchor >= 0) {
+    constexpr auto selection_color = IM_COL32(255, 195, 86, 255);
+    marker(anchor, selection_color);
+    marker(selected_end, selection_color);
+  }
+  marker(cursor, IM_COL32_WHITE);
   if (head != cursor) {
     marker(head, IM_COL32_WHITE);
+  }
+  // Bottom handles distinguish loops from selection edges and top slice handles.
+  if (loop_first >= 0 && loop_last > loop_first) {
+    for (int point : {loop_first, loop_last}) {
+      float px = x(point);
+      draw->AddTriangleFilled(ImVec2(px - grip, bottom.y), ImVec2(px + grip, bottom.y),
+                              ImVec2(px, bottom.y - handle_height), loop_color);
+    }
   }
   draw->PopClipRect();
   ImGui::Text("%.5f s     -     %.5f s", left / rate, (left + span) / rate);

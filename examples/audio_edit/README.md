@@ -38,16 +38,17 @@ The optional `edit` launcher uses `-O0` and works from other directories.
 | `Ngg` | Jump to breakpoint N, counting from 1. Esc cancels the count |
 | `+` / `-` | Zoom in / out. Hold to repeat on the keyboard or keypad |
 | Mouse wheel | Zoom in / out around the pointer over the waveform |
-| `v` | Start or clear selection. Extend left with `H` or right with `K` |
+| `v` | Start or clear a selection |
 | `vw` | Select the entire slice containing the cursor or playhead |
 | `Esc` | Clear selection |
 | `p` or `Space` | Play / pause |
 | `P` | Replay from the range start |
-| `B` or `:loop` | Toggle looping for the selection or cursor through EOF |
-| `H` / `L` | Move the selection start back / forward by one fine step |
-| `J` / `K` | Move the selection end back / forward by one fine step |
+| `B` or `:loop` | Toggle looping; enabling copies the selection into loop points |
+| `H` / `L` | Extend a selection left / right by one fine step |
+| `J` / `K` | Extend a selection left / right by one second |
 | Shift + left drag | Create a selection in either direction |
 | Left drag | Move a pink breakpoint or resize an existing selection edge |
+| Orange bottom handles | Drag the loop start or end independently |
 | Double-click | Select the whole slice under the pointer |
 | `:?` | Show all bindings and commands over the waveform and print them to the terminal |
 | `:` | Open the command line. Enter runs the command, Esc cancels |
@@ -146,8 +147,8 @@ Markers stop one frame before their neighbors.
 
 After `:chopn 16`, type `12ggvw` to select the twelfth slice.
 A breakpoint belongs to the slice starting there. File start and EOF
-bound the outer slices. During playback, breakpoint jumps move the live
-playhead within the current selection.
+bound the outer slices. During playback, breakpoint jumps move the cursor and live playhead
+without changing the selection or loop points.
 
 ## Registering commands
 
@@ -170,13 +171,18 @@ limited to half the step so a one-frame seek stays exact.
 Either channel can supply the crossing. Both move together. Without a
 nearby crossing, the requested position stays unchanged.
 
-In visual mode, `h/l` and `j/k` seek inside the selection without moving
-either edge, even when stopped or paused. `p` plays from the new position.
-During playback, seeks start from the live playhead. With looping enabled, keyboard
-and mouse edits update the loop immediately. If the playhead falls outside
-the new range, playback jumps to its start.
+`h/j/k/l` move the cursor without changing the selection. Hold Shift to
+start a selection at the cursor or extend it. Selection edges remain draggable.
+The selection is used by export and copy, independently of looping.
 
-Playback, copy and export use the selection, or the cursor through EOF.
+`B` toggles looping. Enabling it copies the selection into separate orange
+loop markers. Drag their orange bottom handles to edit either loop point.
+Moving, editing or clearing the selection leaves the loop unchanged. Without a selection, `B` reuses the saved loop, or the whole file.
+
+`p` plays from the cursor. Before the loop, playback enters it; after it,
+playback reaches EOF before returning to the loop. `P` restarts at the selection start.
+
+Copy and export use the selection, or the cursor through EOF.
 Paste the expression into YLC with `libs/audio_jit/SF` imported.
 For one source the snippet references its absolute path. With multiple
 sources, copying renders that range to a new `clip-*.wav` in the working directory.

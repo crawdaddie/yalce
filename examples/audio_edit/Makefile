@@ -27,4 +27,5 @@ native: libedit_audio.so
 		examples/audio_edit/editor.ylc
 
 test: native
+	python3 test_cursor.py
 	EDIT_OVERWITCH="$(overwitch)" python3 test.py
