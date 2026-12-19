@@ -31,6 +31,7 @@ extern YlcHostLoopFn ylc_host_loop_cb;
 void __set_break_repl_flag(bool f);
 void __set_break_repl_cb(void (*cb)(void)); // Proper function pointer type
 void ylc_host_loop_register(YlcHostLoopFn cb);
+void ylc_native_main_wait(void);
 void __clear_gui_loop_stop(void);
 void __request_gui_loop_stop(void);
 bool __gui_loop_should_stop(void);

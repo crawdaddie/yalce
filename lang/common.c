@@ -1,5 +1,6 @@
 #include "common.h"
 #include <stdbool.h>
+#include <unistd.h>
 
 // Return 64-bit FNV-1a hash for key (known length rather than null-terminated).
 // See description: https://en.wikipedia.org/wiki/Fowler–Noll–Vo_hash_function
@@ -40,3 +41,17 @@ void __clear_gui_loop_stop(void) { __GUI_LOOP_STOP_REQUESTED = false; }
 void __request_gui_loop_stop(void) { __GUI_LOOP_STOP_REQUESTED = true; }
 
 bool __gui_loop_should_stop(void) { return __GUI_LOOP_STOP_REQUESTED; }
+
+void ylc_native_main_wait(void) {
+  if (ylc_host_loop_cb != NULL) {
+    ylc_host_loop_cb(NULL, NULL);
+    return;
+  }
+
+  extern int ylc_audio_running(void) __attribute__((weak));
+  if (ylc_audio_running != NULL && ylc_audio_running()) {
+    for (;;) {
+      pause();
+    }
+  }
+}

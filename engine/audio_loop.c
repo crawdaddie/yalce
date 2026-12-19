@@ -683,6 +683,8 @@ void set_input_device(_String name) {
 }
 static int audio_started = 0;
 
+int ylc_audio_running(void) { return audio_started; }
+
 int init_audio() {
   if (audio_started) {
     return 0;

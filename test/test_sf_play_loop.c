@@ -73,7 +73,26 @@ static void test_fractional_wrap(void) {
   assert_sample(audio_jit_read_linear(samples, 4, 8.5), 1.);
 }
 
+// Audition outside the range, then wrap into the selected loop.
+static void test_start_outside_loop(void) {
+  const double samples[] = {0., 1., 2., 3., 4., 5., 6., 7.};
+  SfBufferView view = {samples, 8, 1, 8};
+  BufplayState state = {0};
+
+  assert_sample(play(&state, &view, 1., 0.125, 0.25, 0.5, 1.), 1.);
+  assert_sample(play(&state, &view, 1., 0.125, 0.25, 0.5, 0.), 2.);
+
+  assert_sample(play(&state, &view, 1., 0.75, 0.25, 0.5, 1.), 6.);
+  assert_sample(play(&state, &view, 1., 0.75, 0.25, 0.5, 0.), 7.);
+  assert_sample(play(&state, &view, 1., 0.75, 0.25, 0.5, 0.), 2.);
+
+  assert_sample(play(&state, &view, 0.5, 0.875, 0.25, 0.5, 1.), 7.);
+  assert_sample(play(&state, &view, 0.5, 0.875, 0.25, 0.5, 0.), 4.5);
+  assert_sample(play(&state, &view, 0.5, 0.875, 0.25, 0.5, 0.), 2.);
+}
+
 int main(void) {
+  test_start_outside_loop();
   test_fractional_wrap();
   test_forward_loop();
   test_reverse_loop();

@@ -6,7 +6,7 @@ SRCS := $(wildcard *.c)
 OBJS := $(SRCS:%.c=$(BUILD_DIR)/%.o)
 CONFIG_OBJ := $(BUILD_DIR)/ylc_config.o
 OBJS += $(CONFIG_OBJ)
-COMPILER_OPTIONS := -g -fPIC
+COMPILER_OPTIONS := -O3 -g -fPIC
 COMPILER_OPTIONS += -MMD -MP
 DEPS := $(OBJS:.o=.d)
 
@@ -79,6 +79,8 @@ test: | $(BUILD_DIR)
 	$(BUILD_DIR)/test_audio_clock
 	$(CC) -g -I. -I../lang/ -o $(BUILD_DIR)/test_scheduling test/test_scheduling.c -lm -lpthread
 	$(BUILD_DIR)/test_scheduling
+	$(CC) -g -I. -I../lang/ -o $(BUILD_DIR)/test_scheduler_invariants test/test_scheduler_invariants.c -lm -lpthread
+	$(BUILD_DIR)/test_scheduler_invariants
 	$(CC) -g -I. -o $(BUILD_DIR)/test_audio_loop_utils \
 		test/test_audio_loop_utils.c audio_loop_utils.c -lsoundio -lm
 	$(BUILD_DIR)/test_audio_loop_utils

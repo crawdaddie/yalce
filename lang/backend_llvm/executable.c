@@ -36,8 +36,45 @@ static void add_main(LLVMModuleRef module) {
   LLVMBuildCall2(builder, args_type, set_args, args, 2, "");
   LLVMValueRef entry = LLVMGetNamedFunction(module, "__ylc_main");
   LLVMBuildCall2(builder, LLVMGlobalGetValueType(entry), entry, NULL, 0, "");
+  LLVMTypeRef wait_type =
+      LLVMFunctionType(LLVMVoidTypeInContext(context), NULL, 0, 0);
+  LLVMValueRef wait = LLVMGetNamedFunction(module, "ylc_native_main_wait");
+  if (!wait) {
+    wait = LLVMAddFunction(module, "ylc_native_main_wait", wait_type);
+  }
+  LLVMBuildCall2(builder, wait_type, wait, NULL, 0, "");
   LLVMBuildRet(builder, LLVMConstInt(integer, 0, 0));
   LLVMDisposeBuilder(builder);
+}
+
+static bool executable_tool(const char *path) {
+  return path && *path && access(path, X_OK) == 0;
+}
+
+static bool tool_in_path(const char *name) {
+  const char *path = getenv("PATH");
+  if (!path || !*path) {
+    return false;
+  }
+  size_t name_len = strlen(name);
+  const char *start = path;
+  for (;;) {
+    const char *end = strchr(start, ':');
+    size_t dir_len = end ? (size_t)(end - start) : strlen(start);
+    char candidate[4096];
+    if (dir_len + 1 + name_len < sizeof(candidate)) {
+      memcpy(candidate, start, dir_len);
+      candidate[dir_len] = '/';
+      memcpy(candidate + dir_len + 1, name, name_len + 1);
+      if (executable_tool(candidate)) {
+        return true;
+      }
+    }
+    if (!end) {
+      return false;
+    }
+    start = end + 1;
+  }
 }
 
 // Only used externs need a runtime library. Compiler plugins may also export
@@ -75,8 +112,12 @@ static int link_executable(const char *object, const char *output, ht *libraries
       fprintf(stderr, "Cannot read %s. Run make runtime-lto\n", archive);
       return EXIT_FAILURE;
     }
-    if (access(compiler, X_OK) || access(YLC_LLVM_BIN "/ld.lld", X_OK)) {
-      fprintf(stderr, "Install Clang and LLD in %s for --lto\n", YLC_LLVM_BIN);
+    if (!executable_tool(compiler) ||
+        (!executable_tool(YLC_LLVM_BIN "/ld.lld") &&
+         !tool_in_path("ld.lld"))) {
+      fprintf(stderr,
+              "Install Clang and LLD in %s or add ld.lld to PATH for --lto\n",
+              YLC_LLVM_BIN);
       return EXIT_FAILURE;
     }
   }

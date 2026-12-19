@@ -10,6 +10,7 @@ struct IntArray {
 };
 
 int init_audio();
+int ylc_audio_running(void);
 
 void set_block_time(struct timespec *to_set);
 struct timespec get_block_time();

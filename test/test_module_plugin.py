@@ -68,7 +68,26 @@ with tempfile.TemporaryDirectory(prefix='ylc-plugin-cache-') as directory:
     run('miss')
     run('hit')
 
+    # Undeclared dlopen of a constructor-registering provider still caches,
+    # keyed on the resources it contributes.
+    module.write_text('let _ = dlopen "./provider.so";\nlet value = 42;\n')
+    run('miss')
+    run('hit')
+    resource.write_text('plain revision')
+    run('miss')
+    run('hit')
+
+    # A truly plain library contributes no providers and caches too.
+    plain = root / 'plain.c'
+    plain.write_text('int plain_value(void) { return 7; }\n')
+    subprocess.run(['cc', '-shared', '-fPIC', str(plain), '-o', root / 'plain.so'],
+                   check=True, timeout=TIMEOUT)
+    module.write_text('let _ = dlopen "./plain.so";\nlet value = 42;\n')
+    run('miss')
+    run('hit')
+
     # A provider must accept the library and supply readable resources.
+    declare()
     run(environment=dict(env, YLC_TEST_PLUGIN=str(root / 'wrong.so')))
     resource.unlink()
     run()

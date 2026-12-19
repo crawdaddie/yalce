@@ -43,6 +43,7 @@ static const int scheduler_rt_priority = 10;
 static pthread_mutex_t scheduler_mutex = PTHREAD_MUTEX_INITIALIZER;
 static bool scheduler_fds_ready = false;
 static bool scheduler_thread_started = false;
+static bool scheduler_sleeping = false;
 
 // Lock-free queue for sample-accurate events
 typedef struct {
@@ -64,9 +65,10 @@ enum TaskMute { TASK_AUDIBLE, TASK_MUTED };
 
 typedef struct SchedulerTask {
   enum TaskMute mute;
-  bool cancelled;
+  _Atomic bool cancelled;
   bool audio_cancel_sent;
-  bool completed;
+  _Atomic bool completed;
+  _Atomic bool effectively_muted;
   double sample_remainder;
   struct SchedulerTask *parent;
   struct SchedulerTask **children;
@@ -119,6 +121,62 @@ static size_t scheduler_tasks_size = 0;
 static size_t scheduler_tasks_cap = 0;
 static _Thread_local SchedulerTask *current_task = NULL;
 
+/* Open-addressed handle registry: stores array index + 1, preserving O(1)
+   validation without dereferencing untrusted handles. */
+static size_t *task_table = NULL;
+static size_t task_table_cap = 0;
+static size_t task_table_entries = 0;
+
+static size_t task_hash(const void *ptr) {
+  uintptr_t value = (uintptr_t)ptr;
+  value ^= value >> 16;
+  value *= (uintptr_t)0x7feb352dU;
+  value ^= value >> 15;
+  value *= (uintptr_t)0x846ca68bU;
+  value ^= value >> 16;
+  return (size_t)value;
+}
+
+static void task_table_rehash(size_t next_cap) {
+  size_t *next = calloc(next_cap, sizeof(*next));
+  if (!next) {
+    return;
+  }
+  size_t mask = next_cap - 1;
+  for (size_t i = 0; i < task_table_cap; ++i) {
+    size_t key = task_table[i];
+    if (!key) {
+      continue;
+    }
+    size_t pos = task_hash(scheduler_tasks[key - 1]) & mask;
+    while (next[pos]) {
+      pos = (pos + 1) & mask;
+    }
+    next[pos] = key;
+  }
+  free(task_table);
+  task_table = next;
+  task_table_cap = next_cap;
+}
+
+static void task_table_insert(size_t index) {
+  if (task_table_cap == 0) {
+    task_table_rehash(INITIAL_TASK_CAPACITY * 2);
+  } else if ((task_table_entries + 1) * 2 > task_table_cap) {
+    task_table_rehash(task_table_cap * 2);
+  }
+  if (!task_table) {
+    return;
+  }
+  size_t mask = task_table_cap - 1;
+  size_t pos = task_hash(scheduler_tasks[index]) & mask;
+  while (task_table[pos]) {
+    pos = (pos + 1) & mask;
+  }
+  task_table[pos] = index + 1;
+  task_table_entries++;
+}
+
 static void init_task_store(void) {
   if (scheduler_tasks) {
     return;
@@ -126,19 +184,30 @@ static void init_task_store(void) {
   scheduler_tasks = malloc(sizeof(SchedulerTask *) * INITIAL_TASK_CAPACITY);
   scheduler_tasks_cap = scheduler_tasks ? INITIAL_TASK_CAPACITY : 0;
   scheduler_tasks_size = 0;
+  if (task_table) {
+    memset(task_table, 0, task_table_cap * sizeof(*task_table));
+    task_table_entries = 0;
+  }
 }
 
 static SchedulerTask *find_task(void *handle) {
   SchedulerTask *needle = (SchedulerTask *)handle;
-  if (!needle) {
+  if (!needle || !scheduler_tasks || scheduler_tasks_size == 0 || !task_table) {
     return NULL;
   }
-  for (size_t i = 0; i < scheduler_tasks_size; ++i) {
-    if (scheduler_tasks[i] == needle) {
-      return scheduler_tasks[i];
+  size_t mask = task_table_cap - 1;
+  size_t pos = task_hash(needle) & mask;
+  for (;;) {
+    size_t key = task_table[pos];
+    if (!key) {
+      return NULL;
     }
+    size_t index = key - 1;
+    if (index < scheduler_tasks_size && scheduler_tasks[index] == needle) {
+      return needle;
+    }
+    pos = (pos + 1) & mask;
   }
-  return NULL;
 }
 
 static SchedulerTask *create_task(SchedulerCallback callback, void *userdata,
@@ -168,8 +237,24 @@ static SchedulerTask *create_task(SchedulerCallback callback, void *userdata,
   task->callback = callback;
   task->userdata = userdata;
   task->parent = parent;
+  atomic_store(&task->effectively_muted,
+               parent && atomic_load(&parent->effectively_muted));
   scheduler_tasks[scheduler_tasks_size++] = task;
+  task_table_insert(scheduler_tasks_size - 1);
   return task;
+}
+
+static void propagate_mute(SchedulerTask *task) {
+  if (!task) {
+    return;
+  }
+  bool parent_muted =
+      task->parent && atomic_load(&task->parent->effectively_muted);
+  atomic_store(&task->effectively_muted,
+               task->mute == TASK_MUTED || parent_muted);
+  for (size_t i = 0; i < task->num_children; ++i) {
+    propagate_mute(task->children[i]);
+  }
 }
 
 static void set_task_mute(void *handle, enum TaskMute mute) {
@@ -177,6 +262,7 @@ static void set_task_mute(void *handle, enum TaskMute mute) {
   SchedulerTask *task = find_task(handle);
   if (task) {
     task->mute = mute;
+    propagate_mute(task);
   }
   pthread_mutex_unlock(&scheduler_mutex);
 }
@@ -188,14 +274,14 @@ bool task_is_muted(void *handle) {
   if (!handle) {
     return false;
   }
+  /* Hot path: the current task token is already live on this thread. */
+  if ((SchedulerTask *)handle == current_task && current_task) {
+    return atomic_load(&current_task->effectively_muted);
+  }
 
-  // Parent gates remain live, including for children forked before muting.
   pthread_mutex_lock(&scheduler_mutex);
   SchedulerTask *task = find_task(handle);
-  while (task && task->mute != TASK_MUTED) {
-    task = task->parent;
-  }
-  bool muted = task != NULL;
+  bool muted = task && atomic_load(&task->effectively_muted);
   pthread_mutex_unlock(&scheduler_mutex);
   return muted;
 }
@@ -217,21 +303,25 @@ static void task_add_child(SchedulerTask *parent, SchedulerTask *child) {
   }
 
   parent->children[parent->num_children++] = child;
+  propagate_mute(child);
 }
 
-static void cancel_task_recursive(SchedulerTask *task) {
-  if (!task || task->cancelled) {
+static void cancel_task_recursive(SchedulerTask *task, uint64_t tick) {
+  if (!task || atomic_load(&task->cancelled)) {
     return;
   }
 
-  task->cancelled = true;
+  atomic_store(&task->cancelled, true);
+  cancel_audio_task(&ctx.msg_queue, task, tick);
+  task->audio_cancel_sent = true;
   for (size_t i = 0; i < task->num_children; ++i) {
-    cancel_task_recursive(find_task(task->children[i]));
+    cancel_task_recursive(task->children[i], tick);
   }
 }
 
 static bool task_is_done(SchedulerTask *task) {
-  return task && (task->cancelled || task->completed);
+  return task &&
+         (atomic_load(&task->cancelled) || atomic_load(&task->completed));
 }
 
 static uint64_t scheduler_seconds_to_samples(double seconds) {
@@ -375,23 +465,20 @@ void scheduler_wake() {
 #endif
 }
 
-static void push_task_event(SchedulerTask *task, uint64_t delay_in_samples,
-                            uint64_t target_base, uint64_t dispatch_base) {
-  if (!task || task_is_done(task)) {
-    return;
+static bool request_wake_locked(void) {
+  if (!scheduler_sleeping || !scheduler_fds_ready) {
+    return false;
   }
+  scheduler_sleeping = false;
+  return true;
+}
 
+/* Caller must hold scheduler_mutex. */
+static bool push_event_locked(SchedulerEvent event) {
   EventHeap *queue = &scheduler_queue;
-  pthread_mutex_lock(&scheduler_mutex);
   init_heap(queue);
   if (!queue->events) {
-    pthread_mutex_unlock(&scheduler_mutex);
-    return;
-  }
-
-  if (task_is_done(task)) {
-    pthread_mutex_unlock(&scheduler_mutex);
-    return;
+    return false;
   }
 
   if (queue->size >= queue->capacity) {
@@ -400,70 +487,52 @@ static void push_task_event(SchedulerTask *task, uint64_t delay_in_samples,
     SchedulerEvent *events =
         realloc(queue->events, sizeof(SchedulerEvent) * next_cap);
     if (!events) {
-      pthread_mutex_unlock(&scheduler_mutex);
-      return;
+      return false;
     }
     queue->events = events;
     queue->capacity = next_cap;
   }
 
+  queue->events[queue->size] = event;
+  heapify_up(queue, queue->size);
+  queue->size++;
+  return request_wake_locked();
+}
+
+/* Caller must hold scheduler_mutex. */
+static bool push_task_event_locked(SchedulerTask *task,
+                                   uint64_t delay_in_samples,
+                                   uint64_t target_base,
+                                   uint64_t dispatch_base) {
+  if (!task || task_is_done(task)) {
+    return false;
+  }
+
   uint64_t target_time = target_base + delay_in_samples;
   uint64_t dispatch_time = task_dispatch_tick(target_time, dispatch_base);
-
   SchedulerEvent event = {.callback = task->callback,
                           .userdata = task->userdata,
                           .task = task,
                           .tick = target_time,
                           .dispatch_tick = dispatch_time,
                           .sequence = next_event_sequence++};
+  return push_event_locked(event);
+}
 
-  queue->events[queue->size] = event;
-
-  heapify_up(queue, queue->size);
-  queue->size++;
-
-  bool is_earliest = (queue->events[0].dispatch_tick == dispatch_time);
+static void push_task_event(SchedulerTask *task, uint64_t delay_in_samples,
+                            uint64_t target_base, uint64_t dispatch_base) {
+  pthread_mutex_lock(&scheduler_mutex);
+  bool wake = push_task_event_locked(task, delay_in_samples, target_base,
+                                     dispatch_base);
   pthread_mutex_unlock(&scheduler_mutex);
-
-  if (is_earliest && scheduler_fds_ready) {
-    SCHED_DBG("push_task_event: new earliest tick=%llu, arming timer",
-              (unsigned long long)dispatch_time);
-    arm_timer(dispatch_time);
+  if (wake) {
     scheduler_wake();
-  } else {
-    SCHED_DBG("push_task_event: tick=%llu (earliest=%llu, heap size=%zu)",
-              (unsigned long long)dispatch_time,
-              (unsigned long long)queue->events[0].dispatch_tick, queue->size);
   }
 }
 
 void push_event(void (*callback)(void *, uint64_t), void *userdata,
                 uint64_t delay_in_samples, uint64_t base_time) {
-
-  EventHeap *queue = &scheduler_queue;
-  pthread_mutex_lock(&scheduler_mutex);
-  init_heap(queue);
-  if (!queue->events) {
-    pthread_mutex_unlock(&scheduler_mutex);
-    return;
-  }
-
-  if (queue->size >= queue->capacity) {
-    size_t next_cap =
-        queue->capacity > 0 ? queue->capacity * 2 : INITIAL_CAPACITY;
-    SchedulerEvent *events =
-        realloc(queue->events, sizeof(SchedulerEvent) * next_cap);
-    if (!events) {
-      pthread_mutex_unlock(&scheduler_mutex);
-      return;
-    }
-    queue->events = events;
-    queue->capacity = next_cap;
-  }
-
-  // Calculate absolute timestamp for next event
   uint64_t target_time = base_time + delay_in_samples;
-
   SchedulerEvent event = {.callback = callback,
                           .userdata = userdata,
                           .task = NULL,
@@ -471,24 +540,11 @@ void push_event(void (*callback)(void *, uint64_t), void *userdata,
                           .dispatch_tick = target_time,
                           .sequence = next_event_sequence++};
 
-  queue->events[queue->size] = event;
-
-  heapify_up(queue, queue->size);
-  queue->size++;
-
-  // did this event become the new earliest?
-  bool is_earliest = (queue->events[0].dispatch_tick == target_time);
+  pthread_mutex_lock(&scheduler_mutex);
+  bool wake = push_event_locked(event);
   pthread_mutex_unlock(&scheduler_mutex);
-
-  if (is_earliest && scheduler_fds_ready) {
-    SCHED_DBG("push_event: new earliest tick=%llu, arming timer",
-              (unsigned long long)target_time);
-    arm_timer(target_time);
+  if (wake) {
     scheduler_wake();
-  } else {
-    SCHED_DBG("push_event: tick=%llu (earliest=%llu, heap size=%zu)",
-              (unsigned long long)target_time,
-              (unsigned long long)queue->events[0].dispatch_tick, queue->size);
   }
 }
 static _Thread_local uint64_t sched_now = 0;
@@ -562,13 +618,8 @@ static void fire_events(int count) {
   for (int i = 0; i < count; i++) {
     SchedulerEvent event = pending_batch[i];
 
-    if (event.task) {
-      pthread_mutex_lock(&scheduler_mutex);
-      bool cancelled = task_is_done(event.task);
-      pthread_mutex_unlock(&scheduler_mutex);
-      if (cancelled) {
-        continue;
-      }
+    if (event.task && task_is_done(event.task)) {
+      continue;
     }
 
     cur_tick = event.tick;
@@ -599,29 +650,52 @@ void *scheduler_thread_fn(void *arg) {
   SCHED_DBG("thread started, kqueue_fd=%d wake_fd=%d", kqueue_fd, wake_pipe[0]);
   struct kevent events[2];
   for (;;) {
+    sched_now = get_current_sample();
+    uint64_t now = sched_now;
+
+    for (;;) {
+      pthread_mutex_lock(&scheduler_mutex);
+      int count = collect_due_events(now);
+      pthread_mutex_unlock(&scheduler_mutex);
+      if (count == 0) {
+        break;
+      }
+      fire_events(count);
+    }
+
     struct timespec timeout;
     struct timespec *timeout_ptr = NULL;
-
     pthread_mutex_lock(&scheduler_mutex);
-    if (scheduler_queue.size > 0) {
-      uint64_t now = get_current_sample();
-      uint64_t target = scheduler_queue.events[0].dispatch_tick;
-      int sample_rate = ctx_sample_rate();
-      if (sample_rate <= 0) {
-        sample_rate = 48000;
+    bool due_now = scheduler_queue.size > 0 &&
+                   scheduler_queue.events[0].dispatch_tick <= now;
+    if (!due_now) {
+      if (scheduler_queue.size > 0) {
+        uint64_t target = scheduler_queue.events[0].dispatch_tick;
+        int sample_rate = ctx_sample_rate();
+        if (sample_rate <= 0) {
+          sample_rate = 48000;
+        }
+        double seconds =
+            target <= now ? 0.0 : (double)(target - now) / sample_rate;
+        timeout.tv_sec = (time_t)seconds;
+        timeout.tv_nsec = (long)((seconds - (double)timeout.tv_sec) * 1e9);
+        if (timeout.tv_sec == 0 && timeout.tv_nsec == 0) {
+          timeout.tv_nsec = 1;
+        }
+        timeout_ptr = &timeout;
       }
-      double seconds =
-          target <= now ? 0.0 : (double)(target - now) / sample_rate;
-      timeout.tv_sec = (time_t)seconds;
-      timeout.tv_nsec = (long)((seconds - (double)timeout.tv_sec) * 1e9);
-      if (timeout.tv_sec == 0 && timeout.tv_nsec == 0) {
-        timeout.tv_nsec = 1;
-      }
-      timeout_ptr = &timeout;
+      scheduler_sleeping = true;
     }
     pthread_mutex_unlock(&scheduler_mutex);
+    if (due_now) {
+      continue;
+    }
 
     int nfds = kevent(kqueue_fd, NULL, 0, events, 2, timeout_ptr);
+
+    pthread_mutex_lock(&scheduler_mutex);
+    scheduler_sleeping = false;
+    pthread_mutex_unlock(&scheduler_mutex);
 
     if (nfds < 0) {
       perror("[sched] kevent");
@@ -635,27 +709,6 @@ void *scheduler_thread_fn(void *arg) {
         }
       }
     }
-
-    sched_now = get_current_sample();
-    uint64_t now = sched_now;
-
-    for (;;) {
-      pthread_mutex_lock(&scheduler_mutex);
-      int count = collect_due_events(now);
-      pthread_mutex_unlock(&scheduler_mutex);
-
-      if (count == 0) {
-        break;
-      }
-
-      fire_events(count);
-    }
-
-    pthread_mutex_lock(&scheduler_mutex);
-    if (scheduler_queue.size > 0) {
-      arm_timer(scheduler_queue.events[0].dispatch_tick);
-    }
-    pthread_mutex_unlock(&scheduler_mutex);
   }
   return NULL;
 #else
@@ -663,7 +716,56 @@ void *scheduler_thread_fn(void *arg) {
             timer_fd, wake_fd);
   struct epoll_event events[2];
   for (;;) {
+    sched_now = get_current_sample();
+    uint64_t now = sched_now;
+
+    // Drain all due events before sleeping again, including events pushed by
+    // callbacks or producers during this drain.
+    for (;;) {
+      pthread_mutex_lock(&scheduler_mutex);
+      SCHED_DBG(
+          "processing: now=%llu, heap size=%zu, earliest=%llu",
+          (unsigned long long)now, scheduler_queue.size,
+          scheduler_queue.size > 0
+              ? (unsigned long long)scheduler_queue.events[0].dispatch_tick
+              : 0ULL);
+
+      int count = collect_due_events(now);
+      pthread_mutex_unlock(&scheduler_mutex);
+
+      if (count == 0) {
+        break;
+      }
+
+      SCHED_DBG("firing %d events", count);
+      fire_events(count);
+    }
+
+    // The scheduler thread exclusively owns the timerfd. Re-arm under the
+    // lock, then sleep with wake gating so producers only signal when needed.
+    pthread_mutex_lock(&scheduler_mutex);
+    bool due_now = scheduler_queue.size > 0 &&
+                   scheduler_queue.events[0].dispatch_tick <= now;
+    if (!due_now) {
+      if (scheduler_queue.size > 0) {
+        SCHED_DBG("re-arming to next tick=%llu",
+                  (unsigned long long)scheduler_queue.events[0].dispatch_tick);
+        arm_timer(scheduler_queue.events[0].dispatch_tick);
+      } else {
+        SCHED_DBG("heap empty, sleeping until next push");
+      }
+      scheduler_sleeping = true;
+    }
+    pthread_mutex_unlock(&scheduler_mutex);
+    if (due_now) {
+      continue;
+    }
+
     int nfds = epoll_wait(epoll_fd, events, 2, -1); // blocks, zero CPU
+
+    pthread_mutex_lock(&scheduler_mutex);
+    scheduler_sleeping = false;
+    pthread_mutex_unlock(&scheduler_mutex);
 
     if (nfds < 0) {
       perror("[sched] epoll_wait");
@@ -677,41 +779,6 @@ void *scheduler_thread_fn(void *arg) {
       SCHED_DBG("woke: fd=%d (%s)", events[i].data.fd,
                 events[i].data.fd == timer_fd ? "timer" : "eventfd");
     }
-
-    sched_now = get_current_sample();
-    uint64_t now = sched_now;
-
-    // drain all due events before sleeping again — handles >MAX_BATCH
-    // same-tick events and new events pushed by callbacks
-    for (;;) {
-      pthread_mutex_lock(&scheduler_mutex);
-      SCHED_DBG(
-          "processing: now=%llu, heap size=%zu, earliest=%llu",
-          (unsigned long long)now, scheduler_queue.size,
-          scheduler_queue.size > 0
-              ? (unsigned long long)scheduler_queue.events[0].dispatch_tick
-              : 0ULL);
-
-      int count = collect_due_events(now);
-      pthread_mutex_unlock(&scheduler_mutex);
-
-      if (count == 0)
-        break;
-
-      SCHED_DBG("firing %d events", count);
-      fire_events(count);
-    }
-
-    // re-arm timer to next event
-    pthread_mutex_lock(&scheduler_mutex);
-    if (scheduler_queue.size > 0) {
-      SCHED_DBG("re-arming to next tick=%llu",
-                (unsigned long long)scheduler_queue.events[0].dispatch_tick);
-      arm_timer(scheduler_queue.events[0].dispatch_tick);
-    } else {
-      SCHED_DBG("heap empty, sleeping until next push");
-    }
-    pthread_mutex_unlock(&scheduler_mutex);
   }
   return NULL;
 #endif
@@ -734,21 +801,24 @@ void *ylc_schedule_current_task_event(uint64_t now, double delay_seconds) {
     return NULL;
   }
 
+  SchedulerTask *task = current_task;
   pthread_mutex_lock(&scheduler_mutex);
-  SchedulerTask *task = find_task(current_task);
-  bool can_schedule = task && !task->cancelled && !task->completed;
-  uint64_t delay_samps =
-      can_schedule ? task_delay_samples(task, delay_seconds) : 0;
-  pthread_mutex_unlock(&scheduler_mutex);
-
+  bool can_schedule =
+      !atomic_load(&task->cancelled) && !atomic_load(&task->completed);
   if (!can_schedule) {
+    pthread_mutex_unlock(&scheduler_mutex);
     return task;
   }
 
   /* Prepare future coroutine steps against the scheduler clock.  Using the
      yielded event tick here makes every step in the lookahead immediately
      due and can run an unbounded coroutine chain in one wakeup. */
-  push_task_event(task, delay_samps, now, get_sched_tick());
+  uint64_t delay_samps = task_delay_samples(task, delay_seconds);
+  bool wake = push_task_event_locked(task, delay_samps, now, get_sched_tick());
+  pthread_mutex_unlock(&scheduler_mutex);
+  if (wake) {
+    scheduler_wake();
+  }
   return task;
 }
 
@@ -757,12 +827,7 @@ void ylc_complete_current_task(void) {
     return;
   }
 
-  pthread_mutex_lock(&scheduler_mutex);
-  SchedulerTask *task = find_task(current_task);
-  if (task) {
-    task->completed = true;
-  }
-  pthread_mutex_unlock(&scheduler_mutex);
+  atomic_store(&current_task->completed, true);
 }
 
 void cancel_task(void *handle) {
@@ -772,55 +837,45 @@ void cancel_task(void *handle) {
 
   pthread_mutex_lock(&scheduler_mutex);
   SchedulerTask *task = find_task(handle);
-  cancel_task_recursive(task);
-  uint64_t tick = current_task ? get_tl_tick() : get_current_sample();
+  if (task) {
+    uint64_t tick = current_task ? get_tl_tick() : get_current_sample();
+    cancel_task_recursive(task, tick);
+  }
   pthread_mutex_unlock(&scheduler_mutex);
-
-  if (!task) {
-    return;
-  }
-
-  for (size_t i = 0; i < scheduler_tasks_size; ++i) {
-    SchedulerTask *cancelled = scheduler_tasks[i];
-    if (cancelled->cancelled && !cancelled->audio_cancel_sent) {
-      cancel_audio_task(&ctx.msg_queue, cancelled, tick);
-      cancelled->audio_cancel_sent = true;
-    }
-  }
 }
 
-void defer_quant(double quant, DeferQuantCallback callback) {
+static void defer_quant_impl(double quant, double offset,
+                             DeferQuantCallback callback) {
   int sr = ctx_sample_rate();
-  if (sr == 0) {
+  if (sr <= 0) {
     sr = 48000;
   }
 
-  uint64_t quant_samps = quant * sr;
+  uint64_t quant_samps = (uint64_t)(quant * (double)sr);
   uint64_t now = get_current_sample();
+  if (quant_samps == 0) {
+    push_event((SchedulerCallback)callback, NULL, 0, now);
+    return;
+  }
 
-  uint64_t offset_in_cycle = now % quant_samps;
-  uint64_t remainder =
-      (offset_in_cycle == 0) ? quant_samps : quant_samps - offset_in_cycle;
+  uint64_t offset_samps =
+      offset > 0.0 ? (uint64_t)(offset * (double)sr) % quant_samps : 0;
+  uint64_t target = now - (now % quant_samps) + offset_samps;
+  if (target <= now) {
+    target += quant_samps;
+  }
 
   // userdata=NULL signals fire_events to cast as DeferQuantCallback
-  push_event((SchedulerCallback)callback, NULL, remainder, now);
+  push_event((SchedulerCallback)callback, NULL, target - now, now);
+}
+
+void defer_quant(double quant, DeferQuantCallback callback) {
+  defer_quant_impl(quant, 0.0, callback);
 }
 
 void defer_quant_offset(double quant, double offset,
                         DeferQuantCallback callback) {
-  int sr = ctx_sample_rate();
-  if (sr == 0) {
-    sr = 48000;
-  }
-
-  uint64_t quant_samps = quant * sr;
-  uint64_t now = get_current_sample();
-  uint64_t offset_in_cycle = now % quant_samps;
-  uint64_t remainder =
-      (offset_in_cycle == 0) ? quant_samps : quant_samps - offset_in_cycle;
-
-  // userdata=NULL signals fire_events to cast as DeferQuantCallback
-  push_event((SchedulerCallback)callback, NULL, remainder, now);
+  defer_quant_impl(quant, offset, callback);
 }
 
 /* Start a `play_pattern` event chain. `callback` is the per-step
@@ -837,7 +892,7 @@ void *ylc_play_pattern_start(double quant, SchedulerCallback callback,
   }
 
   pthread_mutex_lock(&scheduler_mutex);
-  SchedulerTask *parent = find_task(current_task);
+  SchedulerTask *parent = current_task;
   if (current_task && task_is_done(parent)) {
     pthread_mutex_unlock(&scheduler_mutex);
     return NULL;

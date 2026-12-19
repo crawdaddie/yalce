@@ -3,6 +3,7 @@
 #include "scheduling.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #define AUDIO_EVENT_HEAP_MAX MSG_QUEUE_MAX_SIZE
 
@@ -23,8 +24,10 @@ typedef struct {
   uint64_t tick;
 } AudioCancellation;
 
-static AudioCancellation cancellations[MSG_QUEUE_MAX_SIZE];
-static int cancellation_count;
+static AudioCancellation *cancellations = NULL;
+static size_t cancellation_cap = 0;
+static size_t cancellation_count = 0;
+static bool cancellation_dirty = false;
 static atomic_int audio_offset;
 
 int set_audio_offset(int samples) {
@@ -106,39 +109,90 @@ static AudioPending heap_pop(void) {
   return result;
 }
 
+static size_t cancellation_hash(const void *ptr) {
+  uintptr_t value = (uintptr_t)ptr;
+  value ^= value >> 16;
+  value *= (uintptr_t)0x7feb352dU;
+  value ^= value >> 15;
+  return (size_t)value;
+}
+
+static void cancellation_rehash(size_t next_cap) {
+  AudioCancellation *next = calloc(next_cap, sizeof(*next));
+  if (!next) {
+    return;
+  }
+  size_t mask = next_cap - 1;
+  for (size_t i = 0; i < cancellation_cap; ++i) {
+    if (!cancellations[i].task) {
+      continue;
+    }
+    size_t pos = cancellation_hash(cancellations[i].task) & mask;
+    while (next[pos].task) {
+      pos = (pos + 1) & mask;
+    }
+    next[pos] = cancellations[i];
+  }
+  free(cancellations);
+  cancellations = next;
+  cancellation_cap = next_cap;
+}
+
 static int event_cancelled(audio_instruction msg) {
-  if (!msg.task) {
+  if (!msg.task || cancellation_count == 0) {
     return 0;
   }
 
-  for (int i = 0; i < cancellation_count; i++) {
-    AudioCancellation cancellation = cancellations[i];
-    if (cancellation.task == msg.task && msg.tick >= cancellation.tick) {
-      return 1;
+  size_t mask = cancellation_cap - 1;
+  size_t pos = cancellation_hash(msg.task) & mask;
+  for (;;) {
+    AudioCancellation *entry = &cancellations[pos];
+    if (!entry->task) {
+      return 0;
     }
+    if (entry->task == msg.task) {
+      return msg.tick >= entry->tick;
+    }
+    pos = (pos + 1) & mask;
   }
-
-  return 0;
 }
 
 static void record_cancellation(audio_instruction msg) {
-  if (!msg.payload.AUDIO_CANCEL_TASK.task) {
+  void *task = msg.payload.AUDIO_CANCEL_TASK.task;
+  if (!task) {
     return;
   }
 
-  for (int i = 0; i < cancellation_count; i++) {
-    AudioCancellation *cancellation = &cancellations[i];
-    if (cancellation->task == msg.payload.AUDIO_CANCEL_TASK.task) {
-      if (msg.tick < cancellation->tick) {
-        cancellation->tick = msg.tick;
+  if (cancellation_count == 0 && cancellation_dirty && cancellations) {
+    memset(cancellations, 0, cancellation_cap * sizeof(*cancellations));
+    cancellation_dirty = false;
+  }
+  if (cancellation_cap == 0 ||
+      (cancellation_count + 1) * 2 > cancellation_cap) {
+    cancellation_rehash(cancellation_cap ? cancellation_cap * 2 : 64);
+  }
+  if (!cancellations) {
+    return;
+  }
+
+  size_t mask = cancellation_cap - 1;
+  size_t pos = cancellation_hash(task) & mask;
+  for (;;) {
+    AudioCancellation *entry = &cancellations[pos];
+    if (!entry->task) {
+      entry->task = task;
+      entry->tick = msg.tick;
+      cancellation_count++;
+      cancellation_dirty = true;
+      return;
+    }
+    if (entry->task == task) {
+      if (msg.tick < entry->tick) {
+        entry->tick = msg.tick;
       }
       return;
     }
-  }
-
-  if (cancellation_count < MSG_QUEUE_MAX_SIZE) {
-    cancellations[cancellation_count++] = (AudioCancellation){
-        .task = msg.payload.AUDIO_CANCEL_TASK.task, .tick = msg.tick};
+    pos = (pos + 1) & mask;
   }
 }
 
@@ -329,13 +383,59 @@ static void process_msg_post(int frame_offset, audio_instruction msg) {
   }
 }
 
+static void apply_scalar_run(int start, int end) {
+  audio_instruction *first = &active_events[start].msg;
+  Node *node = first->payload.NODE_SET_SCALAR.target;
+  if (node_pending_free(node)) {
+    return;
+  }
+
+  Node *inlet_node = jit_inlet_node(node, first->payload.NODE_SET_SCALAR.input);
+  if (!inlet_node || !inlet_node->output.buf) {
+    return;
+  }
+
+  double *buf = inlet_node->output.buf;
+  for (int k = start; k < end; ++k) {
+    int offset = active_offsets[k];
+    int limit = (k + 1 < end) ? active_offsets[k + 1] : BUF_SIZE;
+    double value = active_events[k].msg.payload.NODE_SET_SCALAR.value;
+    for (int i = offset; i < limit; ++i) {
+      buf[i] = value;
+    }
+  }
+}
+
 void process_audio_events_pre(uint64_t current_tick, int frame_count,
                               audio_instructions_queue *queue) {
   active_event_count = 0;
 
-  while (atomic_load_explicit(&queue->num_msgs, memory_order_acquire) > 0) {
-    if (!heap_push(pop_msg(queue))) {
-      fprintf(stderr, "Audio event heap full\n");
+  // Drain the single-writer ring in batches; one atomic update per block.
+  int read = atomic_load_explicit(&queue->read_ptr, memory_order_relaxed);
+  for (;;) {
+    int write = atomic_load_explicit(&queue->write_ptr, memory_order_acquire);
+    int drained = 0;
+    int failed = 0;
+    while (read != write) {
+      audio_instruction msg = queue->buffer[read];
+      read = (read + 1) % MSG_QUEUE_MAX_SIZE;
+      drained++;
+      if (!heap_push(msg)) {
+        fprintf(stderr, "Audio event heap full\n");
+        failed = 1;
+        break;
+      }
+    }
+    if (drained > 0) {
+      atomic_store_explicit(&queue->read_ptr, read, memory_order_release);
+      atomic_fetch_sub_explicit(&queue->num_msgs, drained,
+                                memory_order_release);
+    }
+    if (failed) {
+      break;
+    }
+    if (atomic_load_explicit(&queue->write_ptr, memory_order_acquire) ==
+        read) {
       break;
     }
   }
@@ -356,19 +456,55 @@ void process_audio_events_pre(uint64_t current_tick, int frame_count,
     int offset = event.msg.tick < current_tick
                      ? 0
                      : (int)(event.msg.tick - current_tick);
-    process_msg_pre(offset, event.msg);
-
     if (active_event_count < AUDIO_EVENT_HEAP_MAX) {
-      active_events[active_event_count++] = event;
-      active_offsets[active_event_count - 1] = offset;
+      active_events[active_event_count] = event;
+      active_offsets[active_event_count] = offset;
+      active_event_count++;
+    }
+  }
+
+  // Apply scalar writes in contiguous same-sink runs as disjoint segments.
+  for (int i = 0; i < active_event_count;) {
+    audio_instruction *msg = &active_events[i].msg;
+    if (msg->type == NODE_SET_SCALAR) {
+      int j = i + 1;
+      while (j < active_event_count &&
+             active_events[j].msg.type == NODE_SET_SCALAR &&
+             active_events[j].msg.payload.NODE_SET_SCALAR.target ==
+                 msg->payload.NODE_SET_SCALAR.target &&
+             active_events[j].msg.payload.NODE_SET_SCALAR.input ==
+                 msg->payload.NODE_SET_SCALAR.input) {
+        j++;
+      }
+      apply_scalar_run(i, j);
+      i = j;
+    } else {
+      process_msg_pre(active_offsets[i], *msg);
+      i++;
     }
   }
 }
 
 void process_audio_events_post(void) {
-  for (int i = active_event_count - 1; i >= 0; i--) {
-    AudioPending event = active_events[i];
-    process_msg_post(active_offsets[i], event.msg);
+  // Forward order: later events overwrite earlier values in overlapping heads.
+  for (int i = 0; i < active_event_count;) {
+    audio_instruction *msg = &active_events[i].msg;
+    if (msg->type == NODE_SET_SCALAR) {
+      int j = i + 1;
+      while (j < active_event_count &&
+             active_events[j].msg.type == NODE_SET_SCALAR &&
+             active_events[j].msg.payload.NODE_SET_SCALAR.target ==
+                 msg->payload.NODE_SET_SCALAR.target &&
+             active_events[j].msg.payload.NODE_SET_SCALAR.input ==
+                 msg->payload.NODE_SET_SCALAR.input) {
+        j++;
+      }
+      process_msg_post(active_offsets[j - 1], active_events[j - 1].msg);
+      i = j;
+    } else {
+      process_msg_post(active_offsets[i], *msg);
+      i++;
+    }
   }
   active_event_count = 0;
 }

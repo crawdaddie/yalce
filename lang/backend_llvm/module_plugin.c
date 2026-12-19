@@ -47,6 +47,34 @@ static const char *skip_blanks(const char *p) {
   return p + strspn(p, " \t");
 }
 
+// Fingerprint resources contributed by providers registered from `first` on.
+// Earlier registrations are already covered by module_plugin_keys().
+static char *plugin_fingerprint(const char *library, size_t first) {
+  char *fingerprint = strdup("");
+  for (size_t i = first; fingerprint; i++) {
+    const MirExtProvider *provider = mir_ext_at(i);
+    if (!provider) {
+      return fingerprint;
+    }
+    size_t count = 0;
+    const char *const *files = provider->ready() && provider->resources
+        ? provider->resources(library, &count) : NULL;
+    char *key = files && count ? module_store_files(files, count) : NULL;
+    if (!key) {
+      free(fingerprint);
+      return NULL;
+    }
+    char *next = NULL;
+    if (asprintf(&next, "%s%s", fingerprint, key) < 0) {
+      next = NULL;
+    }
+    free(key);
+    free(fingerprint);
+    fingerprint = next;
+  }
+  return fingerprint;
+}
+
 char *module_plugin_prepare(const char *path, const char *source,
                             const char *load) {
   if (!load) {
@@ -114,8 +142,20 @@ char *module_plugin_prepare(const char *path, const char *source,
   unsigned version;
   char *name = plugin_declaration(source, &version);
   if (!name) {
+    // Plain runtime library. Constructors may still register providers, so
+    // load eagerly and fingerprint what this load contributed.
+    size_t known = 0;
+    while (mir_ext_at(known)) {
+      known++;
+    }
+    void *handle = dlopen(resolved, RTLD_LAZY | RTLD_GLOBAL);
+    if (!handle) {
+      free(resolved);
+      return NULL;
+    }
+    char *fingerprint = plugin_fingerprint(resolved, known);
     free(resolved);
-    return NULL;
+    return fingerprint;
   }
   // Declared plugins opt into constructor loading before module inference.
   void *handle = dlopen(resolved, RTLD_NOW | RTLD_GLOBAL);
