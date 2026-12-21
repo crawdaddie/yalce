@@ -1,6 +1,6 @@
 #include "gui.h"
-#include "../../engine/common.h"
-#include "../../engine/node.h"
+#include "../engine/common.h"
+#include "../engine/node.h"
 #include "../../lang/common.h"
 #include "../../lang/input.h"
 #include <SDL3/SDL.h>

@@ -30,7 +30,7 @@ def main():
         temp = Path(temp)
         helper = temp / 'probe.c'
         helper.write_text(r'''
-#include "engine/node.h"
+#include "libs/engine/node.h"
 #include <assert.h>
 
 /* Drive generated frame adapters directly, including their signal inputs. */

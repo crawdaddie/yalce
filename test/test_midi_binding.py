@@ -10,7 +10,7 @@ with tempfile.TemporaryDirectory(prefix='ylc-midi-') as directory:
     temp = Path(directory)
     source = temp / 'probe.c'
     source.write_text(r'''
-#include "engine/midi_output.c"
+#include "libs/engine/midi_output.c"
 #include <assert.h>
 #include <string.h>
 static int connected;
@@ -58,7 +58,7 @@ int send_program_change_ts(midi_endpoint_t dest, uint8_t channel,
     script = temp / 'probe.ylc'
     script.write_text(f'''
 let _ = dlopen "{library}";
-import engine/bindings/MIDI;
+import libs/engine/bindings/MIDI;
 let port = MIDI.midi_open "Elektron Digitone II MIDI 1";
 MIDI.send_midi_start_ts port (MIDI.get_tl_tick ());
 MIDI.send_midi_clock_ts port (MIDI.get_tl_tick ());

@@ -1,5 +1,5 @@
-open ../engine/bindings/Synth;
-open ../engine/bindings/Sched;
+open ../libs/libs/engine/bindings/Synth;
+open ../libs/libs/engine/bindings/Sched;
 
 let synth = (fn () -> 
   let trig = inlet 0. in

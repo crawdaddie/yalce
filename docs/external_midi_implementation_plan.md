@@ -173,10 +173,10 @@ offset; it cannot remove unpredictable MIDI or synth timing variation. See
 | `engine/engine_core.c` | `play_node` queues activation at `get_tl_tick()`. | Keep sample-timed audio activation. Expose hardware return through existing nodes. |
 | `engine/audio_loop.c` | SoundIo capture and playback; capture ring; render-frame counter. | Map frames to output presentation time and account for capture buffering. |
 | `engine/midi_linux.c` | Immediate output; destination arguments ignored; timestamped sends use the direct queue. | Explicit destinations and a real scheduled ALSA queue. |
-| `engine/bindings/MIDI.ylc` | Low-level MIDI externs; no scheduled note helper. | Add the timeline-aware API without silently changing immediate APIs. |
+| `libs/engine/bindings/MIDI.ylc` | Low-level MIDI externs; no scheduled note helper. | Add the timeline-aware API without silently changing immediate APIs. |
 | `libs/audio_jit/DSP.ylc` | Import starts audio immediately. | Permit input configuration before startup; preserve ordinary imports. |
-| `engine/bindings/Config.ylc` | Input device and channel configuration. | Reuse for the fixed interface. |
-| `engine/bindings/SynthEngine.ylc` | `hw_inlet` exposes configured input signals. | Reuse for the audio return; verify audio_jit integration. |
+| `libs/engine/bindings/Config.ylc` | Input device and channel configuration. | Reuse for the fixed interface. |
+| `libs/engine/bindings/SynthEngine.ylc` | `hw_inlet` exposes configured input signals. | Reuse for the audio return; verify audio_jit integration. |
 
 The current frame counter describes rendering progress, not the exact frame
 reaching the converter now. Scheduler wakeups derived only from that counter

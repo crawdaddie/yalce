@@ -1,8 +1,8 @@
 
 
 open DSP;
-open engine/bindings/Synth; 
-open engine/bindings/Sched; 
+open libs/engine/bindings/Synth; 
+open libs/engine/bindings/Sched; 
 
 compile_audio_fn (
   let a = fn f ->

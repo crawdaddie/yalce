@@ -29,7 +29,7 @@
 
 extern "C" {
 #include "../../lang/ylc_datatypes.h"
-#include "../../engine/sf_buffer.h"
+#include "../../libs/engine/sf_buffer.h"
 _String string_concat(_String *, int);
 }
 
@@ -1009,7 +1009,9 @@ extern "C" void clip_waveform(int cursor, int anchor, int selected_end, int head
                             : LoopEdge::None;
     if (loop_drag == LoopEdge::None) {
       int opposite = edge ? (a <= b ? anchor : selected_end) : -1;
-      press(create ? frame : -1, opposite, nearest, ImGui::GetMouseClickedCount(ImGuiMouseButton_Left));
+      // Plain drag on empty space starts a new selection like Shift+drag.
+      int start = create || (opposite < 0 && nearest < 0) ? frame : -1;
+      press(start, opposite, nearest, ImGui::GetMouseClickedCount(ImGuiMouseButton_Left));
     }
   } else {
     if (delta != 0 && ImGui::GetIO().MouseDelta.x != 0) {

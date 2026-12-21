@@ -115,7 +115,7 @@ Proposed placement:
 - `engine/elektron.c` and `.h`: instrument lifecycle, timeline integration,
   persistent source nodes, and a private driver boundary.
 - `libs/overwitch/`: build integration and the Overwitch driver adapter.
-- `engine/bindings/Digitone.ylc`: user-facing bindings.
+- `libs/engine/bindings/Digitone.ylc`: user-facing bindings.
 - `test/`: deterministic adapter tests, lifecycle tests, and a runnable example.
 
 The driver owns liboverwitch calls. The engine owns node lifetime and scheduled

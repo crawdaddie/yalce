@@ -3,6 +3,7 @@
 #include "module_plugin.h"
 #include "input.h"
 #include "config.h"
+#include "mir/mir_extension.h"
 #include <ctype.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,6 +25,7 @@ struct ModuleGraph {
   size_t count;
   size_t ordered;
   char *plugin_keys;
+  size_t plugin_count;
 };
 
 static bool word_char(char c) {
@@ -137,7 +139,7 @@ static bool scan_dependencies(ModuleGraph *graph, GraphNode *node) {
   node->plugin = module_plugin_prepare(path, node->source, load);
   if (!node->plugin) {
     if (ylc_config.debug_cache) {
-      fprintf(stderr, "module-cache bypass %s: undeclared or unsupported plugin load\n",
+      fprintf(stderr, "module-cache bypass %s: unsupported plugin load\n",
               path);
     }
     return false;
@@ -221,6 +223,9 @@ ModuleGraph *module_graph_create(const Ast *entry, const char *settings,
     module_graph_free(graph);
     return NULL;
   }
+  for (graph->plugin_count = 0; mir_ext_at(graph->plugin_count);
+       graph->plugin_count++) {
+  }
   // Each declared library must match a registered provider's resources.
   for (size_t i = 0; i < graph->ordered; i++) {
     GraphNode *node = graph->order[i];
@@ -282,7 +287,9 @@ bool module_graph_valid(const ModuleGraph *graph) {
   if (!graph) {
     return false;
   }
-  char *current = module_plugin_keys();
+  // Runtime dlopens may register providers after the graph built; those are
+  // not part of it. Known providers must still fingerprint identically.
+  char *current = plugin_keys_until(graph->plugin_count);
   bool matches = current && !strcmp(current, graph->plugin_keys);
   free(current);
   return matches;

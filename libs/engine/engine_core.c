@@ -1,5 +1,5 @@
 #include "./engine_core.h"
-#include "../lang/runtime/ylc_stdlib.h"
+#include "../../lang/runtime/ylc_stdlib.h"
 #include "./audio_loop.h"
 #include "./scheduling.h"
 #include "sf_buffer.h"

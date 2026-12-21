@@ -1,4 +1,4 @@
-open engine/bindings/Synth;
+open libs/engine/bindings/Synth;
 
 let print_arr = fn arr -> 
   print "[| ";

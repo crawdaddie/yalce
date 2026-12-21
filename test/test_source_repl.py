@@ -80,7 +80,7 @@ with tempfile.TemporaryDirectory(prefix='ylc-cache-test-') as directory:
 
     # Plugins and retained synth definitions survive later REPL submissions.
     path.write_text(f'''
-let _ = dlopen "{ROOT}/libs/audio_jit/libaudio_jit.so";
+let _ = dlopen "{ROOT}/libs/audio_jit/libaudio_jit.ylc-plugin.so";
 open libs/audio_jit/DSP_common;
 let tone = @Audio fn hz -> sin_osc hz;;
 print `audio ready\\n`;

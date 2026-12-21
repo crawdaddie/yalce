@@ -213,7 +213,7 @@ f ();')
 assert_not_contains "$OUT" 'could not resolve call callee' "same-input function reads array global"
 assert_not_contains "$OUT" 'Segmentation fault|SIGSEGV|JIT session error|Error' "same-input global function call runs"
 
-OUT=$(run_repl_continued 'let _ = dlopen "./engine/build/libyalce_synth.so"; \
+OUT=$(run_repl_continued 'let _ = dlopen "./libs/engine/build/libyalce_synth.so"; \
 let cancel_task = extern fn Ptr -> (); \
 let task_ref = array_fill_const 1 (Ptr 0); \
 let task = fn t -> task_ref[0] |> cancel_task; task_ref[0] := t;; \
@@ -222,7 +222,7 @@ assert_not_contains "$OUT" 'cancel_task\.[0-9]+' "interactive extern keeps C sym
 assert_not_contains "$OUT" 'Segmentation fault|SIGSEGV|JIT session error|Error' "same-input extern global function call runs"
 
 OUT=$(printf '%s\n' \
-  'let _ = dlopen "./engine/build/libyalce_synth.so"; \' \
+  'let _ = dlopen "./libs/engine/build/libyalce_synth.so"; \' \
   'let cancel_task = extern fn Ptr -> (); \' \
   'let task_ref = array_fill_const 1 (Ptr 0); \' \
   'let task = fn t -> task_ref[0] |> cancel_task; task_ref[0] := t;; \' \

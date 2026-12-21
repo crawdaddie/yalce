@@ -21,7 +21,7 @@ with tempfile.TemporaryDirectory(prefix='ylc-fm-op-') as directory:
     print(run([str(binary)]), end='')
     helper = temp / 'probe.c'
     helper.write_text(r'''
-#include "engine/node.h"
+#include "libs/engine/node.h"
 #include <assert.h>
 #include <math.h>
 

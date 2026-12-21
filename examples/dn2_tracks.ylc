@@ -4,7 +4,7 @@
 open libs/audio_jit/DSP;
 import std/Math;
 import libs/overwitch/DN2;
-import engine/bindings/MIDI;
+import libs/libs/engine/bindings/MIDI;
 
 type Stereo = Double;
 

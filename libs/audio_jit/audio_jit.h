@@ -1,7 +1,7 @@
 #ifndef AUDIO_JIT_H
 #define AUDIO_JIT_H
 
-#include "../../engine/node.h"
+#include "../engine/node.h"
 #include "../../lang/backend_llvm/common.h"
 #include "../../lang/mir/mir.h"
 #include "../../lang/ylc_datatypes.h"

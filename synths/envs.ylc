@@ -1,4 +1,4 @@
-open ../engine/bindings/Synth;
+open ../libs/libs/engine/bindings/Synth;
 
 #Envs:
 let penv = fn name -> 

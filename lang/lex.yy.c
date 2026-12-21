@@ -33,7 +33,7 @@
 #define FLEX_SCANNER
 #define YY_FLEX_MAJOR_VERSION 2
 #define YY_FLEX_MINOR_VERSION 7
-#define YY_FLEX_SUBMINOR_VERSION 1
+#define YY_FLEX_SUBMINOR_VERSION 20
 #if YY_FLEX_SUBMINOR_VERSION > 0
 #define FLEX_BETA
 #endif
@@ -42,28 +42,15 @@
 
 /* begin standard C headers. */
 
-/* Feature test macros. Flex uses functions that require a minimum set of
- * macros defined. As defining some macros may hide function declarations that
- * user code might use, be conservative and respect user's definitions as much
- * as possible. In glibc, feature test macros may not be all set up until one
- * of the libc header (that includes <features.h>) is included. This creates
- * a circular dependency when we check the macros. <assert.h> is the safest
- * header we can include and does not declare too many functions we don't need.
+/* The scanner calls fileno(), which a strict ISO C mode does not declare.
+ * Declare it here, and leave the feature test macros alone: defining them
+ * before the program's own includes would hide declarations the program
+ * uses, such as those in the system's networking headers.
  */
-#if !defined(__GNU_LIBRARY__) && defined(__STDC__)
-#include <assert.h>
-#endif
-#if !(defined(_POSIX_C_SOURCE) || defined(_XOPEN_SOURCE) || \
-    defined(_POSIX_SOURCE))
-# define _POSIX_C_SOURCE 1 /* Required for fileno() */
-# define _POSIX_SOURCE 1
-# if defined(__STRICT_ANSI__)
-/* In a strict ISO C mode the headers have already been set up without
- * POSIX, so the definitions above come too late to make <stdio.h>
- * declare fileno().  Declare it here instead of changing what the user's
- * code can see.
- */
-#  include <stdio.h>
+#if defined(__STRICT_ANSI__) && !(defined(_POSIX_C_SOURCE) || \
+    defined(_XOPEN_SOURCE) || defined(_POSIX_SOURCE))
+# include <stdio.h>
+# ifndef fileno
 extern int fileno(FILE *);
 # endif
 #endif
@@ -71,6 +58,7 @@ extern int fileno(FILE *);
 #include <string.h>
 #include <errno.h>
 #include <stdlib.h>
+#include <limits.h>
 
 /* end standard C headers. */
 
@@ -182,9 +170,24 @@ typedef unsigned long int flex_uint32_t;
 #define YY_STATE_BUF_EXTRA_SPACE 3
 #define YY_STATE_BUF_SIZE   (YY_BUF_SIZE + YY_STATE_BUF_EXTRA_SPACE)
 
+/* The struct tag of a C scanner's buffer. It is yy_buffer_state, as in
+ * every earlier release, because programs declare that struct
+ * themselves and, when the scanner is compiled as C++, the tag is part
+ * of the mangled names of the buffer functions. A C scanner compiled as
+ * C++ and a scanner generated with %option c++ in one program would
+ * each define that struct, so a program that links both defines
+ * YY_C_BUFFER_STATE_TAG to another tag, such as yy_c_buffer_state,
+ * everywhere it includes the C scanner's header.
+ */
+#ifndef YY_C_BUFFER_STATE_TAG
+#define YY_C_BUFFER_STATE_TAG yy_buffer_state
+#endif
+
 #ifndef YY_TYPEDEF_YYBUFFER
 #define YY_TYPEDEF_YYBUFFER
-typedef struct yy_buffer_state *yybuffer;
+
+typedef struct YY_C_BUFFER_STATE_TAG *yybuffer;
+
 #endif
 
 /* Legacy interface. A program that declares YY_BUFFER_STATE itself
@@ -193,7 +196,9 @@ typedef struct yy_buffer_state *yybuffer;
  */
 #ifndef YY_TYPEDEF_YY_BUFFER_STATE
 #define YY_TYPEDEF_YY_BUFFER_STATE
-typedef struct yy_buffer_state *YY_BUFFER_STATE;
+
+typedef struct YY_C_BUFFER_STATE_TAG *YY_BUFFER_STATE;
+
 #endif
 
 #ifndef YY_TYPEDEF_YY_SIZE_T
@@ -242,8 +247,10 @@ extern FILE *yyin, *yyout;
 		/* Undo effects of setting up yytext. */ \
         int yyless_macro_arg = (n); \
         YY_LESS_LINENO(yyless_macro_arg);\
-		*yy_cp = (yy_hold_char); \
+		*(yy_hold_ptr) = (yy_hold_char); \
 		YY_RESTORE_YY_MORE_OFFSET \
+		/* input() can move or reallocate the buffer, so yy_bp may be stale. */ \
+		yy_bp = (yytext_ptr) + YY_MORE_ADJ; \
 		(yy_c_buf_p) = yy_cp = yy_bp + yyless_macro_arg - YY_MORE_ADJ; \
 		YY_DO_BEFORE_ACTION; /* set up yytext again */ \
 		YY_CURRENT_BUFFER_LVALUE->yy_at_bol = ( yyleng > 0 ) ? \
@@ -254,9 +261,10 @@ extern FILE *yyin, *yyout;
 /* Push a character back onto the input. In an action, flex also reads yyunput(c) as this. */
 #define unput(c) yyunput( c, (yytext_ptr)  )
 
-#ifndef YY_STRUCT_YY_BUFFER_STATE
-#define YY_STRUCT_YY_BUFFER_STATE
-struct yy_buffer_state
+#ifndef YY_STRUCT_YY_C_BUFFER_STATE
+#define YY_STRUCT_YY_C_BUFFER_STATE
+struct YY_C_BUFFER_STATE_TAG
+
 	{
 
 	FILE *yy_input_file;
@@ -435,10 +443,11 @@ extern char *yytext;
  * We assume the stdio library has already
  * chosen a fit size foe whatever platform
  * we're running on.  Some freestanding environments
- * have no BUFSIZ, so fall back to a fixed size there.
+ * have no BUFSIZ, and some libraries define a small one (1024 in musl
+ * and the BSDs), so use at least 8192, as flex 2.6.4 did.
  */
 #ifndef YY_READ_BUF_SIZE
-#ifdef BUFSIZ
+#if defined(BUFSIZ) && BUFSIZ >= 8192
 #define YY_READ_BUF_SIZE BUFSIZ
 #else
 #define YY_READ_BUF_SIZE 8192
@@ -887,9 +896,9 @@ static char *strip_numeric_separators(const char *src) {
   dst[j] = '\0';
   return dst;
 }
-#line 891 "lang/lex.yy.c"
+#line 900 "lang/lex.yy.c"
 
-#line 893 "lang/lex.yy.c"
+#line 902 "lang/lex.yy.c"
 
 #define INITIAL 0
 #define FSTRING 1
@@ -1016,15 +1025,19 @@ static void yynoreturn yypanic (const char* msg ) {
 
 /* Legacy interface */
 #ifndef YY_INPUT
-#define YY_INPUT(buf,result,max_size) do {result = yyread(buf, max_size );} while (0)
+#define YY_INPUT(buf,result,max_size) do {result = yyread(buf, (size_t) (max_size) );} while (0)
 
 /* Input comes from yyin, so a buffer without a FILE has nothing to read. */
 #define YY_INPUT_IS_OURS 1
+#endif
 
 /* Gets input and stuffs it into "buf".  number of characters read, or YY_NULL,
  * is returned in "result".
+ * yyFlexLexer::yyread must be defined even if not used because it's declared
+ * virtual in FlexLexer.h
  */
 
+#ifdef YY_INPUT_IS_OURS
 static int yyread(char *buf, size_t max_size ) {
 
 	int result;
@@ -1042,7 +1055,7 @@ static int yyread(char *buf, size_t max_size ) {
 		if ( c == EOF && ferror( yyin ) ) {
 			YY_FATAL_ERROR( "input in flex scanner failed" );
 		}
-		result = n;
+		result = (int) n;
 	} else {
 		errno=0;
 		while ( (result = (int) fread(buf, 1, (yy_size_t) max_size, yyin)) == 0 && ferror(yyin)) {
@@ -1057,9 +1070,10 @@ static int yyread(char *buf, size_t max_size ) {
 
 	 return result;
 }
+
 #endif
 
-/* No semi-colon after return; correct usage is to write "yyterminate();" -
+/* No semicolon after return; correct usage is to write "yyterminate();" -
  * we don't want an extra ';' after the "return" because that will cause
  * some compilers to complain about unreachable statements.
  */
@@ -1141,7 +1155,7 @@ YY_DECL {
 /* %% [4.0] user's declarations go here */
 #line 65 "lang/lex.l"
 
-#line 1145 "lang/lex.yy.c"
+#line 1159 "lang/lex.yy.c"
 
 		while ( /*CONSTCOND*/1 ) {		/* loops until end-of-file is reached */
 
@@ -1250,192 +1264,224 @@ YY_RULE_SETUP
 
 #line 66 "lang/lex.l"
 return FN;
+#line 1268 "lang/lex.yy.c"
 	YY_BREAK
 	case 2:
 YY_RULE_SETUP
 
 #line 67 "lang/lex.l"
 return MODULE;
+#line 1275 "lang/lex.yy.c"
 	YY_BREAK
 	case 3:
 YY_RULE_SETUP
 
 #line 68 "lang/lex.l"
 return LET;
+#line 1282 "lang/lex.yy.c"
 	YY_BREAK
 	case 4:
 YY_RULE_SETUP
 
 #line 69 "lang/lex.l"
 return IN;
+#line 1289 "lang/lex.yy.c"
 	YY_BREAK
 	case 5:
 YY_RULE_SETUP
 
 #line 70 "lang/lex.l"
 return AND;
+#line 1296 "lang/lex.yy.c"
 	YY_BREAK
 	case 6:
 YY_RULE_SETUP
 
 #line 71 "lang/lex.l"
 return TOK_VOID;
+#line 1303 "lang/lex.yy.c"
 	YY_BREAK
 	case 7:
 YY_RULE_SETUP
 
 #line 72 "lang/lex.l"
 return EXTERN;
+#line 1310 "lang/lex.yy.c"
 	YY_BREAK
 	case 8:
 YY_RULE_SETUP
 
 #line 73 "lang/lex.l"
 return TRUE;
+#line 1317 "lang/lex.yy.c"
 	YY_BREAK
 	case 9:
 YY_RULE_SETUP
 
 #line 74 "lang/lex.l"
 return FALSE;
+#line 1324 "lang/lex.yy.c"
 	YY_BREAK
 	case 10:
 YY_RULE_SETUP
 
 #line 75 "lang/lex.l"
 return MATCH;
+#line 1331 "lang/lex.yy.c"
 	YY_BREAK
 	case 11:
 YY_RULE_SETUP
 
 #line 76 "lang/lex.l"
 return WITH;
+#line 1338 "lang/lex.yy.c"
 	YY_BREAK
 	case 12:
 YY_RULE_SETUP
 
 #line 77 "lang/lex.l"
 return *yytext;
+#line 1345 "lang/lex.yy.c"
 	YY_BREAK
 	case 13:
 YY_RULE_SETUP
 
 #line 78 "lang/lex.l"
 return *yytext;
+#line 1352 "lang/lex.yy.c"
 	YY_BREAK
 	case 14:
 YY_RULE_SETUP
 
 #line 79 "lang/lex.l"
 return IMPORT;
+#line 1359 "lang/lex.yy.c"
 	YY_BREAK
 	case 15:
 YY_RULE_SETUP
 
 #line 80 "lang/lex.l"
 return OPEN;
+#line 1366 "lang/lex.yy.c"
 	YY_BREAK
 	case 16:
 YY_RULE_SETUP
 
 #line 81 "lang/lex.l"
 return TRIPLE_DOT;
+#line 1373 "lang/lex.yy.c"
 	YY_BREAK
 	case 17:
 YY_RULE_SETUP
 
 #line 82 "lang/lex.l"
 return DOUBLE_DOT;
+#line 1380 "lang/lex.yy.c"
 	YY_BREAK
 	case 18:
 YY_RULE_SETUP
 
 #line 83 "lang/lex.l"
 return *yytext;
+#line 1387 "lang/lex.yy.c"
 	YY_BREAK
 	case 19:
 YY_RULE_SETUP
 
 #line 84 "lang/lex.l"
 return TYPE;
+#line 1394 "lang/lex.yy.c"
 	YY_BREAK
 	case 20:
 YY_RULE_SETUP
 
 #line 85 "lang/lex.l"
 return TEST_ID;
+#line 1401 "lang/lex.yy.c"
 	YY_BREAK
 	case 21:
 YY_RULE_SETUP
 
 #line 86 "lang/lex.l"
 return OF;
+#line 1408 "lang/lex.yy.c"
 	YY_BREAK
 	case 22:
 YY_RULE_SETUP
 
 #line 87 "lang/lex.l"
 return IF;
+#line 1415 "lang/lex.yy.c"
 	YY_BREAK
 	case 23:
 YY_RULE_SETUP
 
 #line 88 "lang/lex.l"
 return THEN;
+#line 1422 "lang/lex.yy.c"
 	YY_BREAK
 	case 24:
 YY_RULE_SETUP
 
 #line 89 "lang/lex.l"
 return ELSE;
+#line 1429 "lang/lex.yy.c"
 	YY_BREAK
 	case 25:
 YY_RULE_SETUP
 
 #line 90 "lang/lex.l"
 return YIELD;
+#line 1436 "lang/lex.yy.c"
 	YY_BREAK
 	case 26:
 YY_RULE_SETUP
 
 #line 91 "lang/lex.l"
 return DOUBLE_AMP;
+#line 1443 "lang/lex.yy.c"
 	YY_BREAK
 	case 27:
 YY_RULE_SETUP
 
 #line 92 "lang/lex.l"
 return AMPERSAND;
+#line 1450 "lang/lex.yy.c"
 	YY_BREAK
 	case 28:
 YY_RULE_SETUP
 
 #line 93 "lang/lex.l"
 return DOUBLE_PIPE;
+#line 1457 "lang/lex.yy.c"
 	YY_BREAK
 	case 29:
 YY_RULE_SETUP
 
 #line 94 "lang/lex.l"
 return *yytext;
+#line 1464 "lang/lex.yy.c"
 	YY_BREAK
 	case 30:
 YY_RULE_SETUP
 
 #line 95 "lang/lex.l"
 return THUNK;
+#line 1471 "lang/lex.yy.c"
 	YY_BREAK
 	case 31:
 YY_RULE_SETUP
 
 #line 96 "lang/lex.l"
 return FOR;
+#line 1478 "lang/lex.yy.c"
 	YY_BREAK
 	case 32:
 YY_RULE_SETUP
 
 #line 97 "lang/lex.l"
 return *yytext;
+#line 1485 "lang/lex.yy.c"
 	YY_BREAK
 	case 33:
 YY_RULE_SETUP
@@ -1449,6 +1495,7 @@ YY_RULE_SETUP
                           yylval.vident.hash = hash_string(yylval.vident.chars, len);
                           return IDENTIFIER;
                         }
+#line 1499 "lang/lex.yy.c"
 	YY_BREAK
 	case 34:
 YY_RULE_SETUP
@@ -1461,6 +1508,7 @@ YY_RULE_SETUP
                           yylval.vident.hash = hash_string(yylval.vident.chars, len);
                           return PATH_IDENTIFIER;
                         }
+#line 1512 "lang/lex.yy.c"
 	YY_BREAK
 	case 35:
 YY_RULE_SETUP
@@ -1476,24 +1524,28 @@ YY_RULE_SETUP
                           yylval.vident.hash = hash_string(yylval.vident.chars, len);
                           return IDENTIFIER_LIST;
                         }
+#line 1528 "lang/lex.yy.c"
 	YY_BREAK
 	case 36:
 YY_RULE_SETUP
 
 #line 127 "lang/lex.l"
 return *yytext;
+#line 1535 "lang/lex.yy.c"
 	YY_BREAK
 	case 37:
 YY_RULE_SETUP
 
 #line 130 "lang/lex.l"
 { BEGIN(FSTRING); return FSTRING_START; }
+#line 1542 "lang/lex.yy.c"
 	YY_BREAK
 	case 38:
 YY_RULE_SETUP
 
 #line 131 "lang/lex.l"
 { BEGIN(INITIAL); return FSTRING_END; }
+#line 1549 "lang/lex.yy.c"
 	YY_BREAK
 	case 39:
 YY_RULE_SETUP
@@ -1506,6 +1558,7 @@ YY_RULE_SETUP
                           yylval.vstr.hash = hash_string("{", 1);
                           return FSTRING_TEXT;
                         }
+#line 1562 "lang/lex.yy.c"
 	YY_BREAK
 	case 40:
 YY_RULE_SETUP
@@ -1518,12 +1571,14 @@ YY_RULE_SETUP
                           yylval.vstr.hash = hash_string("}", 1);
                           return FSTRING_TEXT;
                         }
+#line 1575 "lang/lex.yy.c"
 	YY_BREAK
 	case 41:
 YY_RULE_SETUP
 
 #line 146 "lang/lex.l"
 { BEGIN(INITIAL); return FSTRING_INTERP_START; }
+#line 1582 "lang/lex.yy.c"
 	YY_BREAK
 	case 42:
 /* rule 42 can match eol */
@@ -1540,6 +1595,7 @@ YY_RULE_SETUP
                           yylval.vstr.hash = hash_string(processed_str, yylval.vstr.length);
                           return FSTRING_TEXT;
                         }
+#line 1599 "lang/lex.yy.c"
 	YY_BREAK
 	case 43:
 /* rule 43 can match eol */
@@ -1557,24 +1613,28 @@ YY_RULE_SETUP
                           yylval.vstr.hash = hash_string(processed_str, yylval.vstr.length);
                           return FSTRING_TEXT;
                         }
+#line 1617 "lang/lex.yy.c"
 	YY_BREAK
 	case 44:
 YY_RULE_SETUP
 
 #line 170 "lang/lex.l"
 { BEGIN(TRIPLE_FSTRING); return FSTRING_START; }
+#line 1624 "lang/lex.yy.c"
 	YY_BREAK
 	case 45:
 YY_RULE_SETUP
 
 #line 171 "lang/lex.l"
 { BEGIN(INITIAL); return FSTRING_END; }
+#line 1631 "lang/lex.yy.c"
 	YY_BREAK
 	case 46:
 YY_RULE_SETUP
 
 #line 172 "lang/lex.l"
 { BEGIN(INITIAL); return FSTRING_INTERP_START; }
+#line 1638 "lang/lex.yy.c"
 	YY_BREAK
 	case 47:
 /* rule 47 can match eol */
@@ -1600,6 +1660,7 @@ YY_RULE_SETUP
                           yylval.vstr.hash = hash_string(processed_str, yylval.vstr.length);
                           return FSTRING_TEXT;
                         }
+#line 1664 "lang/lex.yy.c"
 	YY_BREAK
 	case 48:
 YY_RULE_SETUP
@@ -1613,6 +1674,7 @@ YY_RULE_SETUP
                             return FSTRING_INTERP_END;
                           }
                         }
+#line 1678 "lang/lex.yy.c"
 	YY_BREAK
 	case 49:
 YY_RULE_SETUP
@@ -1628,6 +1690,7 @@ YY_RULE_SETUP
                           yylval.vstr.hash = hash_string(processed_str, yylval.vstr.length);
                           return TOK_STRING;
                         }
+#line 1694 "lang/lex.yy.c"
 	YY_BREAK
 	case 50:
 YY_RULE_SETUP
@@ -1637,6 +1700,7 @@ YY_RULE_SETUP
                           yylval.vfloat = strtof(yytext, NULL);
                           return FLOAT;
                         }
+#line 1704 "lang/lex.yy.c"
 	YY_BREAK
 	case 51:
 YY_RULE_SETUP
@@ -1648,6 +1712,7 @@ YY_RULE_SETUP
                           free(clean);
                           return UINT64;
                         }
+#line 1716 "lang/lex.yy.c"
 	YY_BREAK
 	case 52:
 YY_RULE_SETUP
@@ -1659,6 +1724,7 @@ YY_RULE_SETUP
                           free(clean);
                           return INTEGER;
                         }
+#line 1728 "lang/lex.yy.c"
 	YY_BREAK
 	case 53:
 YY_RULE_SETUP
@@ -1669,6 +1735,7 @@ YY_RULE_SETUP
                           yylval.vint = (int)strtol(yytext, NULL, 16);
                           return TOK_CHAR;
                         }
+#line 1739 "lang/lex.yy.c"
 	YY_BREAK
 	case 54:
 YY_RULE_SETUP
@@ -1678,24 +1745,28 @@ YY_RULE_SETUP
                         yylval.vdouble = atof(yytext);
                         return DOUBLE;
                         }
+#line 1749 "lang/lex.yy.c"
 	YY_BREAK
 	case 55:
 YY_RULE_SETUP
 
 #line 242 "lang/lex.l"
 return PIPE;
+#line 1756 "lang/lex.yy.c"
 	YY_BREAK
 	case 56:
 YY_RULE_SETUP
 
 #line 243 "lang/lex.l"
 return DOUBLE_AT;
+#line 1763 "lang/lex.yy.c"
 	YY_BREAK
 	case 57:
 YY_RULE_SETUP
 
 #line 244 "lang/lex.l"
 return AT;
+#line 1770 "lang/lex.yy.c"
 	YY_BREAK
 	case 58:
 YY_RULE_SETUP
@@ -1705,78 +1776,91 @@ YY_RULE_SETUP
                           /*printf("operator '%s'", yytext);*/
                           return *yytext;
                         }
+#line 1780 "lang/lex.yy.c"
 	YY_BREAK
 	case 59:
 YY_RULE_SETUP
 
 #line 251 "lang/lex.l"
 return MODULO;
+#line 1787 "lang/lex.yy.c"
 	YY_BREAK
 	case 60:
 YY_RULE_SETUP
 
 #line 252 "lang/lex.l"
 return GE;
+#line 1794 "lang/lex.yy.c"
 	YY_BREAK
 	case 61:
 YY_RULE_SETUP
 
 #line 253 "lang/lex.l"
 return LE;
+#line 1801 "lang/lex.yy.c"
 	YY_BREAK
 	case 62:
 YY_RULE_SETUP
 
 #line 254 "lang/lex.l"
 return EQ;
+#line 1808 "lang/lex.yy.c"
 	YY_BREAK
 	case 63:
 YY_RULE_SETUP
 
 #line 255 "lang/lex.l"
 return NE;
+#line 1815 "lang/lex.yy.c"
 	YY_BREAK
 	case 64:
 YY_RULE_SETUP
 
 #line 256 "lang/lex.l"
 return BANG;
+#line 1822 "lang/lex.yy.c"
 	YY_BREAK
 	case 65:
 YY_RULE_SETUP
 
 #line 257 "lang/lex.l"
 return DOUBLE_COLON;
+#line 1829 "lang/lex.yy.c"
 	YY_BREAK
 	case 66:
 YY_RULE_SETUP
 
 #line 258 "lang/lex.l"
 return *yytext;
+#line 1836 "lang/lex.yy.c"
 	YY_BREAK
 	case 67:
 YY_RULE_SETUP
 
 #line 259 "lang/lex.l"
 return ARROW;
+#line 1843 "lang/lex.yy.c"
 	YY_BREAK
 	case 68:
 YY_RULE_SETUP
 
 #line 260 "lang/lex.l"
 return *yytext;
+#line 1850 "lang/lex.yy.c"
 	YY_BREAK
 	case 69:
 YY_RULE_SETUP
 
 #line 261 "lang/lex.l"
 ;       /* ignore comments starting with # */
+#line 1857 "lang/lex.yy.c"
 	YY_BREAK
 	case 70:
 YY_RULE_SETUP
 
 #line 264 "lang/lex.l"
 ;       /* ignore whitespace */
+#line 1864 "lang/lex.yy.c"
 	YY_BREAK
 	case 71:
 /* rule 71 can match eol */
@@ -1784,30 +1868,35 @@ YY_RULE_SETUP
 
 #line 265 "lang/lex.l"
 { yycolumn = 1; }      
+#line 1872 "lang/lex.yy.c"
 	YY_BREAK
 	case 72:
 YY_RULE_SETUP
 
 #line 267 "lang/lex.l"
 { yylval.vchar = '\n'; return TOK_CHAR; }
+#line 1879 "lang/lex.yy.c"
 	YY_BREAK
 	case 73:
 YY_RULE_SETUP
 
 #line 268 "lang/lex.l"
 { yylval.vchar = '\t'; return TOK_CHAR; }
+#line 1886 "lang/lex.yy.c"
 	YY_BREAK
 	case 74:
 YY_RULE_SETUP
 
 #line 269 "lang/lex.l"
 { yylval.vchar = '\''; return TOK_CHAR; }
+#line 1893 "lang/lex.yy.c"
 	YY_BREAK
 	case 75:
 YY_RULE_SETUP
 
 #line 270 "lang/lex.l"
 { yylval.vchar = '\0'; return TOK_CHAR; }
+#line 1900 "lang/lex.yy.c"
 	YY_BREAK
 	case 76:
 YY_RULE_SETUP
@@ -1819,6 +1908,7 @@ YY_RULE_SETUP
                     yylval.vchar = *(yytext + 1);
                     return TOK_CHAR;
                 }
+#line 1912 "lang/lex.yy.c"
 	YY_BREAK
 	case 77:
 YY_RULE_SETUP
@@ -1832,22 +1922,22 @@ YY_RULE_SETUP
                     yylval.vident.hash = hash_string(yylval.vident.chars, len);
                     return IDENTIFIER;
                 }
+#line 1926 "lang/lex.yy.c"
 	YY_BREAK
 	case 78:
 YY_RULE_SETUP
 
 #line 289 "lang/lex.l"
 { char err[64]; snprintf(err, sizeof(err), "Unknown character: %s", yytext); yyerror(err); }
+#line 1933 "lang/lex.yy.c"
 	YY_BREAK
 	case 79:
 /* rule 79 can match eol */
 YY_RULE_SETUP
 
-#line 290 "lang/lex.l"
 ECHO;
 	YY_BREAK
-#line 1850 "lang/lex.yy.c"
-#line 1851 "lang/lex.yy.c"
+#line 1941 "lang/lex.yy.c"
 	case YY_STATE_EOF(INITIAL):
 
 	;
@@ -2490,7 +2580,7 @@ yybuffer yy_create_buffer  (FILE * file, int  size )
 {
 	yybuffer b;
 
-	b = (yybuffer) yyalloc( sizeof( struct yy_buffer_state )  );
+	b = (yybuffer) yyalloc( sizeof( *b )  );
 	if (  b == NULL ) {
 		YY_FATAL_ERROR( "out of dynamic memory in yy_create_buffer()" );
 	}
@@ -2679,14 +2769,14 @@ static void yyensure_buffer_stack (void)
 		 * immediate realloc on the next call.
 		 */
 		num_to_alloc = 1; /* After all that talk, this was set to 1 anyways... */
-		(yy_buffer_stack) = (struct yy_buffer_state**)yyalloc
-								(num_to_alloc * sizeof(struct yy_buffer_state*)
+		(yy_buffer_stack) = (yybuffer *) yyalloc
+								(num_to_alloc * sizeof(yybuffer)
 								);
 		if ( (yy_buffer_stack) == NULL ) {
 			YY_FATAL_ERROR( "out of dynamic memory in yyensure_buffer_stack()" );
 		}
 
-		memset((yy_buffer_stack), 0, num_to_alloc * sizeof(struct yy_buffer_state*));
+		memset((yy_buffer_stack), 0, num_to_alloc * sizeof(yybuffer));
 
 		(yy_buffer_stack_max) = num_to_alloc;
 		(yy_buffer_stack_top) = 0;
@@ -2698,15 +2788,15 @@ static void yyensure_buffer_stack (void)
 		yy_size_t grow_size = 8 /* arbitrary grow size */;
 
 		num_to_alloc = (yy_buffer_stack_max) + grow_size;
-		(yy_buffer_stack) = (struct yy_buffer_state**)yyrealloc
+		(yy_buffer_stack) = (yybuffer *) yyrealloc
 								((yy_buffer_stack),
-								num_to_alloc * sizeof(struct yy_buffer_state*)
+								num_to_alloc * sizeof(yybuffer)
 								);
 		if ((yy_buffer_stack) == NULL) {
 			YY_FATAL_ERROR( "out of dynamic memory in yyensure_buffer_stack()" );
 		}
 		/* zero only the new slots.*/
-		memset((yy_buffer_stack) + (yy_buffer_stack_max), 0, grow_size * sizeof(struct yy_buffer_state*));
+		memset((yy_buffer_stack) + (yy_buffer_stack_max), 0, grow_size * sizeof(yybuffer));
 		(yy_buffer_stack_max) = num_to_alloc;
 	}
 }
@@ -2721,13 +2811,13 @@ yybuffer yy_scan_buffer  (char * base, yy_size_t  size )
 {
 	yybuffer b;
 	
-	if ( size < 2 ||
+	if ( size < 2 || size > (size_t) INT_MAX ||
 	     base[size-2] != YY_END_OF_BUFFER_CHAR ||
 	     base[size-1] != YY_END_OF_BUFFER_CHAR ) {
-		/* They forgot to leave room for the EOB's. */
+		/* The size must fit in an int and include both EOB characters. */
 		return NULL;
 	}
-	b = (yybuffer) yyalloc( sizeof( struct yy_buffer_state )  );
+	b = (yybuffer) yyalloc( sizeof( *b )  );
 	if ( b == NULL ) {
 		YY_FATAL_ERROR( "out of dynamic memory in yy_scan_buffer()" );
 	}
@@ -2759,7 +2849,7 @@ yybuffer yy_scan_string (const char * yystr )
 {
 	size_t len = strlen( yystr );
 	
-	if ( (size_t) (int) len != len ) {
+	if ( len > (size_t) (INT_MAX - 2) ) {
 		YY_FATAL_ERROR( "string too long for yy_scan_string()" );
 	}
 	return yy_scan_bytes( yystr, (int) len );
@@ -2780,6 +2870,9 @@ yybuffer yy_scan_bytes  (const char * yybytes, int  _yybytes_len ) {
 	
 	if ( _yybytes_len < 0 ) {
 		YY_FATAL_ERROR( "negative length in yy_scan_bytes()" );
+	}
+	if ( _yybytes_len > INT_MAX - 2 ) {
+		YY_FATAL_ERROR( "length too large in yy_scan_bytes()" );
 	}
 	/* Get memory for full buffer, including space for trailing EOB's. */
 	n = (yy_size_t) _yybytes_len + 2;

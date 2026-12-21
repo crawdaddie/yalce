@@ -61,7 +61,7 @@ synth calls invoke child kernels directly and pass the parent's `spf`.
 
 The frame adapter reads host-rate inlets, invokes the kernel and writes the
 result into the node's output buffer. This is the natural conversion
-boundary. [Node](../engine/node.h) and the engine scheduler can retain their
+boundary. [Node](../libs/engine/node.h) and the engine scheduler can retain their
 host-rate frame callback and buffer layout.
 
 The compiler also recognizes the name `Audio` explicitly. Supporting

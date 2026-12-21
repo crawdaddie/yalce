@@ -12,7 +12,7 @@ with tempfile.TemporaryDirectory(prefix='ylc-timezone-demo-') as tmp:
     helper = tmp / 'helper.c'
     library = tmp / 'helper.so'
     helper.write_text(r'''
-#include "engine/engine_core.h"
+#include "libs/engine/engine_core.h"
 #include <assert.h>
 #include <math.h>
 
@@ -42,8 +42,8 @@ double demo_energy(NodeRef node) {
 ''')
     subprocess.run([
         'cc', '-shared', '-fPIC', '-I', str(ROOT), str(helper),
-        '-L', str(ROOT / 'engine/build'), '-lyalce_synth', '-lm',
-        f'-Wl,-rpath,{ROOT / "engine/build"}', '-o', str(library),
+        '-L', str(ROOT / 'libs/engine/build'), '-lyalce_synth', '-lm',
+        f'-Wl,-rpath,{ROOT / "libs/engine/build"}', '-o', str(library),
     ], check=True)
     dsp += f'\nlet _ = dlopen "{library}";\n'
     dsp += 'let demo_node = extern fn Ptr -> Ptr;\n'

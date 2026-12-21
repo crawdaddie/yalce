@@ -1,7 +1,7 @@
 #! /usr/bin/env ylc -i
 import std/Math;
-open engine/bindings/Sched; 
-open engine/bindings/Synth; 
+open libs/engine/bindings/Sched; 
+open libs/engine/bindings/Synth; 
 
 let array_choose = fn arr ->
   let idx = Math.rand_int (array_size arr) in

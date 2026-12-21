@@ -1,5 +1,5 @@
 # engine/Makefile
-include ../.env
+include ../../.env
 
 BUILD_DIR := ./build
 SRCS := $(wildcard *.c)
@@ -42,7 +42,7 @@ else
     FRAMEWORKS = -lasound
 endif
 
-COMPILER_OPTIONS += -I../lang/ -I$(LIBXML2_PATH)/include/libxml2
+COMPILER_OPTIONS += -I../../lang/ -I$(LIBXML2_PATH)/include/libxml2
 
 CC ?= clang
 
@@ -59,7 +59,7 @@ $(BUILD_DIR):
 $(BUILD_DIR)/%.o: %.c | $(BUILD_DIR)
 	$(CC) $(COMPILER_OPTIONS) -c -o $@ $<
 
-$(CONFIG_OBJ): ../lang/config.c ../lang/config.h | $(BUILD_DIR)
+$(CONFIG_OBJ): ../../lang/config.c ../../lang/config.h | $(BUILD_DIR)
 	$(CC) $(COMPILER_OPTIONS) -c -o $@ $<
 
 -include $(DEPS)
@@ -77,27 +77,27 @@ endif
 test: | $(BUILD_DIR)
 	$(CC) -g -I. -o $(BUILD_DIR)/test_audio_clock test/test_audio_clock.c -lpthread -lm
 	$(BUILD_DIR)/test_audio_clock
-	$(CC) -g -I. -I../lang/ -o $(BUILD_DIR)/test_scheduling test/test_scheduling.c -lm -lpthread
+	$(CC) -g -I. -I../../lang/ -o $(BUILD_DIR)/test_scheduling test/test_scheduling.c -lm -lpthread
 	$(BUILD_DIR)/test_scheduling
-	$(CC) -g -I. -I../lang/ -o $(BUILD_DIR)/test_scheduler_invariants test/test_scheduler_invariants.c -lm -lpthread
+	$(CC) -g -I. -I../../lang/ -o $(BUILD_DIR)/test_scheduler_invariants test/test_scheduler_invariants.c -lm -lpthread
 	$(BUILD_DIR)/test_scheduler_invariants
 	$(CC) -g -I. -o $(BUILD_DIR)/test_audio_loop_utils \
 		test/test_audio_loop_utils.c audio_loop_utils.c -lsoundio -lm
 	$(BUILD_DIR)/test_audio_loop_utils
-	$(CC) -g -ffunction-sections -fdata-sections -I. -I../lang/ \
+	$(CC) -g -ffunction-sections -fdata-sections -I. -I../../lang/ \
 		-o $(BUILD_DIR)/test_hw_inputs test/test_hw_inputs.c audio_loop_utils.c record_history.c \
 		-Xlinker $(if $(filter Darwin,$(shell uname -s)),-dead_strip,--gc-sections) -lsoundio -lsndfile -lm -lpthread
 	$(BUILD_DIR)/test_hw_inputs
-	$(CC) -g -ffunction-sections -fdata-sections -I. -I../lang/ \
+	$(CC) -g -ffunction-sections -fdata-sections -I. -I../../lang/ \
 		-o $(BUILD_DIR)/test_sf_selection test/test_sf_selection.c \
 		-Xlinker $(if $(filter Darwin,$(shell uname -s)),-dead_strip,--gc-sections) -lsndfile -lm -lpthread
 	$(BUILD_DIR)/test_sf_selection
-	$(CC) -g -ffunction-sections -fdata-sections -I. -I../lang/ \
+	$(CC) -g -ffunction-sections -fdata-sections -I. -I../../lang/ \
 		-o $(BUILD_DIR)/test_recorder test/test_recorder.c record_history.c \
 		-Xlinker $(if $(filter Darwin,$(shell uname -s)),-dead_strip,--gc-sections) -lsndfile -lm -lpthread
 	$(BUILD_DIR)/test_recorder
 
-	$(CC) -g -ffunction-sections -fdata-sections -I. -I../lang/ \
+	$(CC) -g -ffunction-sections -fdata-sections -I. -I../../lang/ \
 		-o $(BUILD_DIR)/test_record_history test/test_record_history.c \
 		-Xlinker $(if $(filter Darwin,$(shell uname -s)),-dead_strip,--gc-sections) -lsndfile -lm -lpthread
 	$(BUILD_DIR)/test_record_history
@@ -107,7 +107,7 @@ test: test_midi
 
 .PHONY: test_midi test_midi_live
 test_midi_live: | $(BUILD_DIR)
-	$(CC) -g -I. -I../lang/ -o $(BUILD_DIR)/test_midi_live \
+	$(CC) -g -I. -I../../lang/ -o $(BUILD_DIR)/test_midi_live \
 		test/test_midi_live.c audio_clock.c -lasound -lpthread -lm
 	$(BUILD_DIR)/test_midi_live
 
@@ -115,7 +115,7 @@ test_midi: | $(BUILD_DIR)
 	$(CC) -g -Wall -Wextra -I. -o $(BUILD_DIR)/test_midi_sysex \
 		test/test_midi_sysex.c -lasound
 	$(BUILD_DIR)/test_midi_sysex
-	$(CC) -g -I. -I../lang/ -o $(BUILD_DIR)/test_midi_linux \
+	$(CC) -g -I. -I../../lang/ -o $(BUILD_DIR)/test_midi_linux \
 		test/test_midi_linux.c -lasound -lpthread -lm
 	$(BUILD_DIR)/test_midi_linux
 endif

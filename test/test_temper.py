@@ -12,7 +12,7 @@ TAPS = 257
 DEFAULT = (20000., 1., 4., 1., 1., -60., -3.)
 ALTERNATE = (1700., 6., -7., 3., 0.3, -24., -6.)
 HELPER = r'''
-#include "engine/engine_core.h"
+#include "libs/engine/engine_core.h"
 #include "lang/runtime/ylc_stdlib.h"
 #include <assert.h>
 #include <stdio.h>
@@ -113,8 +113,8 @@ with tempfile.TemporaryDirectory(prefix='ylc-temper-') as directory:
     library = temp / 'helper.so'
     subprocess.run([
         'cc', '-shared', '-fPIC', '-I', str(ROOT), str(temp / 'helper.c'),
-        '-L', str(ROOT / 'engine/build'), '-lyalce_synth',
-        f'-Wl,-rpath,{ROOT / "engine/build"}', '-o', str(library),
+        '-L', str(ROOT / 'libs/engine/build'), '-lyalce_synth',
+        f'-Wl,-rpath,{ROOT / "libs/engine/build"}', '-o', str(library),
     ], check=True)
     module = (ROOT / 'libs/audio_jit/Temper.ylc').read_text()
     (temp / 'Temper.ylc').write_text(module.replace(

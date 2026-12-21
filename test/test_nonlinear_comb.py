@@ -5,7 +5,7 @@ import tempfile
 
 root = Path(__file__).resolve().parents[1]
 helper = r'''
-#include "engine/engine_core.h"
+#include "libs/engine/engine_core.h"
 #include <math.h>
 #include <stdlib.h>
 
@@ -61,8 +61,8 @@ with tempfile.TemporaryDirectory(prefix="ylc-feedback-") as tmp:
     library = tmp / "helper.so"
     subprocess.run([
         "cc", "-shared", "-fPIC", "-I", str(root), str(tmp / "helper.c"),
-        "-L", str(root / "engine/build"), "-lyalce_synth", "-lm",
-        f"-Wl,-rpath,{root / 'engine/build'}", "-o", str(library),
+        "-L", str(root / "libs/engine/build"), "-lyalce_synth", "-lm",
+        f"-Wl,-rpath,{root / 'libs/engine/build'}", "-o", str(library),
     ], check=True)
     script = tmp / "test.ylc"
     script.write_text(f'''

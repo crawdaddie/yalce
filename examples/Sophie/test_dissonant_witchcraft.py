@@ -29,7 +29,7 @@ with tempfile.TemporaryDirectory(prefix='ylc-vault-') as tmp:
     (tmp / 'Bank.ylc').write_text(bank.replace('open libs/audio_jit/DSP;', 'open test/fixtures/audio_jit/DSP_noinit;'))
     probe = tmp / 'probe.c'
     probe.write_text(r'''
-#include "engine/node.h"
+#include "libs/engine/node.h"
 #include <assert.h>
 #include <math.h>
 #include <stdlib.h>

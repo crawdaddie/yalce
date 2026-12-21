@@ -2,7 +2,7 @@
 
 DIST_DIR="dist"
 EXECUTABLE="build/ylc"
-CUSTOM_LIBS=("build/engine/libyalce_synth.so" "build/gui/libgui.so")
+CUSTOM_LIBS=("build/libs/engine/libyalce_synth.so" "build/gui/libgui.so")
 
 # Create distribution structure
 mkdir -p "$DIST_DIR/bin"

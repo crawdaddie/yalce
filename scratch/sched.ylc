@@ -1,5 +1,5 @@
-open engine/bindings/Synth; 
-open engine/bindings/Sched; 
+open libs/engine/bindings/Synth; 
+open libs/engine/bindings/Sched; 
 # iter_of_array [|3., 3., 3., 4., 3.|] |> cor_loop |> play_routine 0 schedule_event
 
 let SynthMod = module () ->

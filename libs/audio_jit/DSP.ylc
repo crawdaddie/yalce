@@ -1,5 +1,4 @@
-# module-cache-plugin audio_jit v2
-let _ = dlopen "./libaudio_jit.so";
+let _ = dlopen "./libaudio_jit.ylc-plugin.so";
 
 open DSP_common;
 let init_audio = extern fn () -> () in

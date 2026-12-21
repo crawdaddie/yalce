@@ -1,7 +1,7 @@
 #ifndef ENGINE_RECORD_HISTORY_H
 #define ENGINE_RECORD_HISTORY_H
 
-#include "../lang/ylc_datatypes.h"
+#include "../../lang/ylc_datatypes.h"
 #include <stdbool.h>
 
 bool record_history_on(void);

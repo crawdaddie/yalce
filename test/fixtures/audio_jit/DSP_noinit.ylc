@@ -1,5 +1,4 @@
-# module-cache-plugin audio_jit v2
-let _ = dlopen "../../../libs/audio_jit/libaudio_jit.so";
+let _ = dlopen "../../../libs/audio_jit/libaudio_jit.ylc-plugin.so";
 
 open libs/audio_jit/DSP_common;
 

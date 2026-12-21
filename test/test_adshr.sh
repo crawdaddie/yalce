@@ -12,7 +12,7 @@ with tempfile.TemporaryDirectory() as directory:
     source = directory / 'adshr.c'
     binary = directory / 'adshr'
     source.write_text(r'''
-#include "engine/sf_buffer.h"
+#include "libs/engine/sf_buffer.h"
 #include <stddef.h>
 #include "libs/audio_jit/osc_kernels.c"
 #include <assert.h>

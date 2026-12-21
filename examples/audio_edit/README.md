@@ -183,6 +183,8 @@ Moving, editing or clearing the selection leaves the loop unchanged. Without a s
 playback reaches EOF before returning to the loop. `P` restarts at the selection start.
 
 Copy and export use the selection, or the cursor through EOF.
+`:ref` copies `(SF.load_ref "path", [| breakpoints... |])` with the current
+breakpoint frames as a YLC array.
 Paste the expression into YLC with `libs/audio_jit/SF` imported.
 For one source the snippet references its absolute path. With multiple
 sources, copying renders that range to a new `clip-*.wav` in the working directory.

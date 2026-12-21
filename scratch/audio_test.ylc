@@ -1,7 +1,7 @@
 open DSP;
-open engine/bindings/Sched; 
+open libs/engine/bindings/Sched; 
 
-# open engine/bindings/Synth;
+# open libs/engine/bindings/Synth;
 let q = (4. * 165. / 60.);
 let amen = load_soundfile "fat_amen_mono_48000.wav";
 let f = compile_audio_fn (fn () -> 
@@ -23,7 +23,7 @@ f.cons [| |] |> play_node;
 #   ((phasor 0.005) + ((sin_osc 0.1 |> bipolar_scale 0 1.) * lfnoise0 0. 0.05 30))
 #   0.2 
 # ) |> play_node;
-# let buf = load_soundfile "./engine/assets/kick.wav";
+# let buf = load_soundfile "./libs/engine/assets/kick.wav";
 #
 #
 # import std/Math;

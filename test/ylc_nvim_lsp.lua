@@ -58,5 +58,14 @@ assert(vim.wait(timeout_ms, function() return vim.lsp.get_client_by_id(duplicate
 vim.api.nvim_buf_set_lines(0, 0, -1, false, fixed)
 assert(vim.wait(timeout_ms, function() return #vim.diagnostic.get(0) == 0 end), vim.inspect(vim.diagnostic.get(0)))
 
+-- gd must jump using current Neovim's LSP location API.
+vim.api.nvim_buf_set_lines(0, 0, -1, false, { "let target = 41;", "let value = target" })
+vim.api.nvim_win_set_cursor(0, { 2, 12 })
+require("ylc").definition()
+assert(vim.wait(timeout_ms, function()
+	local cursor = vim.api.nvim_win_get_cursor(0)
+	return cursor[1] == 1 and cursor[2] == 4
+end), "go-to-definition did not jump")
+
 vim.lsp.get_client_by_id(client_id):stop(true)
 print("Neovim diagnostic recovery passed")

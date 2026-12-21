@@ -1,7 +1,7 @@
 # MIDI-only access; no audio initialization or Overwitch dependency.
-let _ = dlopen "../../engine/build/libyalce_synth.so";
+let _ = dlopen "../engine/build/libyalce_synth.so";
 let _ = dlopen "./libdn2_midi.so";
-import engine/bindings/MIDI;
+import ../engine/bindings/MIDI;
 
 let port_name = "Elektron Digitone II MIDI 1";
 let device = MIDI.midi_open port_name;

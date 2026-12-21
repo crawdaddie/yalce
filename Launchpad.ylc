@@ -1,4 +1,4 @@
-import engine/bindings/MIDI;
+import libs/engine/bindings/MIDI;
 
 let char_of_int = extern fn Int -> Char;
 
@@ -9,9 +9,9 @@ let active = [|[| |]|];
 let launchpad = [|0|];
 let launchpad_name = "Launchpad Mini MIDI 1";
 let pad_channel = char_of_int 0;
-let pad_green = char_of_int 0x3c;
-let pad_red = char_of_int 0x0f;
-let pad_off = char_of_int 0x0c;
+let pad_green = 0x3c;
+let pad_red = 0x0f;
+let pad_off = 0x0c;
 let grid_width = 8;
 let grid_note_stride = 16;
 

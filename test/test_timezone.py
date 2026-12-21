@@ -12,7 +12,7 @@ CHANNELS = 2
 REVERBS = ('plate_tank', 'hall', 'cosmic', 'cosmic2', 'cosmic_moving')
 STEREO_REVERBS = ('cosmic2', 'cosmic_moving')
 HELPER = r'''
-#include "engine/engine_core.h"
+#include "libs/engine/engine_core.h"
 #include "lang/runtime/ylc_stdlib.h"
 #include <assert.h>
 #include <stdio.h>
@@ -51,8 +51,8 @@ with tempfile.TemporaryDirectory(prefix='ylc-timezone-') as tmp:
     library = tmp / 'helper.so'
     subprocess.run([
         'cc', '-shared', '-fPIC', '-I', str(ROOT), str(tmp / 'helper.c'),
-        '-L', str(ROOT / 'engine/build'), '-lyalce_synth',
-        f'-Wl,-rpath,{ROOT / "engine/build"}', '-o', str(library),
+        '-L', str(ROOT / 'libs/engine/build'), '-lyalce_synth',
+        f'-Wl,-rpath,{ROOT / "libs/engine/build"}', '-o', str(library),
     ], check=True)
     (tmp / 'Timezone.ylc').write_text((ROOT / 'libs/audio_jit/Timezone.ylc').read_text().replace(
         'open DSP;', 'open test/fixtures/audio_jit/DSP_noinit;'))

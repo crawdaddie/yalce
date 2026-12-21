@@ -4,7 +4,7 @@
 #include <atomic>
 
 extern "C" {
-#include "../../engine/node.h"
+#include "../../libs/engine/node.h"
 NodeRef multi_chan_inlet(int layout, double value);
 NodeRef play_node(NodeRef node);
 }

@@ -7,9 +7,9 @@ ifneq ($(overwitch),)
 ow_flags = -DEDIT_OVERWITCH -L/usr/local/lib -loverwitch -Wl,-rpath,/usr/local/lib
 endif
 
-libedit_audio.so: Makefile editor.cpp timeline.h dn2.h scarlett.h capture.h monitor.h history.h ../../engine/node.h ../../engine/sf_buffer.h $(imgui)/misc/cpp/imgui_stdlib.cpp $(gui)/libgui_imgui.so | audio_jit
+libedit_audio.so: Makefile editor.cpp timeline.h dn2.h scarlett.h capture.h monitor.h history.h ../../libs/engine/node.h ../../libs/engine/sf_buffer.h $(imgui)/misc/cpp/imgui_stdlib.cpp $(gui)/libgui_imgui.so | audio_jit
 	$(CXX) -std=c++17 -O3 -Wall -Wextra -fPIC -shared -I$(imgui) $(filter %.cpp,$^) \
-		-L../../engine/build -lyalce_synth -lsoundio -Wl,-rpath,'$$ORIGIN/../../engine/build' \
+		-L../../libs/engine/build -lyalce_synth -lsoundio -Wl,-rpath,'$$ORIGIN/../../libs/engine/build' \
 		-L$(gui) -lgui_imgui -Wl,-rpath,'$$ORIGIN/$(gui)' \
 		$(shell pkg-config --cflags --libs $(packages)) $(ow_flags) -o $@
 

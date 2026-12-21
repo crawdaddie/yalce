@@ -1,4 +1,4 @@
-#include "../../engine/midi.h"
+#include "../engine/midi.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

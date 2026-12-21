@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 RATE = 48000
 STEP_DURATION = 0.125 * 0.7
 HELPER = r'''
-#include "engine/engine_core.h"
+#include "libs/engine/engine_core.h"
 #include <assert.h>
 #include <math.h>
 
@@ -71,8 +71,8 @@ with tempfile.TemporaryDirectory(prefix='ylc-sampler-') as tmp:
     library = tmp / 'helper.so'
     subprocess.run([
         'cc', '-shared', '-fPIC', '-I', str(ROOT), str(tmp / 'helper.c'),
-        '-L', str(ROOT / 'engine/build'), '-lyalce_synth', '-lm',
-        f'-Wl,-rpath,{ROOT / "engine/build"}', '-o', str(library),
+        '-L', str(ROOT / 'libs/engine/build'), '-lyalce_synth', '-lm',
+        f'-Wl,-rpath,{ROOT / "libs/engine/build"}', '-o', str(library),
     ], check=True)
     (tmp / 'Sampler.ylc').write_text((ROOT / 'Sampler.ylc').read_text().replace(
         'open libs/audio_jit/DSP;', 'open test/fixtures/audio_jit/DSP_noinit;'))

@@ -142,7 +142,7 @@ JIT and native builds. A warm owner already contains the resulting machine
 code. [Audio bundles](audio_module_cache.md) preserve function references
 and layout metadata. Live nodes and sample state are created at runtime.
 
-The [engine](../engine/engine_core.c) checks `node->block_perform` at runtime.
+The [engine](../libs/engine/engine_core.c) checks `node->block_perform` at runtime.
 When present it calls it once for `[frame_offset, frame_count)`. Otherwise it
 calls `frame_perform` per frame when available. This choice belongs to the
 engine. The loop covers one node and does not fuse separately scheduled nodes.

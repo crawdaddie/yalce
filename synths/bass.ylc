@@ -1,5 +1,5 @@
-open engine/bindings/Synth;
-open engine/bindings/Sched;
+open libs/engine/bindings/Synth;
+open libs/engine/bindings/Sched;
 
 let synth = (fn () -> 
   let freq = inlet 55. in

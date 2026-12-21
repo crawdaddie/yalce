@@ -7,7 +7,7 @@ CXX ?= c++
 
 CFLAGS  = -Wall -Wextra -fPIC -g
 CFLAGS += -I../../lang
-CFLAGS += -I../../engine
+CFLAGS += -I../engine
 CFLAGS += `pkg-config --cflags sdl3`
 
 # Suppress warnings from unused Yalce include surface

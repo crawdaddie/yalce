@@ -94,7 +94,7 @@ O0 occupies 49,830 bytes. Caller objects are rebuilt, not stored in these bundle
 
 Source inspection only: `loadqwen.ylc` imports Json/Opt/Gnuplot and uses CUDA/NVRTC
 `dlopen`; `std/Json.ylc` also loads a library. `synth_demo.ylc` opens nested synth
-recipes; `engine/bindings/Synth.ylc` loads `libyalce_synth.so`. These fail the leaf/
+recipes; `libs/engine/bindings/Synth.ylc` loads `libyalce_synth.so`. These fail the leaf/
 plugin guard. No Qwen weights, GPU kernels or audio devices were started. There
 is no Qwen, audio or NVRTC speedup evidence from this module cache.
 

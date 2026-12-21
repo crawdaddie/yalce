@@ -26,7 +26,7 @@ def plot(argv):
 
 
 def saw_sum():
-    with open("engine/assets/saw_table.csv", "r") as f:
+    with open("libs/engine/assets/saw_table.csv", "r") as f:
         cleaned_data = [float(line.strip().rstrip(",")) for line in f]
     saw_data = np.array(cleaned_data)
 

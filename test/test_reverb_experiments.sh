@@ -18,8 +18,8 @@ with tempfile.TemporaryDirectory() as directory:
     helper = directory / 'render.c'
     library = directory / 'render.so'
     helper.write_text('''
-#include "engine/ctx.h"
-#include "engine/engine_core.h"
+#include "libs/engine/ctx.h"
+#include "libs/engine/engine_core.h"
 #include "lang/runtime/ylc_stdlib.h"
 #include <assert.h>
 #include <stdio.h>
@@ -42,8 +42,8 @@ int render_probe(Node *node, _String path) {
 }
 ''')
     subprocess.run(['cc', '-shared', '-fPIC', '-I.', str(helper),
-                    '-Lengine/build', '-lyalce_synth',
-                    '-Wl,-rpath,' + str(Path('engine/build').resolve()),
+                    '-Llibs/engine/build', '-lyalce_synth',
+                    '-Wl,-rpath,' + str(Path('libs/engine/build').resolve()),
                     '-o', str(library)], check=True)
     source = Path('reverb.ylc').read_text().split('# Run this file')[0].replace(
         'open libs/audio_jit/DSP;', 'open test/fixtures/audio_jit/DSP_noinit;')

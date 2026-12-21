@@ -1,4 +1,4 @@
-let _ = dlopen "../../libs/audio_jit/libaudio_jit.so";
+let _ = dlopen "../../libs/audio_jit/libaudio_jit.ylc-plugin.so";
 let _ = dlopen "./libedit_audio.so";
 let Audio = extern fn (T: (Double ... -> Double)) -> T;
 let rect = extern fn Double -> Double -> Double;
@@ -270,7 +270,7 @@ let select_range = fn fixed moving ->
   )
 ;;
 
-# Leaving visual mode keeps the playhead and committed loop points.
+# Clearing the selection keeps the playhead and committed loop points.
 let clear_selection = fn () ->
   anchor[0] := unset;
   ()
@@ -298,14 +298,11 @@ let jump = fn delta ->
   )
 ;;
 
+# Playback always starts at the cursor; the playhead never moves it.
 let play = fn () ->
   if clip_playing () then (
-    let pos = clip_stop ();
-    paused[0] := pos;
-    cursor[0] := pos;
+    paused[0] := clip_stop ();
     ()
-  ) else if paused[0] != unset && paused[0] < file_frames[0] then (
-    clip_play (paused[0]) (file_frames[0])
   ) else (
     if cursor[0] == file_frames[0] then seek 0 else ();
     clip_play (cursor[0]) (file_frames[0])
@@ -417,7 +414,7 @@ let write_file = fn name ->
   )
 ;;
 
-let write_visual = fn name ->
+let write_selection = fn name ->
   if anchor[0] == unset then clip_error "No selection" else write_file name
 ;;
 
@@ -435,6 +432,31 @@ let selected_name = [| "scarlett" |];
 let _ = clip_input (selected_name[0]) scarlett 0 1;
 
 let number_text = fn value -> clip_fixed (Double value) 0;;
+
+# Render breakpoint frames as a YLC array literal, e.g. [| 0, 8000 |].
+let points_text = fn separator points ->
+  match points with
+  | [] -> ""
+  | x::xs -> string_add (string_add separator (number_text x)) (points_text ", " xs)
+;;
+
+let points_array = fn points: (List of Int) ->
+  match points with
+  | [] -> "[| |]"
+  | _ -> string_add "[| " (string_add (points_text "" points) " |]")
+;;
+
+let copy_reference = fn args ->
+  if file_frames[0] == 0 then clip_error "No audio loaded" else (
+    let file = clip_quoted_path 0 (file_frames[0]);
+    if array_size file == 0 then () else (
+      let points = points_array (breakpoints[0]);
+      let snippet = string_add "(SF.load_ref " (string_add file (string_add ", " (string_add points ")")));
+      if clip_copy snippet then clip_status "Copied SF.load_ref" else ()
+    )
+  )
+;;
+
 type Source = (String, Int, Int, Int);
 
 let add_tracks = fn pair rest ->
@@ -564,6 +586,7 @@ let command_help = fn name ->
   | "break" -> "Mark the cursor or playhead"
   | "chop" -> "[ratio]   Detect attacks. Default 2, lower finds more"
   | "chopn" -> "N   Split into N equal slices"
+  | "ref" -> "Copy an SF.load_ref tuple with breakpoint frames"
   | "?" -> "Show keybindings and commands"
   | _ -> ""
 ;;
@@ -587,12 +610,9 @@ let show_help = fn args ->
   clip_help_key "+/- or wheel" "Zoom in/out";
   clip_help_key "w/b" "Next/previous breakpoint";
   clip_help_key "Ngg" "Jump to breakpoint N, starting at 1";
-  clip_help_key "v" "Start or clear a selection";
-  clip_help_key "vw" "Select the current slice";
-  clip_help_key "H/L" "Select left/right by a fine step";
-  clip_help_key "J/K" "Select left/right by one second";
-  clip_help_key "Shift+drag" "Create a selection";
-  clip_help_key "Drag" "Move a selection edge or breakpoint";
+  clip_help_key "H/L" "Shrink/grow the selection right edge by a fine step";
+  clip_help_key "J/K" "Shrink/grow the selection right edge by one second";
+  clip_help_key "Drag" "Create a selection or move an edge or breakpoint";
   clip_help_key "Bottom handles" "Move loop start/end";
   clip_help_key "Double-click" "Select a slice";
   clip_help_key "y/Y" "Copy SF.load_ref_sel / SF.load_ref_sel_opt";
@@ -742,11 +762,16 @@ let wheel_zoom = fn steps focus: (Int) left: (Int) ->
 let steps_per_view = 100;
 let fine_step = fn () -> Math.max 1 (visible_frames () / steps_per_view);;
 
-# Shift extends from the cursor, retaining the original selection anchor.
+# Shift moves the right selection edge; past the anchor it crosses over,
+# turning a shrink into a leftward grow. The cursor stays put.
 let extend_selection = fn delta ->
-  let fixed = if anchor[0] == unset || cursor[0] != selection_end[0] then cursor[0] else anchor[0];
-  let moving = clip_snap (cursor[0]) delta 0 (file_frames[0]);
-  select_range fixed moving
+  if anchor[0] == unset then (
+    anchor[0] := cursor[0];
+    selection_end[0] := cursor[0];
+    ()
+  ) else ();
+  selection_end[0] := clip_snap (selection_end[0]) delta 0 (file_frames[0]);
+  ()
 ;;
 
 let playhead = fn pos ->
@@ -786,7 +811,6 @@ let command = fn key ->
   | 'u' -> undo_recording ()
   | 'B' -> toggle_loop ()
   | 'b' -> jump_break key 0
-  | 'w' if anchor[0] != unset && anchor[0] == selection_end[0] -> select_slice (playhead (position ()))
   | 'w' -> jump_break key 0
   | 'h' -> jump (0 - fine_step ())
   | 'l' -> jump (fine_step ())
@@ -799,13 +823,6 @@ let command = fn key ->
   | '0' -> seek 0
   | 'g' -> seek 0
   | 'G' -> seek (file_frames[0])
-  | 'v' -> if anchor[0] != unset then clear_selection () else (
-      cursor[0] := playhead (position ());
-      paused[0] := unset;
-      anchor[0] := cursor[0];
-      selection_end[0] := cursor[0];
-      ()
-    )
   | 'c' -> clear_selection ()
   | ' ' -> play ()
   | 'p' -> play ()
@@ -993,7 +1010,9 @@ let draw_wave = fn () ->
               else if anchor[0] == unset then "NORMAL" else "SELECT";
   clip_header (zoom[0]) head label (if mode[0] == repeat then "   LOOP" else "");
   if anchor[0] != unset then clip_selection (first ()) (last ()) else ();
-  clip_waveform (cursor[0]) (anchor[0]) (selection_end[0]) head left span
+  # Only the live playhead gets its own marker; a paused head is not a cursor.
+  let marker_head = if playing then head else cursor[0];
+  clip_waveform (cursor[0]) (anchor[0]) (selection_end[0]) marker_head left span
     (if mode[0] == repeat then loop_first[0] else unset) (loop_last[0]) (breakpoints[0])
     (drag_point[0]) press_wave drag_wave release_wave wheel_zoom move_loop
 ;;
@@ -1019,7 +1038,7 @@ let frame = fn () ->
 let _ = register_command "e" open_file;
 let _ = register_command directory_command (fn args -> clip_directory (Str.trim_l args));
 let _ = register_command "w" write_file;
-let _ = register_command "'<,'>w" write_visual;
+let _ = register_command "'<,'>w" write_selection;
 let _ = register_command "inputs" show_inputs;
 let _ = register_command input_command select_input;
 let _ = register_command "monitor" monitor;
@@ -1027,6 +1046,7 @@ let _ = register_command "loop" (fn args -> toggle_loop ());
 let _ = register_command "break" mark;
 let _ = register_command "chop" chop;
 let _ = register_command "chopn" chopn;
+let _ = register_command "ref" copy_reference;
 let _ = register_command "?" show_help;
 
 let args = ylc_args ();

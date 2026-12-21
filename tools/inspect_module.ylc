@@ -1,0 +1,19 @@
+# The native adapter reads the bundle; no cached code is linked or executed.
+let ylc_args = extern fn () -> Array of String;
+let ylc_inspect_module = extern fn Ptr -> Int -> Int;
+let exit = extern fn Int -> ();
+
+let summary_mode = 0;
+let verbose_mode = 1;
+let usage_status = 2;
+let usage = fn () -> (
+  print "Usage: ylc tools/inspect_module.ylc -- BUNDLE_DIR [--verbose]\n";
+  exit usage_status
+);;
+
+let args = ylc_args ();
+match array_size args with
+| 1 -> exit (ylc_inspect_module (cstr (args[0])) summary_mode)
+| 2 if args[1] == "--verbose" ->
+  exit (ylc_inspect_module (cstr (args[0])) verbose_mode)
+| _ -> usage ()

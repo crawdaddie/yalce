@@ -15,7 +15,7 @@ let midi_ok = [|true|];
 let play_node = fn node -> (audio_hits[0] := audio_hits[0] + 1; node);;
 let cancel_task = fn handle -> ();;
 ''', 1)
-source = source.replace('import engine/bindings/MIDI;', '''
+source = source.replace('import libs/engine/bindings/MIDI;', '''
 let MIDI = module () ->
   let midi_open = fn name -> 123;;
   let midi_note = fn port channel pitch velocity duration ->

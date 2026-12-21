@@ -1,4 +1,4 @@
-import engine/bindings/MIDI;
+import libs/engine/bindings/MIDI;
 open lib/Arrays;
 import lib/Math;
 open lib/Ref;

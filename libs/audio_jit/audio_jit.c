@@ -1,7 +1,7 @@
 #include "./audio_jit.h"
-#include "../../engine/common.h"
-#include "../../engine/ctx.h"
-#include "../../engine/node.h"
+#include "../engine/common.h"
+#include "../engine/ctx.h"
+#include "../engine/node.h"
 #include "../../lang/backend_llvm/lib_registry.h"
 #include "../../lang/config.h"
 #include "../../lang/types/builtins.h"
@@ -10206,7 +10206,7 @@ static void audio_cache_record(void) {
 static const char *const *audio_cache_resources(const char *library,
                                                 size_t *count) {
   static const char *const paths[] = {
-      "libs/audio_jit/libaudio_jit.so", "engine/build/libyalce_synth.so",
+      "libs/audio_jit/libaudio_jit.so", "libs/engine/build/libyalce_synth.so",
       "libs/audio_jit/build/osc_kernels.bc"};
   char *expected = realpath(paths[0], NULL);
   bool matches = expected && !strcmp(library, expected);

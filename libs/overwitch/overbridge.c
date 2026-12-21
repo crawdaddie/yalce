@@ -1,9 +1,9 @@
 #include "overbridge.h"
 #include "stream.h"
-#include "../../engine/audio_clock.h"
-#include "../../engine/engine_core.h"
-#include "../../engine/midi.h"
-#include "../../engine/scheduling.h"
+#include "../engine/audio_clock.h"
+#include "../engine/engine_core.h"
+#include "../engine/midi.h"
+#include "../engine/scheduling.h"
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>

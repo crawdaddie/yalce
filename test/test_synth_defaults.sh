@@ -12,7 +12,7 @@ with tempfile.TemporaryDirectory() as directory:
     helper = directory / 'probe.c'
     library = directory / 'probe.so'
     helper.write_text('''
-#include "engine/node.h"
+#include "libs/engine/node.h"
 #include <assert.h>
 
 double probe_sample(Node *node) {

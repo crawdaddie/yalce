@@ -1,6 +1,6 @@
 open DSP;
-open engine/bindings/Synth; 
-open engine/bindings/Sched; 
+open libs/engine/bindings/Synth; 
+open libs/engine/bindings/Sched; 
 
 import std/Math;
 import std/Arrays;
@@ -66,8 +66,8 @@ let trig = fn () ->
   set_input_trig_offset x 1 fo
 ;;
 
-let closed_hh_buf = load_soundfile "./engine/assets/hihat_closed.wav";
-let open_hh_buf = load_soundfile  "./engine/assets/hihat_open.wav";
+let closed_hh_buf = load_soundfile "./libs/engine/assets/hihat_closed.wav";
+let open_hh_buf = load_soundfile  "./libs/engine/assets/hihat_open.wav";
 
 
 compile_audio_fn (

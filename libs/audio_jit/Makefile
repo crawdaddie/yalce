@@ -30,7 +30,7 @@ ifeq ($(TSAN),1)
 endif
 CFLAGS += -I../../lang
 CFLAGS += -I../../lang/backend_llvm
-CFLAGS += -I../../engine
+CFLAGS += -I../engine
 CFLAGS += `$(LLVM_CONFIG) --cflags`
 
 # Suppress warnings from unused Yalce include surface
@@ -53,7 +53,7 @@ LDFLAGS  += -L`$(LLVM_CONFIG) --libdir`
 LDFLAGS  += `$(LLVM_CONFIG) --ldflags --libs core linker passes`
 LDFLAGS  += `$(LLVM_CONFIG) --system-libs`
 LDFLAGS  += -lm
-LDFLAGS  += -L../../engine/build -Wl,-rpath,'$$ORIGIN/../../engine/build'
+LDFLAGS  += -L../engine/build -Wl,-rpath,'$$ORIGIN/../engine/build'
 
 ifeq ($(shell uname -s),Darwin)
 LDFLAGS += -framework Accelerate
@@ -69,15 +69,19 @@ OBJECTS = $(patsubst %.c,$(BUILD_DIR)/%.o,$(C_SOURCES))
 OBJECTS += $(patsubst %.cpp,$(BUILD_DIR)/%.o,$(CPP_SOURCES))
 KERNEL_BITCODE = $(BUILD_DIR)/osc_kernels.bc
 LOCAL_HEADERS = $(wildcard *.h)
-ENGINE_HEADERS = $(wildcard ../../engine/*.h)
+ENGINE_HEADERS = $(wildcard ../engine/*.h)
 # The plugin shares compiler structs, so header changes require recompilation.
 LANG_HEADERS = $(shell find ../../lang -name '*.h')
-ENGINE_LIB = ../../engine/build/libyalce_synth.so
+ENGINE_LIB = ../engine/build/libyalce_synth.so
 
-all: $(DYNAMIC_LIB)
+all: $(DYNAMIC_LIB) $(LIB_NAME).ylc-plugin.so
 
 $(DYNAMIC_LIB): $(OBJECTS) $(ENGINE_LIB) $(KERNEL_BITCODE)
 	$(CXX) $(LDFLAGS) -o $@ $(OBJECTS) -lyalce_synth
+
+# The .ylc-plugin.so name marks this as a compiler plugin for the module cache.
+$(LIB_NAME).ylc-plugin.so: $(DYNAMIC_LIB)
+	ln -sf $(DYNAMIC_LIB) $@
 
 $(BUILD_DIR):
 	mkdir -p $(BUILD_DIR)

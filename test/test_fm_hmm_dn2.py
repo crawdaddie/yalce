@@ -21,7 +21,7 @@ let DN2 = module () ->
   let latency_samples = fn () -> 480;;
 ;
 ''')
-source = source.replace("import engine/bindings/MIDI;", '''
+source = source.replace("import libs/engine/bindings/MIDI;", '''
 let MIDI = module () ->
   let midi_note = fn device channel note velocity gate ->
     print `NOTE {device} {channel} {gate}\\n`; 0
@@ -41,7 +41,7 @@ with tempfile.TemporaryDirectory() as directory:
     helper = directory / "probe.c"
     library = directory / "probe.so"
     helper.write_text('''
-#include "engine/node.h"
+#include "libs/engine/node.h"
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>

@@ -8,7 +8,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 FRAMES = 8192
 HELPER = r'''
-#include "engine/engine_core.h"
+#include "libs/engine/engine_core.h"
 #include "lang/runtime/ylc_stdlib.h"
 #include <assert.h>
 #include <stdio.h>
@@ -61,8 +61,8 @@ with tempfile.TemporaryDirectory(prefix='ylc-konsequent-') as tmp:
     library = tmp / 'helper.so'
     subprocess.run([
         'cc', '-shared', '-fPIC', '-I', str(ROOT), str(tmp / 'helper.c'),
-        '-L', str(ROOT / 'engine/build'), '-lyalce_synth',
-        f'-Wl,-rpath,{ROOT / "engine/build"}', '-o', str(library),
+        '-L', str(ROOT / 'libs/engine/build'), '-lyalce_synth',
+        f'-Wl,-rpath,{ROOT / "libs/engine/build"}', '-o', str(library),
     ], check=True)
     module = (ROOT / 'libs/audio_jit/Konsequent.ylc').read_text()
     (tmp / 'Konsequent.ylc').write_text(module.replace(

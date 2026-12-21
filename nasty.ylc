@@ -5,7 +5,7 @@ import Sampler;
 
 import Tracker;
 import std/Math;
-import engine/bindings/MIDI;
+import libs/engine/bindings/MIDI;
 import Launchpad;
 import libs/overwitch/DN2;
 

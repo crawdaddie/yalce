@@ -1,7 +1,7 @@
 #ifndef GUI_H
 #define GUI_H
 
-#include "../../engine/node.h"
+#include "../engine/node.h"
 #include "../../lang/ylc_datatypes.h"
 #include <SDL3/SDL.h>
 

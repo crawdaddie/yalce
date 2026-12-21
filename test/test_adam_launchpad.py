@@ -132,7 +132,7 @@ let set_input_scalar = extern fn Ptr -> Int -> Double -> Ptr;
 let set_input_trig = extern fn Ptr -> Int -> Ptr;
 ''', 1)
 launchpad = (root / "Launchpad.ylc").read_text().replace(
-    "import engine/bindings/MIDI;", ""
+    "import libs/engine/bindings/MIDI;", ""
 )
 smoke = smoke.replace("import Launchpad;", '''
 let MIDI = module () ->

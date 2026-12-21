@@ -93,7 +93,7 @@ let DN2 = module () ->
   let wait = fn () -> "running";;
 ;
 ''')
-        source = source.replace("import engine/bindings/MIDI;", '''
+        source = source.replace("import libs/engine/bindings/MIDI;", '''
 let MIDI = module () ->
   let midi_note = fn device channel note velocity gate ->
     print `NOTE {channel} {note} {velocity} {gate}\\n`; 0
@@ -119,7 +119,7 @@ stop ();
             helper = directory / "probe.c"
             library = directory / "probe.so"
             helper.write_text('''
-#include "engine/node.h"
+#include "libs/engine/node.h"
 #include <assert.h>
 #include <stdio.h>
 void *probe(Node *node) {

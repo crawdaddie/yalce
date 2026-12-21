@@ -236,12 +236,12 @@ sufficient.
 
 ## Implementation references
 
-- [Audio clock mapping](../engine/audio_clock.c)
-- [Scheduler lookahead](../engine/scheduling.c)
-- [ALSA timestamp conversion](../engine/midi_linux.c)
-- [MIDI note API](../engine/midi_output.c)
+- [Audio clock mapping](../libs/engine/audio_clock.c)
+- [Scheduler lookahead](../libs/engine/scheduling.c)
+- [ALSA timestamp conversion](../libs/engine/midi_linux.c)
+- [MIDI note API](../libs/engine/midi_output.c)
 - [Overwitch return adapter](../libs/overwitch/stream.c)
-- [Scarlett input routing](../engine/audio_routing.c)
-- [Capture and playback callbacks](../engine/audio_loop.c)
-- [Graph rendering and main output accumulation](../engine/engine_core.c)
+- [Scarlett input routing](../libs/engine/audio_routing.c)
+- [Capture and playback callbacks](../libs/engine/audio_loop.c)
+- [Graph rendering and main output accumulation](../libs/engine/engine_core.c)
 - [Overwitch public latency API](https://github.com/dagargo/overwitch/blob/master/src/overwitch.h)

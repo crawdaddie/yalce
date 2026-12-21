@@ -13,8 +13,8 @@ with tempfile.TemporaryDirectory() as directory:
     helper = directory / 'probe.c'
     library = directory / 'probe.so'
     helper.write_text('''
-#include "engine/ctx.h"
-#include "engine/engine_core.h"
+#include "libs/engine/ctx.h"
+#include "libs/engine/engine_core.h"
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
@@ -41,8 +41,8 @@ double voice_peak(Node *node) {
 }
 ''')
     subprocess.run(['cc', '-shared', '-fPIC', '-I.', str(helper),
-                    '-Lengine/build', '-lyalce_synth', '-lm',
-                    '-Wl,-rpath,' + str(Path('engine/build').resolve()),
+                    '-Llibs/engine/build', '-lyalce_synth', '-lm',
+                    '-Wl,-rpath,' + str(Path('libs/engine/build').resolve()),
                     '-o', str(library)], check=True)
     source = Path('a4.ylc').read_text().split('\nA4.bass ')[0]
     source = source.replace('open libs/audio_jit/DSP;',

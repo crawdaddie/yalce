@@ -10,7 +10,7 @@ TIMEOUT = 30
 
 with tempfile.TemporaryDirectory(prefix='ylc-plugin-cache-') as directory:
     root = Path(directory)
-    library = root / 'provider.so'
+    library = root / 'provider.ylc-plugin.so'
     resource = root / 'compiler.data'
     resource.write_text('first revision')
     command = ['cc', '-shared', '-fPIC', '-I', str(ROOT / 'lang'),
@@ -19,15 +19,17 @@ with tempfile.TemporaryDirectory(prefix='ylc-plugin-cache-') as directory:
     if sys.platform == 'darwin':
         command.extend(['-undefined', 'dynamic_lookup'])
     subprocess.run(command, check=True, timeout=TIMEOUT)
+    subprocess.run(['cp', str(library), str(root / 'provider.so')],
+                   check=True, timeout=TIMEOUT)
     env = dict(os.environ, XDG_CACHE_HOME=str(root / 'cache'),
                YLC_TEST_PLUGIN=str(library), YLC_TEST_RESOURCE=str(resource))
     module = root / 'Provider.ylc'
     caller = root / 'caller.ylc'
     caller.write_text('import Provider; print `value={Provider.value}\\n`; ()')
 
-    def declare(identity='cache_test v1'):
-        module.write_text(f'# module-cache-plugin {identity}\n'
-                          'let _ = dlopen "./provider.so";\nlet value = 42;\n')
+    def declare():
+        module.write_text('let _ = dlopen "./provider.ylc-plugin.so";\n'
+                          'let value = 42;\n')
 
     def run(status=None, environment=env):
         result = subprocess.run([ROOT / 'build/ylc', '--debug-cache', caller],
@@ -48,9 +50,8 @@ with tempfile.TemporaryDirectory(prefix='ylc-plugin-cache-') as directory:
     run('miss')
     assert 'parse=0 infer=0 mir=0 native=0 decode=1' in run('hit')
 
-    module.write_text('# module-cache-plugin cache_test v1\n'
-                      '# dlopen is declared below\n'
-                      '  let  _ =  dlopen  "./provider.so" ; # load once\n'
+    module.write_text('# the plugin loads below\n'
+                      '  let  _ =  dlopen  "./provider.ylc-plugin.so" ; # load once\n'
                       'let value = 42;')
     run('miss')
     run('hit')
@@ -58,7 +59,8 @@ with tempfile.TemporaryDirectory(prefix='ylc-plugin-cache-') as directory:
     resource.write_text('updated resource')
     run('miss')
 
-    module.write_text(module.read_text() + 'let _ = dlopen "./provider.so";\n')
+    module.write_text(module.read_text() +
+                      'let _ = dlopen "./provider.ylc-plugin.so";\n')
     run()
 
     declare()
@@ -68,12 +70,9 @@ with tempfile.TemporaryDirectory(prefix='ylc-plugin-cache-') as directory:
     run('miss')
     run('hit')
 
-    # Undeclared dlopen of a constructor-registering provider still caches,
-    # keyed on the resources it contributes.
+    # A plain-named library loads at its normal runtime site and caches
+    # without plugin keying, even when it registers a provider.
     module.write_text('let _ = dlopen "./provider.so";\nlet value = 42;\n')
-    run('miss')
-    run('hit')
-    resource.write_text('plain revision')
     run('miss')
     run('hit')
 
@@ -86,16 +85,28 @@ with tempfile.TemporaryDirectory(prefix='ylc-plugin-cache-') as directory:
     run('miss')
     run('hit')
 
-    # A provider must accept the library and supply readable resources.
+    # A ".ylc-plugin.so" load resolves all symbols eagerly; a lib with an
+    # unresolved symbol caches as a plain lib but fails as a marked plugin.
+    broken = root / 'broken.c'
+    broken.write_text('extern void missing_symbol(void);\n'
+                      'int broken_value(void) { missing_symbol(); return 7; }\n')
+    subprocess.run(['cc', '-shared', '-fPIC', str(broken), '-o', root / 'broken.so'],
+                   check=True, timeout=TIMEOUT)
+    subprocess.run(['cp', str(root / 'broken.so'), str(root / 'broken.ylc-plugin.so')],
+                   check=True, timeout=TIMEOUT)
+    module.write_text('let _ = dlopen "./broken.so";\nlet value = 42;\n')
+    run('miss')
+    run('hit')
+    module.write_text('let _ = dlopen "./broken.ylc-plugin.so";\nlet value = 42;\n')
+    run()
+
+    # A marked plugin's provider must accept the library and supply
+    # readable resources, or the module keeps source fallback.
     declare()
     run(environment=dict(env, YLC_TEST_PLUGIN=str(root / 'wrong.so')))
     resource.unlink()
     run()
     resource.write_text('second revision')
-    for identity in ('cache_test v2', 'missing v1', 'cache_test v0',
-                     'cache_test v4294967296'):
-        declare(identity)
-        run()
 
     # Entry loads run on every invocation, even when imports hit.
     helper = root / 'helper.c'
@@ -107,7 +118,7 @@ int entry_value(void) { return 42; }
                    check=True, timeout=TIMEOUT)
     module.write_text('let entry_value = extern fn () -> Int; '
                       'let value = entry_value ();')
-    caller.write_text('let _ = dlopen "./provider.so";\n'
+    caller.write_text('let _ = dlopen "./provider.ylc-plugin.so";\n'
                       'let _ = dlopen "./helper.so";\n'
                       'import Provider; print `{Provider.value}\\n`; ()')
     run('miss')

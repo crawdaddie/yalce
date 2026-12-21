@@ -171,7 +171,7 @@ debug: all
 
 engine:
 	@echo "######### MAKE ENGINE------------"
-	$(MAKE) -C engine
+	$(MAKE) -C libs/engine
 
 audio_jit: engine
 	@echo "######### MAKE AUDIO_JIT------------"
@@ -255,7 +255,7 @@ runtime-lto: $(LTO_ARCHIVE)
 $(LTO_ARCHIVE): $(LTO_OBJS)
 	$(LLVM_BIN)/llvm-ar rcs $@ $^
 
-$(BUILD_DIR)/lto/libs/audio_jit/audio_jit.o: CFLAGS += -Iengine -O3 -DYLC_AUDIO_RUNTIME_ONLY
+$(BUILD_DIR)/lto/libs/audio_jit/audio_jit.o: CFLAGS += -Ilibs/engine -O3 -DYLC_AUDIO_RUNTIME_ONLY
 $(LTO_OBJS): $(BUILD_DIR)/lto/%.o: %.c $(YACC_OUTPUT) $(LEX_OUTPUT) | $(BUILD_DIR)
 	mkdir -p $(@D)
 	$(LLVM_BIN)/clang $(CFLAGS) -DLLVM_BACKEND -fPIC -flto=full -MMD -MP -c $< -o $@
@@ -329,7 +329,7 @@ test_rc_cache: | $(BUILD_DIR)
 clean:
 	rm -rf $(BUILD_DIR)
 	rm -f $(LEX_OUTPUT) $(YACC_OUTPUT)
-	$(MAKE) -C engine clean
+	$(MAKE) -C libs/engine clean
 	$(MAKE) -C libs/gui clean
 	$(MAKE) -C libs/gfx clean
 	$(MAKE) -C libs/audio_jit clean
@@ -373,7 +373,7 @@ serve_docs:
 	$(MAKE) -C docs dev
 
 audio_test:
-	$(MAKE) -C engine audio_test
+	$(MAKE) -C libs/engine audio_test
 
 # Jupyter kernel setup and installation
 KERNEL_DIR := dev/kernel

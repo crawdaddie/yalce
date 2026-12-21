@@ -44,7 +44,7 @@ with tempfile.TemporaryDirectory(prefix='ylc-synth-secrets-') as directory:
     (temp / 'libs').symlink_to(ROOT / 'libs', target_is_directory=True)
     helper = temp / 'probe.c'
     helper.write_text(r'''
-#include "engine/node.h"
+#include "libs/engine/node.h"
 #include <assert.h>
 #include <math.h>
 

@@ -1,4 +1,4 @@
-let _ = dlopen "../../libs/audio_jit/libaudio_jit.so";
+let _ = dlopen "../../libs/audio_jit/libaudio_jit.ylc-plugin.so";
 
 type Task = Ptr;
 let play_pattern = extern fn Double -> T -> Task;

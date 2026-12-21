@@ -49,7 +49,7 @@ with tempfile.TemporaryDirectory(prefix='ylc-fm-bench-') as directory:
     temp = Path(directory)
     helper = temp / 'bench.c'
     helper.write_text(r'''
-#include "engine/node.h"
+#include "libs/engine/node.h"
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>

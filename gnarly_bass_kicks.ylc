@@ -6,7 +6,7 @@ import Sampler;
 import Tracker;
 import std/Math;
 import libs/functional_ui/ImGui;
-import Launchpad;
+# import Launchpad;
 
 let kick_samp = SF.load_ref "~/Sounds/renoise-3.5.4-samples/Kicks/Hard/kick_001.flac";
 let snare_samp = SF.load_ref "~/Sounds/renoise-3.5.4-samples/Snares/Bodied/reggae.flac";
@@ -149,12 +149,12 @@ let hihat_task = hhr ()
 
 
 # Each pad closure retains its task; Launchpad only handles callbacks and LEDs.
-let task_pad = fn task ->
-  (fn () ->
-    if task_is_muted task then (unmute_task task; true)
-    else (mute_task task; false)
-  )
-;;
+# let task_pad = fn task ->
+#   (fn () ->
+#     if task_is_muted task then (unmute_task task; true)
+#     else (mute_task task; false)
+#   )
+# ;;
 
 # Top-left pad: kick/snare. Next pad: hi-hats.
-Launchpad.setup [|task_pad kick_snare_task, task_pad hihat_task|];
+# Launchpad.setup [|task_pad kick_snare_task, task_pad hihat_task|];

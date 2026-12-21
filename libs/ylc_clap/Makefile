@@ -23,7 +23,7 @@ SNDFILE_LIBS := $(shell $(PKG_CONFIG) --libs sndfile 2>/dev/null)
 LLVM_CFLAGS := $(shell $(LLVM_CONFIG) --cflags 2>/dev/null)
 LLVM_LDFLAGS := $(shell $(LLVM_CONFIG) --ldflags 2>/dev/null)
 LLVM_LIBS := $(shell $(LLVM_CONFIG) --libs core orcjit native linker bitreader passes analysis 2>/dev/null)
-INCLUDES := -isystem include -Isrc -I../../lang -I../../lang/backend_llvm -I../../lang/runtime -I../../engine -I$(AUDIO_JIT_ROOT)
+INCLUDES := -isystem include -Isrc -I../../lang -I../../lang/backend_llvm -I../../lang/runtime -I../engine -I$(AUDIO_JIT_ROOT)
 SOURCES := src/plugin.c src/script_runtime.c src/runtime_service.c \
 	src/script_jit.c src/orc.c src/lowering.c src/audio_graph.c src/gui.c \
 	src/runtime_symbols.c src/scheduler.c src/audio_jit_symbols.c \
@@ -71,7 +71,7 @@ $(BUILD_DIR)/audio_jit/%.o: $(AUDIO_JIT_ROOT)/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) -DLLVM_BACKEND $(LLVM_CFLAGS) $(CFLAGS) $(WARNFLAGS) -Wno-unused-function -Wno-unused-parameter $(INCLUDES) -pthread -fPIC -MMD -MP -c $< -o $@
 
-$(AUDIO_JIT_BITCODE): $(AUDIO_JIT_ROOT)/osc_kernels.c $(wildcard $(AUDIO_JIT_ROOT)/*.h) $(wildcard ../../engine/*.h)
+$(AUDIO_JIT_BITCODE): $(AUDIO_JIT_ROOT)/osc_kernels.c $(wildcard $(AUDIO_JIT_ROOT)/*.h) $(wildcard ../engine/*.h)
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) -DLLVM_BACKEND $(LLVM_CFLAGS) $(filter-out -g,$(CFLAGS)) -g0 -O3 -Wno-unused-function -Wno-unused-parameter $(INCLUDES) -emit-llvm -c $< -o $@
 

@@ -1,5 +1,5 @@
 open DSP;
-open engine/bindings/Sched; 
+open libs/engine/bindings/Sched; 
 
 register_audio_op (let dtune_sin = fn f m ->
   sin_osc f

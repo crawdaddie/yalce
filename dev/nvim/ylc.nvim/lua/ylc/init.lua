@@ -1158,7 +1158,7 @@ function M.definition()
 		end
 
 		if #locations == 1 then
-			vim.lsp.util.jump_to_location(locations[1], "utf-16", true)
+			vim.lsp.util.show_document(locations[1], "utf-16", { focus = true, reuse_win = true })
 			return
 		end
 

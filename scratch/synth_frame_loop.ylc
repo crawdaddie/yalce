@@ -1,5 +1,5 @@
 open DSP;
-open engine/bindings/Synth; 
+open libs/engine/bindings/Synth; 
 import std/Arrays;
 import std/Math;
 

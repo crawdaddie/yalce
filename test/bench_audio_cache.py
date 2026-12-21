@@ -20,7 +20,7 @@ OWNERS = ('std/Math.ylc', 'libs/audio_jit/DSP_common.ylc',
           'libs/audio_jit/Timezone.ylc')
 TIMEOUT = 120
 HELPER = r'''
-#include "engine/engine_core.h"
+#include "libs/engine/engine_core.h"
 #include <assert.h>
 #include <math.h>
 #include <stdlib.h>
@@ -99,8 +99,8 @@ def main():
         library = temporary / 'helper.so'
         subprocess.run([
             'cc', '-shared', '-fPIC', '-I', str(ROOT), str(helper),
-            '-L', str(ROOT / 'engine/build'), '-lyalce_synth',
-            f'-Wl,-rpath,{ROOT / "engine/build"}', '-o', str(library)], check=True)
+            '-L', str(ROOT / 'libs/engine/build'), '-lyalce_synth',
+            f'-Wl,-rpath,{ROOT / "libs/engine/build"}', '-o', str(library)], check=True)
         imports = temporary / 'libraries.ylc'
         imports.write_text('''open libs/audio_jit/Timezone;
 let bench_render = extern fn Ptr -> Int;

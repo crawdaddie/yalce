@@ -1,6 +1,6 @@
 open libs/audio_jit/DSP;
 import libs/overwitch/DN2;
-import engine/bindings/MIDI;
+import libs/engine/bindings/MIDI;
 import std/Math;
 open std/Opt;
 

@@ -1,5 +1,5 @@
 # Select a device before opening DSP, or use the default input device.
-# import engine/bindings/Config;
+# import libs/libs/engine/bindings/Config;
 # Config.set_input_device "Your interface";
 open libs/audio_jit/DSP;
 import libs/audio_jit/HwIO;

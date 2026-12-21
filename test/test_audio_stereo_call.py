@@ -5,7 +5,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 HELPER = r'''
-#include "engine/engine_core.h"
+#include "libs/engine/engine_core.h"
 #include <assert.h>
 #include <math.h>
 
@@ -35,8 +35,8 @@ with tempfile.TemporaryDirectory(prefix='ylc-stereo-') as tmp:
     library = tmp / 'helper.so'
     subprocess.run([
         'cc', '-shared', '-fPIC', '-I', str(ROOT), str(tmp / 'helper.c'),
-        '-L', str(ROOT / 'engine/build'), '-lyalce_synth',
-        f'-Wl,-rpath,{ROOT / "engine/build"}', '-o', str(library),
+        '-L', str(ROOT / 'libs/engine/build'), '-lyalce_synth',
+        f'-Wl,-rpath,{ROOT / "libs/engine/build"}', '-o', str(library),
     ], check=True)
     source = tmp / 'test.ylc'
     source.write_text(f'''

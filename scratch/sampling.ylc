@@ -1,6 +1,6 @@
 open DSP;
-open engine/bindings/Synth; 
-open engine/bindings/Sched; 
+open libs/engine/bindings/Synth; 
+open libs/engine/bindings/Sched; 
 
 let k = load_soundfile "~/Sounds/Snakes of Russia - Oblations Sample Pack 2_1/Snakes of Russia - Oblations Sample Pack/Kicks/SOR_OB_Kick_Gajan.wav";
 let l = load_soundfile "~/Sounds/Snakes of Russia - Oblations Sample Pack 2_1/Snakes of Russia - Oblations Sample Pack/Percussion/SOR_OB_Granular Perc_Rolling.wav";

@@ -3,7 +3,7 @@
 
 #include "script_runtime.h"
 
-#include "../../engine/node.h"
+#include "../engine/node.h"
 
 #include <stdbool.h>
 #include <stdatomic.h>

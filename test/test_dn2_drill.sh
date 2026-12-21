@@ -20,7 +20,7 @@ with tempfile.TemporaryDirectory() as directory:
     helper = directory / 'nodes.c'
     library = directory / 'nodes.so'
     helper.write_text('''
-#include "engine/node.h"
+#include "libs/engine/node.h"
 #include <assert.h>
 #include <stdio.h>
 void *probe_node(Node *node) {
@@ -31,7 +31,7 @@ void *probe_node(Node *node) {
 ''')
     subprocess.run(['cc', '-shared', '-fPIC', '-I.', str(helper),
                     '-o', str(library)], check=True)
-    routes = routes.replace('import engine/bindings/MIDI;',
+    routes = routes.replace('import libs/engine/bindings/MIDI;',
         f'let _ = dlopen "{library}";\nlet probe_node = extern fn Ptr -> Ptr;\n'
         'let (~>) = fn source target -> source;;')
     routes = routes.replace('|> play_node', '|> probe_node')
@@ -61,7 +61,7 @@ let MIDI = module () ->
 ;
 let schedule = fn quant pattern -> print "PATTERN\\n"; Ptr 0;;
 '''
-source = source.replace('import engine/bindings/MIDI;', stub)
+source = source.replace('import libs/engine/bindings/MIDI;', stub)
 source = source.replace('|> play_pattern 0.', '|> schedule 0.')
 source = source.split('# stop () cancels', 1)[0]
 tests = '''

@@ -15,6 +15,6 @@ echo 'run (); ()' >> "$tmp/run.ylc"
 cc -O3 -I. -c "$src/timing.c" -o "$tmp/timing.o"
 CC="$(llvm-config-21 --bindir)/clang" build/ylc --base "$PWD" --exe -O3 --lto \
     --verify-ir -o "$tmp/dsp" "$tmp/run.ylc" --link "$tmp/timing.o" \
-    -fuse-ld=lld -L"$PWD/engine/build" -lyalce_synth -lsoundio \
-    -Wl,-rpath,"$PWD/engine/build"
+    -fuse-ld=lld -L"$PWD/libs/engine/build" -lyalce_synth -lsoundio \
+    -Wl,-rpath,"$PWD/libs/engine/build"
 "$tmp/dsp"

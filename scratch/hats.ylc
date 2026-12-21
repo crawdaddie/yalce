@@ -1,12 +1,12 @@
 #! ylc -i
 # (
-# import engine/bindings/Config;
+# import libs/engine/bindings/Config;
 # Config.set_input_conf [1,0]
 # );
 
-open engine/bindings/Synth; 
-open engine/bindings/Sched; 
-import engine/bindings/MIDI;
+open libs/engine/bindings/Synth; 
+open libs/engine/bindings/Sched; 
+import libs/engine/bindings/MIDI;
 import std/Math;
 # import std/Arrays;
 
@@ -14,7 +14,7 @@ import std/Math;
 let q = 60. / 130.;
 
 let Kick = module () ->
-  let buf = load_soundfile "./engine/assets/kick.wav";
+  let buf = load_soundfile "./libs/engine/assets/kick.wav";
 
   let synth = (fn () ->
     let trig = inlet 0.; # 0
@@ -41,7 +41,7 @@ let Kick = module () ->
 ;
 let Hihat = module () ->
 
-  let closed_hh_buf = load_soundfile "./engine/assets/hihat_closed.wav";
+  let closed_hh_buf = load_soundfile "./libs/engine/assets/hihat_closed.wav";
   let closed_hh = (fn () ->
     let trig = inlet 0.; # 0
     let imp = lfpulse_node 0. (inlet 0.) trig; # 1

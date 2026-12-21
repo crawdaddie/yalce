@@ -13,7 +13,7 @@ DELAYS = {
     8: (0.0150, 0.0189, 0.0240, 0.0307, 0.0388, 0.0491, 0.0625, 0.0792),
 }
 HELPER = r'''
-#include "engine/engine_core.h"
+#include "libs/engine/engine_core.h"
 #include "lang/runtime/ylc_stdlib.h"
 #include <assert.h>
 #include <stdio.h>
@@ -75,8 +75,8 @@ with tempfile.TemporaryDirectory(prefix='ylc-fdn-') as tmp:
     library = tmp / 'helper.so'
     subprocess.run([
         'cc', '-shared', '-fPIC', '-I', str(ROOT), str(tmp / 'helper.c'),
-        '-L', str(ROOT / 'engine/build'), '-lyalce_synth',
-        f'-Wl,-rpath,{ROOT / "engine/build"}', '-o', str(library),
+        '-L', str(ROOT / 'libs/engine/build'), '-lyalce_synth',
+        f'-Wl,-rpath,{ROOT / "libs/engine/build"}', '-o', str(library),
     ], check=True)
     source = f'''open test/fixtures/audio_jit/DSP_noinit;
 let _ = dlopen "{library}";

@@ -9,7 +9,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 HELPER = r'''
-#include "engine/engine_core.h"
+#include "libs/engine/engine_core.h"
 #include "lang/config.h"
 #include <assert.h>
 #include <math.h>
@@ -76,8 +76,8 @@ with tempfile.TemporaryDirectory(prefix='ylc-audio-cache-') as name:
     (tmp / 'helper.c').write_text(HELPER)
     library = tmp / 'helper.so'
     subprocess.run(['cc', '-shared', '-fPIC', '-I', str(ROOT), str(tmp / 'helper.c'),
-                    '-L', str(ROOT / 'engine/build'), '-lyalce_synth',
-                    f'-Wl,-rpath,{ROOT / "engine/build"}', '-o', str(library)], check=True)
+                    '-L', str(ROOT / 'libs/engine/build'), '-lyalce_synth',
+                    f'-Wl,-rpath,{ROOT / "libs/engine/build"}', '-o', str(library)], check=True)
     env = dict(os.environ, XDG_CACHE_HOME=str(tmp / 'cache'), LD_PRELOAD=str(library))
     module = tmp / 'Voices.ylc'
     module.write_text('''
@@ -204,14 +204,16 @@ cache_audio_interactive ();
 
     # Change only a copied kernel resource; never touch a developer's live plugin.
     sandbox = tmp / 'sandbox'
-    resources = ['libs/audio_jit/libaudio_jit.so', 'engine/build/libyalce_synth.so',
+    resources = ['libs/audio_jit/libaudio_jit.so', 'libs/engine/build/libyalce_synth.so',
                  'libs/audio_jit/build/osc_kernels.bc', 'libs/audio_jit/DSP_common.ylc',
                  'libs/audio_jit/Task.ylc', 'test/fixtures/audio_jit/DSP_noinit.ylc',
                  'std/Math.ylc']
     for resource in resources:
         target = sandbox / resource
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(ROOT / resource, target)
+        shutil.copy2(ROOT / resource, target, follow_symlinks=False)
+    plugin_link = sandbox / 'libs/audio_jit/libaudio_jit.ylc-plugin.so'
+    plugin_link.symlink_to('libaudio_jit.so')
     copied_module = sandbox / 'Voices.ylc'
     shutil.copy2(module, copied_module)
     copied_caller = sandbox / 'caller.ylc'

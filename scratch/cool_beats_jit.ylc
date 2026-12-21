@@ -1,6 +1,6 @@
 open libs/audio_jit/DSP;
-open engine/bindings/Synth; 
-open engine/bindings/Sched; 
+open libs/engine/bindings/Synth; 
+open libs/engine/bindings/Sched; 
 import std/Math;
 
 let q = 60. / 140.;
@@ -8,7 +8,7 @@ let q = 60. / 140.;
 
 
 let Kick = module () ->
-  let buf = load_soundfile "./engine/assets/kick.wav";
+  let buf = load_soundfile "./libs/engine/assets/kick.wav";
 
   compile_audio_fn (
     let kick_synth = fn trig ->
@@ -27,7 +27,7 @@ let Kick = module () ->
 
 let Snare = module () ->
 
-  let buf = load_soundfile  "./engine/assets/snare.wav";
+  let buf = load_soundfile  "./libs/engine/assets/snare.wav";
   compile_audio_fn (
     let sn_synth = fn trig ->
       bufplay (array_of_buf buf) (1.5 * 44100. / 48000. ) 0. trig # 3 
@@ -74,7 +74,7 @@ play_pattern q (
 
 # let Hihat = module () ->
 #
-#   let closed_hh_buf = load_soundfile "./engine/assets/hihat_closed.wav";
+#   let closed_hh_buf = load_soundfile "./libs/engine/assets/hihat_closed.wav";
 #   let closed_hh = (fn () ->
 #     let trig = inlet 0.; # 0
 #     let imp = lfpulse_node 0. (inlet 0.) trig; # 1
@@ -88,7 +88,7 @@ play_pattern q (
 #     set_input_scalar_offset closed_hh 1 (get_current_sample ()) (Math.unipolar_scale 0. (8. / q) val)  
 #   );
 #
-#   let open_hh_buf = load_soundfile  "./engine/assets/hihat_open.wav";
+#   let open_hh_buf = load_soundfile  "./libs/engine/assets/hihat_open.wav";
 #   let open_hh = (fn () ->
 #     let trig = inlet 0.; # 0
 #     let imp = lfpulse_node 0. (inlet 0.) trig; # 1

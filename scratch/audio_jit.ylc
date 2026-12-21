@@ -1,6 +1,6 @@
 open libs/audio_jit/DSP;
-open engine/bindings/SynthEngine; 
-open engine/bindings/Sched; 
+open libs/engine/bindings/SynthEngine; 
+open libs/engine/bindings/Sched; 
 
 
 
@@ -103,8 +103,8 @@ let trigg = fn () ->
   set_input_trig_offset x 1 fo
 ;;
 
-let closed_hh_buf = load_soundfile "./engine/assets/hihat_closed.wav";
-let open_hh_buf = load_soundfile  "./engine/assets/hihat_open.wav";
+let closed_hh_buf = load_soundfile "./libs/engine/assets/hihat_closed.wav";
+let open_hh_buf = load_soundfile  "./libs/engine/assets/hihat_open.wav";
 
 
 let closed_hh = @Audio fn () ->

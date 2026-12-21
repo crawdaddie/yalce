@@ -1,6 +1,6 @@
 let Audio = extern fn (T: (Double ... -> Double)) -> T;
 
-let _ = dlopen "libs/audio_jit/libaudio_jit.so";
+let _ = dlopen "libs/audio_jit/libaudio_jit.ylc-plugin.so";
 
 let init_audio = extern fn () -> () in
 init_audio ();

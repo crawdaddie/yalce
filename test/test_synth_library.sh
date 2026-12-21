@@ -7,7 +7,7 @@ python3 - <<'PY'
 import ctypes
 import os
 
-synth = ctypes.CDLL('./engine/build/libyalce_synth.so', mode=os.RTLD_LAZY)
+synth = ctypes.CDLL('./libs/engine/build/libyalce_synth.so', mode=os.RTLD_LAZY)
 synth.get_current_sample.restype = ctypes.c_uint64
 synth.get_current_sample.argtypes = []
 assert synth.get_current_sample() == 0

@@ -5,7 +5,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 HELPER = r'''
-#include "engine/engine_core.h"
+#include "libs/engine/engine_core.h"
 #include <assert.h>
 #include <math.h>
 
@@ -40,8 +40,8 @@ with tempfile.TemporaryDirectory(prefix='ylc-adam-timezone-') as tmp:
     library = tmp / 'helper.so'
     subprocess.run([
         'cc', '-shared', '-fPIC', '-I', str(ROOT), str(tmp / 'helper.c'),
-        '-L', str(ROOT / 'engine/build'), '-lyalce_synth', '-lm',
-        f'-Wl,-rpath,{ROOT / "engine/build"}', '-o', str(library),
+        '-L', str(ROOT / 'libs/engine/build'), '-lyalce_synth', '-lm',
+        f'-Wl,-rpath,{ROOT / "libs/engine/build"}', '-o', str(library),
     ], check=True)
     (tmp / 'Timezone.ylc').write_text((ROOT / 'libs/audio_jit/Timezone.ylc').read_text().replace(
         'open DSP;', 'open test/fixtures/audio_jit/DSP_noinit;'))

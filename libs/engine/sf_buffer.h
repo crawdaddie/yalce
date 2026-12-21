@@ -1,7 +1,7 @@
 #ifndef YLC_SF_BUFFER_H
 #define YLC_SF_BUFFER_H
 
-#include "../lang/ylc_datatypes.h"
+#include "../../lang/ylc_datatypes.h"
 #include <stdbool.h>
 
 /* Borrowed immutable metadata; the registry owns its storage. */

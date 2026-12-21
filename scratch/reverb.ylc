@@ -1,5 +1,5 @@
 open DSP;
-open engine/bindings/Sched; 
+open libs/engine/bindings/Sched; 
 
 import std/Math;
 let f = compile_audio_fn (fn freq -> 

@@ -8,43 +8,21 @@
 #include "mir/mir_extension.h"
 #include <ctype.h>
 #include <dlfcn.h>
-#include <errno.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-static bool word_char(char c) {
-  return isalnum((unsigned char)c) || c == '_';
-}
-
-// Read the provider identity without embedding any plugin's schema in core.
-static char *plugin_declaration(const char *source, unsigned *version) {
-  static const char prefix[] = "# module-cache-plugin ";
-  if (strncmp(source, prefix, sizeof(prefix) - 1)) {
-    return NULL;
-  }
-  const char *name = source + sizeof(prefix) - 1;
-  const char *end = name;
-  while (word_char(*end)) {
-    end++;
-  }
-  if (end == name || strncmp(end, " v", 2) ||
-      !isdigit((unsigned char)end[2])) {
-    return NULL;
-  }
-  errno = 0;
-  char *tail;
-  unsigned long value = strtoul(end + 2, &tail, 10);
-  if (errno || !value || value > UINT_MAX || *tail != '\n') {
-    return NULL;
-  }
-  *version = value;
-  return strndup(name, end - name);
-}
-
 static const char *skip_blanks(const char *p) {
   return p + strspn(p, " \t");
+}
+
+// ".ylc-plugin" marks a compiler plugin; plain libraries never key resources.
+static bool is_plugin_library(const char *library) {
+  static const char suffix[] = ".ylc-plugin.so";
+  size_t len = library ? strlen(library) : 0;
+  return len >= sizeof(suffix) - 1 &&
+      !strcmp(library + len - (sizeof(suffix) - 1), suffix);
 }
 
 // Fingerprint resources contributed by providers registered from `first` on.
@@ -81,7 +59,7 @@ char *module_plugin_prepare(const char *path, const char *source,
     return strdup("");
   }
 
-  // A declaration opts into compiler-only loading; arbitrary dlopen still falls back.
+  // A dlopen outside a plain statement may run at any time; unsupported.
   if (!path) {
     return NULL;
   }
@@ -120,8 +98,12 @@ char *module_plugin_prepare(const char *path, const char *source,
     return NULL;
   }
   char *library = strndup(start, end - start);
+  // A plugin load resolves every symbol up front. Every load happens here,
+  // before keys are computed: cached modules need their extern libraries
+  // resident before materialization.
+  bool plugin = is_plugin_library(library);
   char *candidate = NULL;
-  if (library && library[0] == '.') {
+  if (library[0] == '.') {
     char *directory = strdup(path);
     char *slash = directory ? strrchr(directory, '/') : NULL;
     if (slash) {
@@ -129,7 +111,7 @@ char *module_plugin_prepare(const char *path, const char *source,
       asprintf(&candidate, "%s/%s", directory, library);
     }
     free(directory);
-  } else if (library) {
+  } else {
     candidate = strdup(library);
   }
   free(library);
@@ -138,33 +120,23 @@ char *module_plugin_prepare(const char *path, const char *source,
   if (!resolved) {
     return NULL;
   }
-
-  unsigned version;
-  char *name = plugin_declaration(source, &version);
-  if (!name) {
-    // Plain runtime library. Constructors may still register providers, so
-    // load eagerly and fingerprint what this load contributed.
-    size_t known = 0;
-    while (mir_ext_at(known)) {
-      known++;
-    }
-    void *handle = dlopen(resolved, RTLD_LAZY | RTLD_GLOBAL);
-    if (!handle) {
-      free(resolved);
-      return NULL;
-    }
-    char *fingerprint = plugin_fingerprint(resolved, known);
+  void *handle = dlopen(resolved, (plugin ? RTLD_NOW : RTLD_LAZY) | RTLD_GLOBAL);
+  if (!handle) {
     free(resolved);
-    return fingerprint;
+    return NULL;
   }
-  // Declared plugins opt into constructor loading before module inference.
-  void *handle = dlopen(resolved, RTLD_NOW | RTLD_GLOBAL);
-  const MirExtProvider *provider = handle ? mir_ext_find(name, version) : NULL;
-  free(name);
-  size_t count = 0;
-  const char *const *files = provider && provider->resources
-      ? provider->resources(resolved, &count) : NULL;
-  char *fingerprint = files && count ? module_store_files(files, count) : NULL;
+  if (!plugin) {
+    // Plain libraries cache with an empty plugin; any providers they
+    // register are covered by the global module_plugin_keys() fingerprint.
+    free(resolved);
+    return strdup("");
+  }
+  // A marked plugin is keyed on the resources its constructors contribute.
+  size_t known = 0;
+  while (mir_ext_at(known)) {
+    known++;
+  }
+  char *fingerprint = plugin_fingerprint(resolved, known);
   free(resolved);
   return fingerprint;
 }
@@ -216,15 +188,20 @@ bool module_entry_load(const Ast *entry) {
 }
 
 // Include compiler resources from entry loads and prior REPL submissions.
-char *module_plugin_keys(void) {
+// Bounded by `limit` so validation ignores later runtime registrations.
+// Providers from plain libraries are runtime side effects, not keyed.
+char *plugin_keys_until(size_t limit) {
   char *keys = strdup("");
-  for (size_t i = 0; keys; i++) {
+  for (size_t i = 0; keys && i < limit; i++) {
     const MirExtProvider *provider = mir_ext_at(i);
     if (!provider) {
       break;
     }
     Dl_info info;
-    char *path = dladdr(provider, &info) ? realpath(info.dli_fname, NULL) : NULL;
+    if (!dladdr(provider, &info) || !is_plugin_library(info.dli_fname)) {
+      continue;
+    }
+    char *path = realpath(info.dli_fname, NULL);
     size_t count = 0;
     const char *const *files = path && provider->ready() && provider->resources
         ? provider->resources(path, &count) : NULL;
@@ -239,4 +216,8 @@ char *module_plugin_keys(void) {
     keys = next;
   }
   return keys;
+}
+
+char *module_plugin_keys(void) {
+  return plugin_keys_until(SIZE_MAX);
 }

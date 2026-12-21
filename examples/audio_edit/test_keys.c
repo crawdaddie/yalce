@@ -289,7 +289,7 @@ struct SoundIoDevice *soundio_get_output_device(struct SoundIo *io, int index) {
 }
 
 // Check the voice layout before the engine duplicates mono to stereo.
-#include "../../engine/node.h"
+#include "../../libs/engine/node.h"
 
 NodeRef play_node(NodeRef node) {
   NodeRef (*play)(NodeRef) = dlsym(RTLD_NEXT, "play_node");

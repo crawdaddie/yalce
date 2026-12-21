@@ -1,20 +1,20 @@
 # Imported audio module cache
 
 Imported audio libraries use the ordinary typed-MIR/native-object bundle.
-`DSP.ylc` declares its compiler plugin with:
+`DSP.ylc` loads its compiler plugin with:
 
 ```ylc
-# module-cache-plugin audio_jit v2
-let _ = dlopen "./libaudio_jit.so";
+let _ = dlopen "./libaudio_jit.ylc-plugin.so";
 ```
 
-Discovery resolves the declared library and loads it before looking up its
-provider name and schema version. Declared constructors must only register compiler
-services. The provider's `resources` callback validates the library and returns
-the files to fingerprint; audio owns its project-layout checks and resource list.
-Undeclared loads and providers without cache resources retain source fallback.
-All declared plugins load before graph keys are computed. `init_audio` remains
-a runtime effect at the original import site.
+Discovery resolves the library and eagerly loads it before keys are computed.
+Plain libraries register no compiler services and cache with an empty plugin.
+When a load's constructors register a provider, its `resources` callback
+validates the library and returns the files to fingerprint; audio owns its
+project-layout checks and resource list. Loads whose providers yield no
+readable resources retain source fallback. All dlopened libraries load before
+graph keys are computed. `init_audio` remains a runtime effect at the original
+import site.
 
 Keys include the plugin, engine and kernel-bitcode contents. The bitcode
 fingerprint applies conservatively to every unit in the graph, including

@@ -12,8 +12,8 @@ let Tempo = module
 import lib/Math;
 import gui/bindings/Gui;
 
-open engine/bindings/Synth; 
-open engine/bindings/Sched; 
+open libs/engine/bindings/Synth; 
+open libs/engine/bindings/Sched; 
 
 let len = 32;
 
