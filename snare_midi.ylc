@@ -1,6 +1,6 @@
 open libs/audio_jit/DSP;
 import std/Math;
-import engine/bindings/MIDI;
+import libs/engine/bindings/MIDI;
 
 let digitone = MIDI.midi_open "Elektron Digitone II MIDI 1";
 let bpm = 120.;

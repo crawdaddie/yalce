@@ -94,9 +94,17 @@ with tempfile.TemporaryDirectory(prefix="ylc-lsp-") as directory:
     request(14, "hover", 14, 11)
     request(17, "hover", 16, 11)
     request(18, "hover", 16, docs.splitlines()[16].index("choose") + 1)
+    uri = (Path(directory) / "pipeline.ylc").as_uri()
+    messages.append({"method": "textDocument/didOpen", "params": {
+        "textDocument": {"uri": uri, "languageId": "ylc", "version": 1,
+                         "text": "open DocMod;\nimport std/Arrays;\ninc 1\n|> inc\n|> inc\n"}}})
+    request(19, "hover", 2, 1)
     uri = uri_before
     messages.append({"id": 13, "method": "shutdown", "params": None})
     responses = run_requests(messages)
+
+    pipeline = responses[19]["result"]
+    assert pipeline and pipeline["contents"]["value"].startswith("`inc : (Int -> Int)`"), pipeline
 
     hover = responses[2]["result"]
     assert hover and "load_ref : (String ->" in hover["contents"]["value"], hover
@@ -489,7 +497,7 @@ for broken in ("let bad = );", "let bad = ;", "let bad = 1 2;",
 
 # Editor analysis must retain test modules and their captured bindings.
 for path, source, uses in [
-    (ROOT / "ArraySort.ylc", (ROOT / "ArraySort.ylc").read_text(), [
+    (ROOT / "std/ArraySort.ylc", (ROOT / "std/ArraySort.ylc").read_text(), [
         ("let actual = sort", "sort", "let sort =", "function"),
         ("let test_input_unchanged = equal_from", "equal_from", "let equal_from =", "function"),
         ("let test_input_unchanged = equal_from values", "values", "let values =", "variable"),
@@ -535,5 +543,64 @@ for path, source, uses in [
         assert responses[request_id]["result"] == [{"uri": uri, "range": {
             "start": {"line": target, "character": column},
             "end": {"line": target, "character": column + len(name)}}}], responses[request_id]
+
+# Type annotations and signatures must resolve the identifier under the cursor.
+with tempfile.TemporaryDirectory(prefix="ylc-types-") as directory:
+    module = Path(directory) / "Shapes.ylc"
+    module.write_text("type Point = (x: Double, y: Double);\n")
+    uri = (Path(directory) / "types.ylc").as_uri()
+    lines = [
+        "import Shapes;",
+        "open Shapes;",
+        "type Path = List of Point;",
+        "type Callback = Path -> Shapes.Point;",
+        "let apply = fn cb: (Callback) path: (Path) -> cb path;;",
+        "let length = extern fn Path -> Int;",
+        "type Tree = | Leaf of Point | Branch of List of Tree;",
+        "let visit = fn f: (Point -> Path) p: (Shapes.Point) -> f p;;",
+    ]
+    messages = [
+        {"id": 1, "method": "initialize", "params": {}},
+        {"method": "textDocument/didOpen", "params": {"textDocument": {
+            "uri": uri, "languageId": "ylc", "version": 1,
+            "text": "\n".join(lines) + "\n"}}},
+    ]
+    targets = {"Point": (module.as_uri(), 0), "Path": (uri, 2),
+               "Callback": (uri, 3), "Tree": (uri, 6)}
+    uses = [(2, "Point"), (3, "Path"), (3, "Point"), (4, "Callback"),
+            (4, "Path"), (5, "Path"), (6, "Tree"), (7, "Point"), (7, "Path")]
+    for index, (line, name) in enumerate(uses, 2):
+        messages.append({"id": index, "method": "textDocument/definition", "params": {
+            "textDocument": {"uri": uri},
+            "position": {"line": line, "character": lines[line].rindex(name) + 1}}})
+    responses = run_requests(messages)
+    for index, (line, name) in enumerate(uses, 2):
+        target_uri, target = targets[name]
+        assert responses[index]["result"] == [{"uri": target_uri, "range": {
+            "start": {"line": target, "character": 5},
+            "end": {"line": target, "character": 5 + len(name)}}}], (line, name, responses[index])
+
+# Follow the open import from the actual plist and coroutine annotations.
+patterns = ROOT / "Patterns.ylc"
+dynamics = ROOT / "std/Dynamics.ylc"
+source = patterns.read_text()
+messages = [
+    {"id": 1, "method": "initialize", "params": {}},
+    {"method": "textDocument/didOpen", "params": {"textDocument": {
+        "uri": patterns.as_uri(), "languageId": "ylc", "version": 1, "text": source}}},
+]
+for line, text in enumerate(source.splitlines()):
+    if "DynamicRef" in text.split('"', 1)[0]:
+        messages.append({"id": len(messages), "method": "textDocument/definition",
+                         "params": {"textDocument": {"uri": patterns.as_uri()},
+                                    "position": {"line": line, "character": text.index("DynamicRef")}}})
+responses = run_requests(messages)
+target = dynamics.read_text().splitlines().index("type DynamicRef;")
+assert len(messages) > 2
+for request in messages[2:]:
+    result = responses[request["id"]]["result"]
+    assert result == [{"uri": dynamics.as_uri(), "range": {
+        "start": {"line": target, "character": len("type ")},
+        "end": {"line": target, "character": len("type DynamicRef")}}}], (request, result)
 
 print("LSP feature and crash checks passed")

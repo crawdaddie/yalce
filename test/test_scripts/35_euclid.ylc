@@ -21,6 +21,13 @@ let test = module () ->
     && next rhythm == 1.
   ;
 
+  let hits = euclid_dur 3 8 0 0.25 |> bpm_ctx 120.
+    |> pbind "note" (iter [60, 64, 67] |> pnext);
+  let test_euclid_note = match hits () with
+    | Some (ctx, dur) -> dur == 0.75 && prop "note" 0 ctx.plist == 60
+    | None -> false
+  ;
+
   let rotated = euclid 3 8 1;
   let test_euclid_rotation =
     next rotated == 0. && next rotated == 0. && next rotated == 1.

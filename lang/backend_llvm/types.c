@@ -5,6 +5,7 @@
 #include "codegen.h"
 #include "common.h"
 #include "list.h"
+#include "llvm/dynamics.h"
 #include "types/inference.h"
 #include "types/type.h"
 #include "types/type_ser.h"
@@ -430,6 +431,10 @@ LLVMTypeRef type_to_llvm_type(Type *type, JITLangCtx *ctx,
     if (type_uses_named_recursive_storage(type)) {
       LLVMTypeRef aggregate = recursive_ref_aggregate_type(type, ctx, module);
       return aggregate ? aggregate : generic_ptr_type(module);
+    }
+
+    if (is_dynamic_ref(type)) {
+      return dynamic_ref_type(module_context(module));
     }
 
     if (is_coroutine_type(type)) {

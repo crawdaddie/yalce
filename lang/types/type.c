@@ -534,6 +534,12 @@ bool is_string_type(Type *type) {
          (type->data.T_CONS.args[0]->kind == T_CHAR);
 }
 
+bool is_dynamic_ref(Type *type) {
+  return type && type->kind == T_CONS && type->data.T_CONS.num_args == 0 &&
+         type->data.T_CONS.name &&
+         strcmp(type->data.T_CONS.name, TYPE_NAME_DYNAMIC_REF) == 0;
+}
+
 bool is_pointer_type(Type *type) {
   return type->kind == T_CONS &&
          (strcmp(type->data.T_CONS.name, TYPE_NAME_PTR) == 0);

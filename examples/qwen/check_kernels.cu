@@ -5,6 +5,7 @@
 #include <vector>
 
 static constexpr int threads = 128;
+static constexpr int warp_size = 32;
 static constexpr float epsilon = 1e-6f;
 static constexpr float theta = 1000000.0f;
 static constexpr double abs_tol = 2e-4;
@@ -87,7 +88,7 @@ static void check_norm(int rows, int hidden) {
     }
   }
   Buffer<float> values(input);
-  rms_norm<<<(rows + threads - 1) / threads, threads>>>(
+  rms_norm<<<(rows * warp_size + threads - 1) / threads, threads>>>(
       values.data(), weights.data(), output.data(), rows, hidden, epsilon);
   output.read(actual);
   compare("RMSNorm", actual, expected);
@@ -119,7 +120,7 @@ static void check_linear(int rows, int inputs, int outputs, Bias mode) {
   }
   Buffer<float> values(input), output(actual);
   Buffer<__nv_bfloat16> weights(weight), biases(bias);
-  dim3 grid((outputs + threads - 1) / threads, rows);
+  dim3 grid((outputs * warp_size + threads - 1) / threads, rows);
   linear<<<grid, threads>>>(values.data(), weights.data(),
       mode == Bias::present ? biases.data() : nullptr, output.data(),
       rows, inputs, outputs);
@@ -128,20 +129,20 @@ static void check_linear(int rows, int inputs, int outputs, Bias mode) {
 }
 
 static void check_rope(int heads, int width) {
-  // Nonzero, nonconsecutive positions catch token-index/position confusion.
-  std::vector<int> positions{0, 7, 511};
-  int count = positions.size() * heads * width;
+  constexpr int offset = 511;
+  constexpr int tokens = 3;
+  int count = tokens * heads * width;
   std::vector<float> input(count), actual(count);
   std::vector<double> expected(count);
   for (int i = 0; i < count; ++i) {
     input[i] = std::sin(float(i));
   }
-  for (size_t token = 0; token < positions.size(); ++token) {
+  for (int token = 0; token < tokens; ++token) {
     for (int head = 0; head < heads; ++head) {
       int base = (token * heads + head) * width;
       for (int col = 0; col < width; ++col) {
         int coordinate = col % (width / 2);
-        double angle = positions[token] / std::pow(double(theta),
+        double angle = (offset + token) / std::pow(double(theta),
                                                     2.0 * coordinate / width);
         int partner = (col + width / 2) % width;
         double rotated = input[base + partner] * (col < width / 2 ? -1 : 1);
@@ -151,9 +152,8 @@ static void check_rope(int heads, int width) {
     }
   }
   Buffer<float> values(input);
-  Buffer<int> offsets(positions);
   rope<<<(count / 2 + threads - 1) / threads, threads>>>(
-      values.data(), offsets.data(), positions.size(), heads, width, theta);
+      values.data(), offset, tokens, heads, width, theta);
   values.read(actual);
   compare("RoPE", actual, expected);
 }
@@ -201,15 +201,27 @@ static void check_attention(int tokens, int heads, int kv_heads, int width, floa
   }
   Buffer<float> queries(q), keys(k), values(v), scores(probabilities), output(actual);
   attention_scores<<<(probabilities.size() + threads - 1) / threads, threads>>>(
-      queries.data(), keys.data(), scores.data(), tokens, heads, kv_heads, width);
+      queries.data(), keys.data(), scores.data(), tokens, tokens, heads, kv_heads, width);
   softmax<<<(heads * tokens + threads - 1) / threads, threads>>>(
       scores.data(), heads * tokens, tokens);
   scores.read(probabilities);
   compare("causal softmax", probabilities, expected_scores);
   attention_values<<<(actual.size() + threads - 1) / threads, threads>>>(
-      scores.data(), values.data(), output.data(), tokens, heads, kv_heads, width);
+      scores.data(), values.data(), output.data(), tokens, tokens, heads, kv_heads, width);
   output.read(actual);
   compare("grouped attention", actual, expected);
+
+  // Decoding one query against cached K/V must reproduce the last row.
+  int row = heads * width;
+  int last = (tokens - 1) * row;
+  attention_scores<<<(heads * tokens + threads - 1) / threads, threads>>>(
+      queries.data() + last, keys.data(), scores.data(), 1, tokens, heads, kv_heads, width);
+  softmax<<<(heads + threads - 1) / threads, threads>>>(scores.data(), heads, tokens);
+  attention_values<<<(row + threads - 1) / threads, threads>>>(
+      scores.data(), values.data(), output.data(), 1, tokens, heads, kv_heads, width);
+  output.read(actual);
+  actual.resize(row);
+  compare("cached attention", actual, {expected.begin() + last, expected.end()});
 }
 
 static void check_pointwise() {
@@ -234,7 +246,9 @@ static void check_pointwise() {
   gates.read(actual);
   compare("residual", actual, expected);
 
-  std::vector<float> logits{-5, 8, 8, -1};
+  // The earlier winner belongs to a later lane.
+  std::vector<float> logits(threads + 1, -5);
+  logits[1] = logits[threads] = 8;
   std::vector<int> selected(1);
   Buffer<float> inputs(logits);
   Buffer<int> result(selected);

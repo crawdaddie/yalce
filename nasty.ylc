@@ -23,14 +23,23 @@ let hh_samp = SF.load_ref "~/Sounds/renoise-3.5.4-samples/HiHats/Closed Hat/tecn
 
 # let nast = nasty 0. |> play_node;
 
+open std/Dynamics;
 open Patterns;
-every [1.5, 1., 1., 1., 1.5]
-|> for_each (fn d -> Sampler.basic2 kick_samp 0.1 1. |> play_node)
-|> cor_map ((*) 0.5) |> play_pattern 0.;
 
-every [0.25,]
-|> for_each (fn d -> Sampler.basic2 hh_samp 0.1 1. |> play_node)
-|> cor_map ((*) 0.5) |> play_pattern 0.;
+let play_hits = fn sample durations ->
+  let ctx = PatternCtx 120. 0.5 0. [("sample", Dynamic sample),];
+  every durations
+  |> with_ctx ctx
+  |> for_each (fn (event, _) ->
+    let buffer = prop "sample" sample event.plist;
+    Sampler.basic2 buffer 0.1 1. |> play_node
+  )
+  |> scale_dur
+  |> play_pattern 0.
+;;
+
+play_hits kick_samp [1.5, 1., 1., 1., 1.5];
+play_hits hh_samp [0.25,];
 
 #%%
 # import libs/audio_jit/Record;

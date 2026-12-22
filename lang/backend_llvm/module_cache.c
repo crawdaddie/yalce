@@ -218,6 +218,8 @@ static bool capture(CacheUnit *unit) {
   MirUnitStatus status = MIR_UNIT_UNSUPPORTED;
   if (program && !program->had_error &&
       bind_initializers(program, imported, owner)) {
+    // Encode the same borrow/consume contract used by the native owner.
+    mir_prepare_module(program);
     status = mir_unit_build(program, owner, "module-cache", &view);
   }
   if (status == MIR_UNIT_OK) {

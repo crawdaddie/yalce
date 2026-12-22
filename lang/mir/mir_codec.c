@@ -780,7 +780,7 @@ static void instr_fields(Codec *c, MirInstr *v) {
     break;
   case MIR_OP: {
     MirOp *o = &v->data.op;
-    TAG(c, o->kind, MIR_OP_KIND_LIST_REVERSE);
+    TAG(c, o->kind, MIR_OP_KIND_DYNAMIC_REBOX);
     TAG(c, o->argc, 3);
     for (unsigned i = 0; i < o->argc; i++) {
       U32(c, o->operands[i]);

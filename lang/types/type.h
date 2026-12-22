@@ -144,6 +144,7 @@ bool is_string_type(Type *type);
 #define TYPE_NAME_LIST    "List"
 #define TYPE_NAME_ARRAY   "Array"
 #define TYPE_NAME_TUPLE   "Tuple"
+#define TYPE_NAME_DYNAMIC_REF "DynamicRef"
 #define TYPE_NAME_PTR     "Ptr"
 #define TYPE_NAME_CHAR    "Char"
 #define TYPE_NAME_STRING  "String"
@@ -400,6 +401,7 @@ Type *deep_copy_type(const Type *original);
 
 bool is_list_type(Type *type);
 bool is_tuple_type(Type *type);
+bool is_dynamic_ref(Type *type);
 bool is_pointer_type(Type *type);
 bool is_closure(Type *type);
 

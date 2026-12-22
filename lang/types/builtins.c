@@ -21,6 +21,7 @@ Type t_empty_list = {T_EMPTY_LIST};
 Type t_ptr = {T_CONS,
               {.T_CONS = {.name = TYPE_NAME_PTR, .num_args = 0}},
               .alias = TYPE_NAME_PTR};
+static Type dynamic_ref = {T_CONS, {.T_CONS = {.name = TYPE_NAME_DYNAMIC_REF}}};
 Type t_none =
     (Type){T_CONS, {.T_CONS = {.name = TYPE_NAME_NONE, .num_args = 0}}};
 
@@ -1002,6 +1003,9 @@ void initialize_builtin_types() {
                   make_monomorphic_env(TYPE_NAME_VOID, &t_void));
   add_builtin_env(TYPE_NAME_PTR,
                   make_from_constructor_env(TYPE_NAME_PTR, &t_ptr));
+
+  add_builtin_env(TYPE_NAME_DYNAMIC_REF,
+                  make_monomorphic_env(TYPE_NAME_DYNAMIC_REF, &dynamic_ref));
 
   // Register print: String -> Void (monomorphic)
   builtin_envs.print = make_monomorphic_env("print", &t_builtin_print);

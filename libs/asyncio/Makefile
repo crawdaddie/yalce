@@ -1,74 +1,71 @@
-# Makefile for AsyncIO Library
-# Platform-specific async I/O: kqueue (macOS/BSD) vs epoll (Linux)
+include ../../.env
 
 CC ?= clang
-CFLAGS ?= -Wall -Wextra -fPIC -g
-CFLAGS += -I../../lang -I../../lang/backend_llvm
+CXX ?= clang++
+LLVM        = ${LLVM_PATH}
+LLVM_VERSION = 21
+LLVM_CONFIG = $(shell \
+	for config in \
+		"$(LLVM)/bin/llvm-config" \
+		/usr/lib/llvm21/bin/llvm-config \
+		/usr/lib/llvm-21/bin/llvm-config \
+		"$$(command -v llvm-config-21 2>/dev/null)" \
+		"$$(brew --prefix llvm@21 2>/dev/null)/bin/llvm-config" \
+		"$$(command -v llvm-config 2>/dev/null)"; do \
+		if [ -x "$$config" ] && "$$config" --version | grep -q '^$(LLVM_VERSION)[.]'; then \
+			echo "$$config"; \
+			break; \
+		fi; \
+	done)
 
-UNAME_S := $(shell uname -s)
+CFLAGS  = -Wall -Wextra -fPIC -g
 
-ifeq ($(UNAME_S),Darwin)
-    # macOS uses kqueue for async I/O
-    PLATFORM_CFLAGS = -DUSE_KQUEUE
-    DYNAMIC_FLAGS = -shared
-else ifeq ($(UNAME_S),Linux)
-    # Linux uses epoll for async I/O
-    PLATFORM_CFLAGS = -DUSE_EPOLL
-    DYNAMIC_FLAGS = -shared
-    LDFLAGS += -lpthread
-else
-    $(error Unsupported platform: $(UNAME_S))
+ifeq ($(ASAN),1)
+    CFLAGS += -fsanitize=address -fno-omit-frame-pointer
 endif
 
-DYNAMIC_LIB_EXT = .so
+ifeq ($(TSAN),1)
+    CFLAGS += -fsanitize=thread -fno-omit-frame-pointer
+endif
+CFLAGS += -I../../lang
+CFLAGS += -I../../lang/backend_llvm
+CFLAGS += `$(LLVM_CONFIG) --cflags`
 
-CFLAGS += $(PLATFORM_CFLAGS)
+# Suppress warnings from unused Yalce include surface
+CFLAGS += -Wno-unused-parameter -Wno-unused-function
 
-LIB_NAME = libasyncio
-STATIC_LIB = $(LIB_NAME).a
-DYNAMIC_LIB = $(LIB_NAME)$(DYNAMIC_LIB_EXT)
+LDFLAGS   = -shared
+LDFLAGS  += -L`$(LLVM_CONFIG) --libdir`
+LDFLAGS  += `$(LLVM_CONFIG) --ldflags --libs core linker passes`
+LDFLAGS  += `$(LLVM_CONFIG) --system-libs`
+LDFLAGS  += -lm
 
-SOURCES = asyncio.c
-OBJECTS = $(SOURCES:.c=.o)
+LIB_NAME    = libasyncio
+DYNAMIC_LIB = $(LIB_NAME).so
+BUILD_DIR   = build
 
-all: $(DYNAMIC_LIB)
+C_SOURCES = asyncio.c
+OBJECTS = $(patsubst %.c,$(BUILD_DIR)/%.o,$(C_SOURCES))
+LOCAL_HEADERS = $(wildcard *.h)
+# The plugin shares compiler structs, so header changes require recompilation.
+LANG_HEADERS = $(shell find ../../lang -name '*.h')
+
+all: $(DYNAMIC_LIB) $(LIB_NAME).ylc-plugin.so
 
 $(DYNAMIC_LIB): $(OBJECTS)
-	$(CC) $(DYNAMIC_FLAGS) -o $@ $^ $(LDFLAGS)
+	$(CC) $(LDFLAGS) -o $@ $^
 
-$(STATIC_LIB): $(OBJECTS)
-	ar rcs $@ $^
+# The .ylc-plugin.so name marks this as a compiler plugin for the module cache.
+$(LIB_NAME).ylc-plugin.so: $(DYNAMIC_LIB)
+	ln -sf $(DYNAMIC_LIB) $@
 
-%.o: %.c
+$(BUILD_DIR):
+	mkdir -p $(BUILD_DIR)
+
+$(BUILD_DIR)/%.o: %.c $(LOCAL_HEADERS) $(LANG_HEADERS) | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 clean:
-	rm -f $(OBJECTS) $(STATIC_LIB) $(DYNAMIC_LIB)
+	rm -rf $(BUILD_DIR) $(DYNAMIC_LIB) $(LIB_NAME).ylc-plugin.so
 
-# Static library build
-static: $(STATIC_LIB)
-
-# Show platform info
-info:
-	@echo "Platform: $(UNAME_S)"
-	@echo "Platform flags: $(PLATFORM_CFLAGS)"
-	@echo "Dynamic library: $(DYNAMIC_LIB)"
-	@echo "Static library: $(STATIC_LIB)"
-
-# Help target
-help:
-	@echo "Available targets:"
-	@echo "  all      - Build dynamic library (default)"
-	@echo "  static   - Build static library"
-	@echo "  clean    - Remove build artifacts"
-	@echo "  debug    - Build with debug symbols"
-	@echo "  release  - Build optimized version"
-	@echo "  info     - Show platform information"
-	@echo "  help     - Show this help message"
-	@echo ""
-	@echo "Platform-specific defines:"
-	@echo "  macOS:   USE_KQUEUE (uses kqueue for async I/O)"
-	@echo "  Linux:   USE_EPOLL (uses epoll for async I/O)"
-
-# Phony targets
-.PHONY: all static clean debug release info help
+.PHONY: all clean

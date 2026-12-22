@@ -533,12 +533,7 @@ let pattern_cor_ref = fn counter arr_ref ->
 let pattern_cor_ctx = fn ctx: (PatternCtx) counter arr ->
   let (c, d, ev) = pat_line_iter counter arr;
   let next_time = ctx.logical_time + ((Double d) * ctx.spl * ctx.bpm / 60.);
-  let next_ctx = (
-    bpm: ctx.bpm,
-    spl: ctx.spl,
-    logical_time: next_time,
-    plist: ctx.plist
-  );
+  let next_ctx = PatternCtx ctx.bpm ctx.spl next_time ctx.plist;
   yield (d, next_ctx, ev);
   if (c < array_size arr) then (yield pattern_cor_ctx next_ctx c arr; ()) else ()
 ;;
@@ -602,11 +597,8 @@ let handle_ev_ctx_inner = fn note_cb: (PatternCtx -> Double -> Int -> Int -> Par
       | None -> true
       ;
     if plays then (
-      let bpm = ctx.bpm;
-      let spl = ctx.spl;
-      let ctx = PatternCtx bpm spl ctx.logical_time ctx.plist;
       let plist_copy = copy_params plist;
-      handle_ev_ctx_note note_cb ctx spl note_dur note instr plist_copy
+      handle_ev_ctx_note note_cb ctx ctx.spl note_dur note instr plist_copy
     ) else ()
   )
   | Group evs -> (

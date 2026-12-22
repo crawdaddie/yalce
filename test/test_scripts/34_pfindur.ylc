@@ -5,15 +5,21 @@ let test = module () ->
   let events =
     every [1., 2., 3.]
     |> bpm_ctx 120.
+    |> pbind "voice" (iter ["kick", "hat", "snare"] |> pnext)
     |> pfindur 4.
   ;
 
   let first = match events () with | Some (_, dur) -> dur | None -> 0.;
   let second = match events () with | Some (_, dur) -> dur | None -> 0.;
-  let third = match events () with | Some (_, dur) -> dur | None -> 0.;
+  let third = match events () with
+    | Some (ctx, dur) -> (prop "voice" "" ctx.plist, dur)
+    | None -> ("", 0.)
+  ;
+  let voice, last_dur = third;
+  let test_clipped_voice = voice == "snare";
   let done = match events () with | Some _ -> false | None -> true;
 
   let test_pfindur_truncates =
-    first == 1. && second == 2. && third == 1. && done
+    first == 1. && second == 2. && last_dur == 1. && done
   ;
 ;

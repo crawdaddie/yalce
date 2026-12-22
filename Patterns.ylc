@@ -1,15 +1,30 @@
+open std/Dynamics;
+
 type PatternCtx = (
   bpm: Double,
   spl: Double,
   logical_time: Double,
-  plist: List of (String, Double)
+  plist: List of (String, DynamicRef)
 );
 
-let print_plist = fn plist: (List of (String, Double)) ->
+# The fallback determines the requested type. Newer bindings shadow older ones.
+let prop = fn key fallback plist ->
+  match plist with
+  | [] -> fallback
+  | (name, value)::rest ->
+    if name == key then read_or value fallback else prop key fallback rest
+;;
+
+let print_plist = fn plist: (List of (String, DynamicRef)) ->
   match plist with
   | [] -> ()
   | (k, v)::rest -> (
-    print `{k}:{v}\n`;
+    let show = fn n: (Double) -> str n;;
+    let text = match from_dynamic v with
+      | Some n -> show n
+      | None -> "<DynamicRef>"
+    ;
+    print `{k}:{text}\n`;
     print_plist rest
   )
 ;;
@@ -21,8 +36,8 @@ let print_ctx = fn pctx: (PatternCtx) ->
 
 # Bind per event, or hold values against logical time.
 type PatternBinding =
-  | PNext of (Coroutine of Double)
-  | PStep of (Coroutine of (Double, Double))
+  | PNext of (Coroutine of DynamicRef)
+  | PStep of (Coroutine of (DynamicRef, Double))
 ;
 
 let ctx_from = fn ctx events: (Coroutine of Double) ->
@@ -49,7 +64,7 @@ let with_ctx = fn ctx events ->
 
 let pstep_seek = fn
   now
-  steps: (Coroutine of (Double, Double))
+  steps: (Coroutine of (DynamicRef, Double))
   value
   end_time ->
   if now < end_time then (value, end_time)
@@ -99,7 +114,7 @@ let pstep_cor = fn
 
 let pnext_from = fn
   key
-  values: (Coroutine of Double)
+  values: (Coroutine of DynamicRef)
   events: (Coroutine of (PatternCtx, Double)) ->
   match values () with
   | Some value -> (
@@ -121,8 +136,8 @@ let pnext_from = fn
   | None -> ()
 ;;
 
-let pstep = fn times: (Coroutine of Double) steps: (Coroutine of Double) ->
-  PStep (cor_zip steps times)
+let pstep = fn times: (Coroutine of Double) steps ->
+  PStep (cor_zip (cor_map Dynamic steps) times)
 ;;
 
 
@@ -138,9 +153,13 @@ let pbind = fn key binding: (PatternBinding) events ->
   )
 ;;
 
+let pnext = fn values ->
+  PNext (dynamic_values values)
+;;
+
 let PatternBinding : From = module () ->
   let from_coroutine = fn values: (Coroutine of Double) ->
-    PNext values
+    pnext values
   ;;
 ;
 
@@ -153,7 +172,7 @@ let every = fn ds: (List of Double) ->
 # let every = fn ds ->
   ds |> iter |> cor_loop
 ;;
-let choose = fn a: (Array of Double) ->
+let choose = fn a ->
   yield Math.array_choose a;
   yield choose a
 ;;

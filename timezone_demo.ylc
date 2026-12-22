@@ -40,12 +40,19 @@ let room = cosmic_space 5. 0. |> play_node;
 # set_input_scalar room 1 0.8; # Shimmer amount, 0..1.
 
 import std/Math;
+open std/Dynamics;
 open Patterns;
+
+let beat = 0.7;
+let ctx = PatternCtx (60. / beat) beat 0. [("sample", Dynamic kick_samp),];
 every [8.,]
-|> cor_map (fn d ->
-  Sampler.pitched kick_samp 0.1 32. ~> room;
-  d * 0.7
-) |> play_pattern 0.;
+|> with_ctx ctx
+|> for_each (fn (event, _) ->
+  let buffer = prop "sample" kick_samp event.plist;
+  Sampler.pitched buffer 0.1 32. ~> room
+)
+|> scale_dur
+|> play_pattern 0.;
 
 
 # let hhs = @Audio fn () ->

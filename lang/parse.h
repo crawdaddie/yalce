@@ -3,6 +3,8 @@
 #include "common.h"
 #include <stdbool.h>
 #include <stdio.h>
+#define DYNAMIC_SET "dynamic_set"
+
 typedef struct Ast Ast;
 extern void *__YY_CURRENT_BUFFER;
 

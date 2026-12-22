@@ -151,7 +151,7 @@ JSON_C_LIBS := $(shell pkg-config --libs json-c 2>/dev/null)
 
 .PHONY: all asan tsan clean engine audio_jit gui gfx test wasm serve_docs engine_bindings cor range_server lsp_server test_range_server test_range_server_tool test_lsp_server test_mir_pipeline test_mir_operand_metadata sample_timing_test persistence_test
 
-all: $(BUILD_DIR)/ylc
+all: $(BUILD_DIR)/ylc lsp_server
 
 $(LANG_OBJS): Makefile
 
@@ -242,11 +242,11 @@ $(MIR_OPERAND_METADATA_TEST_OBJ): $(MIR_OPERAND_METADATA_TEST_SRC) $(LANG_HEADER
 
 # Build the final executable (use C++ linker since we have C++ objects)
 # Native scripts link only runtime code; LLVM remains a compiler dependency.
-$(BUILD_DIR)/libylc_runtime.a: $(BUILD_DIR)/runtime/ylc_stdlib.o $(BUILD_DIR)/runtime/cor.o $(BUILD_DIR)/common.o $(PERSIST_OBJ) audio_jit
+$(BUILD_DIR)/libylc_runtime.a: $(BUILD_DIR)/runtime/ylc_stdlib.o $(BUILD_DIR)/runtime/type_ids.o $(BUILD_DIR)/ht.o $(BUILD_DIR)/runtime/cor.o $(BUILD_DIR)/common.o $(PERSIST_OBJ) audio_jit
 	$(AR) rcs $@ $(filter %.o,$^) libs/audio_jit/build/frame_runtime.o
 
 # Keep bitcode separate so ordinary builds need no LTO tools.
-LTO_SRCS := lang/runtime/ylc_stdlib.c lang/runtime/cor.c lang/common.c $(PERSIST_SRC) libs/audio_jit/audio_jit.c
+LTO_SRCS := lang/runtime/ylc_stdlib.c lang/runtime/type_ids.c lang/ht.c lang/runtime/cor.c lang/common.c $(PERSIST_SRC) libs/audio_jit/audio_jit.c
 LTO_OBJS := $(LTO_SRCS:%.c=$(BUILD_DIR)/lto/%.o)
 
 .PHONY: runtime-lto

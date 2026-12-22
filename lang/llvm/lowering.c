@@ -1,4 +1,5 @@
 #include "./lowering.h"
+#include "dynamics.h"
 #include "backend_llvm/adt.h"
 #include "backend_llvm/array.h"
 #include "backend_llvm/coroutines/coroutines.h"
@@ -3386,29 +3387,37 @@ static LLVMValueRef
 lower_mir_array_eq_values(Type *lhs_type, Type *rhs_type, LLVMValueRef lhs,
                           LLVMValueRef rhs, LLVMModuleRef module,
                           LLVMBuilderRef builder, JITLangCtx *ctx) {
-  if (!is_array_type(lhs_type) || !is_array_type(rhs_type) ||
+  if (!lhs || !rhs || !is_array_type(lhs_type) || !is_array_type(rhs_type) ||
       !lhs_type->data.T_CONS.args || lhs_type->data.T_CONS.num_args < 1 ||
-      !rhs_type->data.T_CONS.args || rhs_type->data.T_CONS.num_args < 1 ||
-      !types_equal(lhs_type->data.T_CONS.args[0],
-                   rhs_type->data.T_CONS.args[0])) {
+      !rhs_type->data.T_CONS.args || rhs_type->data.T_CONS.num_args < 1) {
     return NULL;
   }
 
-  Type *element_type_ref = lhs_type->data.T_CONS.args[0];
-  LLVMTypeRef element_type =
-      lower_mir_value_storage_type(element_type_ref, ctx, module);
-  if (!element_type || !lhs || !rhs) {
+  // Load each side at its own stride before applying scalar conversions.
+  Type *left = lhs_type->data.T_CONS.args[0];
+  Type *right = rhs_type->data.T_CONS.args[0];
+  LLVMTypeRef lhs_storage = lower_mir_value_storage_type(left, ctx, module);
+  LLVMTypeRef rhs_storage = lower_mir_value_storage_type(right, ctx, module);
+  if (!lhs_storage || !rhs_storage) {
     return NULL;
   }
 
-  LLVMValueRef lhs_size = codegen_get_array_size(builder, lhs, element_type);
-  LLVMValueRef rhs_size = codegen_get_array_size(builder, rhs, element_type);
+  LLVMValueRef lhs_size = codegen_get_array_size(builder, lhs, lhs_storage);
+  LLVMValueRef rhs_size = codegen_get_array_size(builder, rhs, rhs_storage);
   if (!lhs_size || !rhs_size) {
     return NULL;
   }
 
   LLVMValueRef sizes_equal =
       LLVMBuildICmp(builder, LLVMIntEQ, lhs_size, rhs_size, "array.sizes.eq");
+
+  // Empty literals can have distinct, unresolved element types.
+  if ((left->kind == T_VAR && !left->is_recursive_type_ref) ||
+      (right->kind == T_VAR && !right->is_recursive_type_ref)) {
+    return LLVMBuildAnd(builder, sizes_equal,
+                        LLVMBuildIsNull(builder, lhs_size, "array.empty"),
+                        "array.empty.eq");
+  }
 
   LLVMContextRef llvm_ctx = LLVMGetModuleContext(module);
   LLVMValueRef parent = LLVMGetBasicBlockParent(LLVMGetInsertBlock(builder));
@@ -3438,12 +3447,12 @@ lower_mir_array_eq_values(Type *lhs_type, Type *rhs_type, LLVMValueRef lhs,
 
   LLVMPositionBuilderAtEnd(builder, compare_block);
   LLVMValueRef lhs_element =
-      get_array_element(builder, lhs, index, element_type);
+      get_array_element(builder, lhs, index, lhs_storage);
   LLVMValueRef rhs_element =
-      get_array_element(builder, rhs, index, element_type);
+      get_array_element(builder, rhs, index, rhs_storage);
   LLVMValueRef elements_equal =
-      lower_mir_eq_values(element_type_ref, rhs_type->data.T_CONS.args[0],
-                          lhs_element, rhs_element, module, builder, ctx);
+      lower_mir_eq_values(left, right, lhs_element, rhs_element, module,
+                          builder, ctx);
   if (!elements_equal) {
     return NULL;
   }
@@ -3513,6 +3522,24 @@ static LLVMValueRef lower_mir_eq_values(Type *lhs_type, Type *rhs_type,
   LLVMValueRef result = lower_mir_scalar_eq_values(lhs_type, rhs_type, lhs, rhs,
                                                    module, builder, ctx, "eq");
   if (result) {
+    return result;
+  }
+
+  // Compare tuple fields recursively, including strings and nested arrays.
+  if (is_tuple_type(lhs_type) && is_tuple_type(rhs_type) &&
+      lhs_type->data.T_CONS.num_args == rhs_type->data.T_CONS.num_args) {
+    LLVMTypeRef bit = LLVMInt1TypeInContext(LLVMGetModuleContext(module));
+    result = LLVMConstInt(bit, 1, false);
+    for (int i = 0; i < lhs_type->data.T_CONS.num_args; i++) {
+      LLVMValueRef field = lower_mir_eq_values(
+          lhs_type->data.T_CONS.args[i], rhs_type->data.T_CONS.args[i],
+          LLVMBuildExtractValue(builder, lhs, i, "lhs.field"),
+          LLVMBuildExtractValue(builder, rhs, i, "rhs.field"), module, builder, ctx);
+      if (!field) {
+        return NULL;
+      }
+      result = LLVMBuildAnd(builder, result, field, "tuple.eq");
+    }
     return result;
   }
 
@@ -5745,7 +5772,7 @@ static bool lower_mir_type_is_managed_depth(Type *type, int depth) {
     return false;
   }
 
-  if (lower_mir_type_has_rc_header(type)) {
+  if (is_dynamic_ref(type) || lower_mir_type_has_rc_header(type)) {
     return true;
   }
 
@@ -6031,6 +6058,10 @@ static void lower_mir_emit_value_rc_marker(LLVMBuilderRef builder,
 
   LLVMContextRef llvm_ctx = LLVMGetModuleContext(module);
   LLVMTypeRef ptr_type = lower_mir_generic_ptr_type(module);
+  if (is_dynamic_ref(type)) {
+    dynamic_rc(builder, value, is_dup ? lower_mir_rc_hook(module, "__ylc_dup") : NULL);
+    return;
+  }
   if (lower_mir_type_has_rc_header(type)) {
     LLVMValueRef ptr =
         lower_mir_rc_ptr_from_value(builder, value, type, module, ctx);
@@ -6524,6 +6555,18 @@ static LLVMValueRef lower_mir_rc_marker(MirFunction *fn, MirInstr *instr,
   return LLVMBuildCall2(builder, fn_type, hook, &ptr, 1, "");
 }
 
+// Payload pointers follow the Perceus header for both lists and boxes.
+static LLVMValueRef rc_is_unique(LLVMBuilderRef builder, LLVMModuleRef module,
+                                 LLVMValueRef ptr) {
+  LLVMTypeRef header = lower_mir_rc_header_type(module);
+  LLVMTypeRef i32 = LLVMInt32TypeInContext(LLVMGetModuleContext(module));
+  LLVMValueRef offset = LLVMConstInt(i32, -1, true);
+  LLVMValueRef base = LLVMBuildGEP2(builder, header, ptr, &offset, 1, "rc.header");
+  LLVMValueRef rc = LLVMBuildLoad2(builder, i32, base, "rc.count");
+  return LLVMBuildICmp(builder, LLVMIntEQ, rc, LLVMConstInt(i32, 1, false),
+                       "drop_reuse.unique");
+}
+
 static LLVMValueRef lower_mir_rc_drop_reuse(MirFunction *fn, MirInstr *instr,
                                             MirLlvmValueMap *values,
                                             LLVMModuleRef module,
@@ -6561,23 +6604,7 @@ static LLVMValueRef lower_mir_rc_drop_reuse(MirFunction *fn, MirInstr *instr,
     ptr = LLVMBuildBitCast(builder, ptr, ptr_type, "drop_reuse.ptr");
   }
 
-  LLVMTypeRef i32 = LLVMInt32TypeInContext(llvm_ctx);
-  LLVMTypeRef header_type = lower_mir_rc_header_type(module);
-  LLVMValueRef header_ptr = LLVMBuildGEP2(
-      builder, LLVMInt8TypeInContext(llvm_ctx), ptr,
-      &(LLVMValueRef){LLVMConstInt(i32, -8, true)}, 1, "drop_reuse.header");
-  LLVMValueRef rc_ptr = LLVMBuildBitCast(
-      builder, header_ptr, LLVMPointerType(i32, 0), "drop_reuse.rc.ptr");
-  LLVMValueRef rc = LLVMBuildLoad2(builder, i32, rc_ptr, "drop_reuse.rc");
-
-  /* If the value is uniquely owned (rc == 1), recycle its storage: keep rc at 1
-     and hand the payload pointer to the constructor that will overwrite it in
-     place. Otherwise fall back to a normal drop and yield null so the
-     constructor mallocs a fresh object. */
-  LLVMValueRef is_unique = LLVMBuildICmp(
-      builder, LLVMIntEQ, rc, LLVMConstInt(i32, 1, false), "drop_reuse.unique");
-  LLVMValueRef token = LLVMBuildSelect(
-      builder, is_unique, ptr, LLVMConstNull(ptr_type), "drop_reuse.token");
+  LLVMValueRef is_unique = rc_is_unique(builder, module, ptr);
   LLVMBasicBlockRef reuse_bb = LLVMAppendBasicBlockInContext(
       llvm_ctx, LLVMGetBasicBlockParent(LLVMGetInsertBlock(builder)),
       "drop_reuse.reuse");
@@ -6606,8 +6633,6 @@ static LLVMValueRef lower_mir_rc_drop_reuse(MirFunction *fn, MirInstr *instr,
   LLVMValueRef phi = LLVMBuildPhi(builder, ptr_type, "drop_reuse.result");
   LLVMAddIncoming(phi, &ptr, &reuse_bb, 1);
   LLVMAddIncoming(phi, &(LLVMValueRef){LLVMConstNull(ptr_type)}, &drop_bb, 1);
-  (void)header_type;
-  (void)token;
   return phi;
 }
 
@@ -7046,6 +7071,60 @@ static LLVMValueRef lower_mir_as_bytes(MirFunction *fn, MirInstr *instr,
   return LLVMBuildInsertValue(builder, result, byte_array_ptr, 2, "bytes.data");
 }
 
+static LLVMValueRef lower_dynamic_box(LLVMBuilderRef builder,
+                                      LLVMModuleRef module, JITLangCtx *ctx,
+                                      Type *type, LLVMValueRef value,
+                                      LLVMValueRef previous) {
+  LLVMTypeRef storage = LLVMTypeOf(value);
+  LLVMContextRef llvm_ctx = LLVMGetModuleContext(module);
+  LLVMValueRef parent = LLVMGetBasicBlockParent(LLVMGetInsertBlock(builder));
+  LLVMBasicBlockRef reused = NULL, done = NULL;
+  if (previous) {
+    LLVMBasicBlockRef fresh =
+        LLVMAppendBasicBlockInContext(llvm_ctx, parent, "dyn.fresh");
+    LLVMValueRef ptr = dynamic_candidate(builder, type, previous, fresh);
+    if (!ptr) {
+      return NULL;
+    }
+
+    LLVMBasicBlockRef reuse =
+        LLVMAppendBasicBlockInContext(llvm_ctx, parent, "dyn.reuse");
+    done = LLVMAppendBasicBlockInContext(llvm_ctx, parent, "dyn.done");
+    LLVMBuildCondBr(builder, rc_is_unique(builder, module, ptr), reuse, fresh);
+
+    LLVMPositionBuilderAtEnd(builder, reuse);
+    LLVMValueRef old = LLVMBuildLoad2(builder, storage, ptr, "dyn.old");
+    LLVMBuildStore(builder, value, ptr);
+    lower_mir_emit_value_rc_marker(builder, old, type, module, ctx, false);
+    reused = LLVMGetInsertBlock(builder);
+    LLVMBuildBr(builder, done);
+
+    LLVMPositionBuilderAtEnd(builder, fresh);
+    dynamic_rc(builder, previous, NULL);
+  }
+
+  // A one-element backing store can reuse the typed array destructor.
+  LLVMValueRef data =
+      lower_mir_heap_alloc_payload(module, builder, storage, 1, "dyn.payload");
+  if (!data) {
+    return NULL;
+  }
+  LLVMBuildStore(builder, value, data);
+  LLVMValueRef drop =
+      lower_mir_ensure_drop_fn(create_array_type(type), module, ctx);
+  LLVMValueRef box = dynamic_box(builder, type, data, drop);
+  if (!done || !box) {
+    return box;
+  }
+  LLVMBasicBlockRef allocated = LLVMGetInsertBlock(builder);
+  LLVMBuildBr(builder, done);
+  LLVMPositionBuilderAtEnd(builder, done);
+  LLVMValueRef result = LLVMBuildPhi(builder, LLVMTypeOf(box), "dyn.result");
+  LLVMAddIncoming(result, (LLVMValueRef[]){previous, box},
+                  (LLVMBasicBlockRef[]){reused, allocated}, 2);
+  return result;
+}
+
 static LLVMValueRef lower_mir_op(MirFunction *fn, MirInstr *instr,
                                  MirLlvmValueMap *values, MirLlvmCtx *lctx,
                                  LLVMModuleRef module, LLVMBuilderRef builder,
@@ -7086,6 +7165,43 @@ static LLVMValueRef lower_mir_op(MirFunction *fn, MirInstr *instr,
     return lower_mir_tag_eq(instr, values, builder);
   case MIR_OP_KIND_STR:
     return lower_mir_str(fn, instr, values, module, builder, ctx);
+  case MIR_OP_KIND_DYNAMIC:
+  case MIR_OP_KIND_DYNAMIC_REBOX:
+  case MIR_OP_KIND_DYNAMIC_SET: {
+    MirValueId id = instr->data.op.operands[instr->data.op.argc - 1];
+    Type *type = lower_mir_resolve_rc_type(mir_function_value_type(fn, id), ctx);
+    LLVMValueRef value = mir_llvm_value_get_rvalue(values, id, builder);
+    LLVMTypeRef storage = lower_mir_value_storage_type(type, ctx, module);
+    if (!value || !storage || LLVMTypeOf(value) != storage) {
+      return NULL;
+    }
+
+    if (instr->data.op.kind == MIR_OP_KIND_DYNAMIC_SET) {
+      LLVMValueRef box = mir_llvm_value_get_rvalue(
+          values, instr->data.op.operands[0], builder);
+      LLVMValueRef ok = dynamic_access(builder, type, storage, box, &value);
+      lower_mir_emit_value_rc_marker(builder, value, type, module, ctx, false);
+      return ok;
+    }
+
+    LLVMValueRef previous = NULL;
+    if (instr->data.op.kind == MIR_OP_KIND_DYNAMIC_REBOX &&
+        ylc_config.perceus_rc && !fn->metadata.skip_rc_markers) {
+      previous = mir_llvm_value_get_rvalue(values, instr->data.op.operands[0],
+                                            builder);
+    }
+    return lower_dynamic_box(builder, module, ctx, type, value, previous);
+  }
+  case MIR_OP_KIND_FROM_DYNAMIC: {
+    LLVMValueRef box = mir_llvm_value_get_rvalue(
+        values, instr->data.op.operands[0], builder);
+    Type *type = lower_mir_resolve_rc_type(type_of_option(instr->type), ctx);
+    LLVMTypeRef storage = lower_mir_value_storage_type(type, ctx, module);
+    LLVMValueRef result = dynamic_access(builder, type, storage, box, NULL);
+    // The returned value can outlive its box.
+    lower_mir_emit_value_rc_marker(builder, result, instr->type, module, ctx, true);
+    return result;
+  }
   case MIR_OP_KIND_CSTR:
     return lower_mir_cstr(instr, values, module, builder);
   case MIR_OP_KIND_DLOPEN:

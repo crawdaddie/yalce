@@ -2042,6 +2042,35 @@ static MirValueId MirStrHandler(MirBuilder *builder, Ast *app, MirCtx *ctx,
   return mir_builtin_unary_value_op(builder, app, ctx, MIR_OP_KIND_STR);
 }
 
+static MirValueId MirDynamicHandler(MirBuilder *builder, Ast *app, MirCtx *ctx,
+                                    MirBuiltinSymbol *symbol) {
+  Ast *args = app->data.AST_APPLICATION.args;
+  bool rebox = strcmp(symbol->name, DYNAMIC_REBOX) == 0;
+  if (rebox || strcmp(symbol->name, DYNAMIC_WRITE) == 0) {
+    if (!mir_builtin_arity(app, 2) || !is_dynamic_ref(args->type) ||
+        !app->type || (rebox ? !is_dynamic_ref(app->type)
+                             : app->type->kind != T_BOOL)) {
+      return MIR_NO_VALUE;
+    }
+    MirValueId box = mir_expr(builder, args, ctx);
+    MirValueId value = mir_expr(builder, args + 1, ctx);
+    MirOpKind op = rebox ? MIR_OP_KIND_DYNAMIC_REBOX : MIR_OP_KIND_DYNAMIC_SET;
+    return mir_emit_op2(builder, op, app->type, app, box, value);
+  }
+
+  MirOpKind op = MIR_OP_KIND_DYNAMIC;
+  if (strcmp(symbol->name, DYNAMIC_READ) == 0) {
+    if (!mir_builtin_arity(app, 1) || !is_dynamic_ref(args->type) ||
+        !is_option_type(app->type)) {
+      return MIR_NO_VALUE;
+    }
+    op = MIR_OP_KIND_FROM_DYNAMIC;
+  } else if (!is_dynamic_ref(app->type)) {
+    return MIR_NO_VALUE;
+  }
+  return mir_builtin_unary_value_op(builder, app, ctx, op);
+}
+
 static MirValueId MirCStrHandler(MirBuilder *builder, Ast *app, MirCtx *ctx,
                                  MirBuiltinSymbol *symbol) {
   (void)symbol;
@@ -2771,6 +2800,12 @@ void mir_register_core_builtins(MirProgram *program) {
   mir_register_builtin(
       program, builtin_envs.cstr, MirCStrHandler, MIR_BUILTIN_SYMBOL_CORE,
       (const MirOperandUse[]){MIR_OPERAND_USE_BORROW}, 1, MIR_RESULT_OWNED);
+
+  // std/Dynamics.ylc declares the polymorphic signatures.
+  mir_program_register_builtin(program, DYNAMIC_BOX, NULL, MirDynamicHandler, NULL);
+  mir_program_register_builtin(program, DYNAMIC_READ, NULL, MirDynamicHandler, NULL);
+  mir_program_register_builtin(program, DYNAMIC_REBOX, NULL, MirDynamicHandler, NULL);
+  mir_program_register_builtin(program, DYNAMIC_WRITE, NULL, MirDynamicHandler, NULL);
 
   mir_register_builtin(program, builtin_envs.sizeof_env, MirSizeOfHandler,
                        MIR_BUILTIN_SYMBOL_CORE,

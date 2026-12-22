@@ -207,7 +207,7 @@ static bool mir_escape_mark_operands(MirFunction *fn, MirInstr *instr,
 /* Look up the consume/borrow use mode of a call argument; defaults to consume
    (ownership transferred) when the callee summary is unavailable. */
 static MirOperandUse mir_escape_call_operand_use(MirInstr *call, size_t index) {
-  if (!call || call->kind != MIR_CALL ||
+  if (!call || (call->kind != MIR_CALL && call->kind != MIR_CORO_NEW) ||
       index >= call->data.call.operand_uses.len ||
       !call->data.call.operand_uses.items) {
     return MIR_OPERAND_USE_CONSUME;
@@ -222,7 +222,8 @@ static MirOperandUse mir_escape_call_operand_use(MirInstr *call, size_t index) {
 static bool mir_escape_seed_call(MirFunction *fn, MirInstr *call,
                                  MirEscapeState *state,
                                  MirEscapeProgramCtx *program_ctx) {
-  if (!fn || !call || call->kind != MIR_CALL || !state) {
+  if (!fn || !call || !state ||
+      (call->kind != MIR_CALL && call->kind != MIR_CORO_NEW)) {
     return false;
   }
 
@@ -233,14 +234,21 @@ static bool mir_escape_seed_call(MirFunction *fn, MirInstr *call,
       continue;
     }
 
+    // A local coroutine can pass captured data to an escaping callback.
+    // Nested coroutine frames still follow the parent frame's lifetime.
+    MirValueId arg = call->data.call.operands.items[i];
+    if (call->kind == MIR_CORO_NEW &&
+        is_coroutine_type(mir_function_value_type(fn, arg))) {
+      continue;
+    }
+
     /* A consumed call argument transfers ownership to the callee, which the
        Perceus pass will later drop. Mark it escaping so any alloc-site fields
        it contains are promoted to heap (with an RC header) and the callee's
        drop is safe. Stack-allocated managed values still flow through safely
        because the lowering gives them an rc=0 sentinel header that dup/drop
        no-op on. */
-    changed |=
-        mir_escape_mark(state->escaped, fn, call->data.call.operands.items[i]);
+    changed |= mir_escape_mark(state->escaped, fn, arg);
   }
   return changed;
 }
@@ -282,20 +290,24 @@ static bool mir_escape_seed_instruction(MirFunction *fn, MirInstr *instr,
 
   switch (instr->kind) {
   case MIR_CALL:
+  case MIR_CORO_NEW:
     changed |= mir_escape_seed_call(fn, instr, state, program_ctx);
     break;
   case MIR_OP:
     if (instr->data.op.kind == MIR_OP_KIND_ARRAY_SET) {
       changed |= mir_escape_mark(state->mutable, fn,
                                  instr->data.op.operands[0]);
-    } else if (instr->data.op.kind == MIR_OP_KIND_STORE) {
+    } else if (instr->data.op.kind == MIR_OP_KIND_STORE ||
+               instr->data.op.kind == MIR_OP_KIND_DYNAMIC_SET ||
+               instr->data.op.kind == MIR_OP_KIND_DYNAMIC_REBOX) {
       changed |= mir_escape_mark(state->mutable, fn,
                                  instr->data.op.operands[0]);
       MirValueId stored = instr->data.op.operands[1];
       if (mir_escape_may_be_tracked_type(mir_function_value_type(fn, stored))) {
         changed |= mir_escape_mark(state->escaped, fn, stored);
       }
-    } else if (instr->data.op.kind == MIR_OP_KIND_GLOBAL_STORE) {
+    } else if (instr->data.op.kind == MIR_OP_KIND_GLOBAL_STORE ||
+               instr->data.op.kind == MIR_OP_KIND_DYNAMIC) {
       MirValueId stored = instr->data.op.operands[0];
       if (mir_escape_may_be_tracked_type(mir_function_value_type(fn, stored))) {
         changed |= mir_escape_mark(state->escaped, fn, stored);

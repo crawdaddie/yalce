@@ -152,8 +152,10 @@ with tempfile.TemporaryDirectory(prefix='ylc-cross-module-') as directory:
 
     # From methods belong to the trait, outside the module's public bindings.
     for status in ('miss', 'hit'):
-        run('patterns_' + status, 'open Patterns; let ctx = PatternCtx 100. 1. 0. []; print "ready\\n"; ()',
-            {'/Patterns.ylc': status}, ('ready',))
+        run('patterns_' + status, 'open std/Dynamics; open Patterns; '
+            'let ctx = PatternCtx 100. 1. 0. [("note", Dynamic 60),]; '
+            'let note = prop "note" 0 ctx.plist; print `value={note == 60}\\n`; ()',
+            {'/Patterns.ylc': status, '/std/Dynamics.ylc': status})
 
     (root / 'Wrapped.ylc').write_text("""
         type Wrapped = | Wrap of Int;

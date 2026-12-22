@@ -157,6 +157,11 @@ typedef enum {
   MIR_CONST_KIND_UNDEF,
 } MirConstKind;
 
+#define DYNAMIC_BOX "__dynamic_box"
+#define DYNAMIC_REBOX "__dynamic_rebox"
+#define DYNAMIC_READ "__dynamic_read"
+#define DYNAMIC_WRITE "__dynamic_write"
+
 typedef enum {
   MIR_OP_KIND_PRIMITIVE,
   MIR_OP_KIND_CAST,
@@ -184,6 +189,10 @@ typedef enum {
   MIR_OP_KIND_DROP,
   MIR_OP_KIND_DROP_REUSE,
   MIR_OP_KIND_LIST_REVERSE,
+  MIR_OP_KIND_DYNAMIC,
+  MIR_OP_KIND_FROM_DYNAMIC,
+  MIR_OP_KIND_DYNAMIC_SET,
+  MIR_OP_KIND_DYNAMIC_REBOX,
 } MirOpKind;
 
 typedef enum {
@@ -640,6 +649,7 @@ MirSymbol *mir_resolve_ast_symbol(MirBuilder *builder, Ast *ast, MirCtx *ctx);
 MirProgram *mir_build_program(MirArena *arena, Ast *prog, MirCtx *ctx);
 bool mir_program_had_error(MirProgram *program);
 void mir_program_destroy(MirProgram *program);
+void mir_prepare_module(MirProgram *program);
 void mir_run_passes(MirProgram *program);
 void mir_coro_fusion(MirProgram *program, FILE *stream);
 void mir_escape_analysis(MirProgram *program);

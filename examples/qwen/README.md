@@ -44,13 +44,33 @@ chat "Tell me about the moon.";
 Loading initializes the model without generating text. Each call starts a fresh
 prompt and prints its continuation; conversation history is not retained.
 Model resources stay alive until the process exits (`%quit`).
-Set `max_new_tokens` at the top of `loadqwen.ylc`; the default limit is 16. Each chosen token is appended before the next forward pass; generation
-stops at that limit or `eos_token_id`. Zero tokens returns empty text. The full
-sequence is decoded together to preserve UTF-8 characters split across tokens.
+Set `max_new_tokens` at the top of `loadqwen.ylc`. Generation stops at that
+limit (default 16) or `eos_token_id`. Zero tokens returns empty text. Decoding
+the continuation together preserves UTF-8 characters split across tokens.
 
 The regression prompt `blah blah blah...` produces ` I'm not sure if this is the right place to ask
-this question, but` (including the leading space). Generation recomputes the
-whole prefix and reloads weights each step; there is no KV cache yet.
+this question, but` (including the leading space). Each call processes the
+prompt once, then feeds one token per step. Each layer caches rotated keys
+and unrotated values in FP32 for that call.
+
+## Single-request benchmark
+
+Run from the repository root with the local checkpoint and a built YLC.
+
+```sh
+uv venv --python 3.12 build/qwen-env
+uv pip install --python build/qwen-env/bin/python vllm==0.35.0
+build/qwen-env/bin/python examples/qwen/benchmark.py
+```
+
+The benchmark runs YLC first, then vLLM with prefix reuse disabled. Each
+engine warms up once and generates 16 greedy tokens three times. All YLC
+calls share one REPL loop so compilation happens during warmup. It reports
+median request time including prompt processing and decoding, and checks
+every output ID. YLC uses FP32 activations and vLLM uses BF16. Other prompts
+can diverge due to rounding.
+
+## Correctness checks
 
 Kernel tests extract CUDA directly from `loadqwen.ylc`. They check tail blocks,
 BF16 conversion, norm, biased/unbiased projection, RoPE, causal grouped attention,
@@ -70,15 +90,16 @@ Every stage takes parameters first and calculation last:
 
 ```ocaml
 ids
-|> Generation.run m embedding final_norm tokenizer max_new_tokens eos_token_id
+|> Generation.run m weights embedding norm tokenizer max_new_tokens eos_token_id
 ```
 
 Inside `Decoder.calculate`, attention, output projection, residuals, and MLP
 are also composed with `|>`. Calculations contain a device buffer, row count,
 width, and precision. Q/K/V temporarily use a three-calculation record.
 `None` propagates; CUDA failures terminate the demo with a nonzero status.
-Stages consume inputs. Residual copies remain alive until addition. Weights are
-uploaded one block at a time and released after that block.
+Stages consume inputs. Residual copies remain alive until addition. Weights stay
+resident across calls. GPU allocations, kernels, copies and frees run in
+default stream order. Reading the chosen token waits for the result.
 
 Plot taps are currently commented out. They use `libs/Gnuplot/Gnuplot` and
 display inline in the terminal when uncommented. The first
@@ -89,16 +110,12 @@ verification. Colour scales are independent between figures.
 
 ## Remaining work
 
-- Add a KV cache. Compare cached
-  decoding with full-prefix recomputation before optimizing it.
 - Make checkpoint configuration dynamic. Head width, KV width, intermediate
   width, block count, epsilon, and theta currently target this checkpoint.
 - Harden loader bounds/dtype validation, full 64-bit header handling, and
   context/module cleanup. Check original embedding-upload failures earlier.
-- Compile CUDA once per module instead of once per entry point; retain weights
-  when repeatedly generating tokens.
-- Replace serial reductions and untiled matrix multiplication after correctness
-  checks. Attention currently materializes quadratic score buffers.
+- Compile CUDA once per module instead of once per entry point.
+- Tile prompt projections and avoid quadratic prompt attention buffers.
 
 GPU/toolkit paths and `compute_120` are fixed in the demo. Test builds accept
 `CUDA` and `ARCH` overrides; `make -C examples/qwen ptx` exports the inline source

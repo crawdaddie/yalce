@@ -175,10 +175,12 @@ let cuDeviceGet = extern fn Ptr -> Int -> Int;
 let cuDevicePrimaryCtxRetain = extern fn Ptr -> Int -> Int;
 let cuCtxSetCurrent = extern fn Ptr -> Int;
 let cuCtxSynchronize = extern fn () -> Int;
+let cuMemAllocAsync = extern fn Ptr -> Uint64 -> Ptr -> Int;
+let cuMemFreeAsync = extern fn Uint64 -> Ptr -> Int;
 let cuMemAlloc_v2 = extern fn Ptr -> Uint64 -> Int;
 let cuMemFree_v2 = extern fn Uint64 -> Int;
 let cuMemcpyHtoD_v2 = extern fn Uint64 -> Ptr -> Uint64 -> Int;
-let cuMemcpyDtoD_v2 = extern fn Uint64 -> Uint64 -> Uint64 -> Int;
+let cuMemcpyDtoDAsync_v2 = extern fn Uint64 -> Uint64 -> Uint64 -> Ptr -> Int;
 let cuMemcpyDtoH_v2 = extern fn Ptr -> Uint64 -> Uint64 -> Int;
 let memcmp = extern fn Ptr -> Ptr -> Uint64 -> Int;
 let cuModuleLoadData = extern fn Ptr -> Ptr -> Int;
@@ -302,23 +304,33 @@ extern "C" __global__ void bf16_to_float(const __nv_bfloat16 *input,
   \}
 \}
 
-// One thread per row; replace with a block reduction after parity checks.
+__device__ float warp_sum(float sum) \{
+  constexpr unsigned full_warp = 0xffffffffu;
+  for (int offset = warpSize / 2; offset; offset /= 2) \{
+    sum += __shfl_xor_sync(full_warp, sum, offset);
+  \}
+  return sum;
+\}
+
+// One warp per row, including single-token decode.
 extern "C" __global__ void rms_norm(const float *input,
                                    const __nv_bfloat16 *weight, float *output,
                                    int rows, int hidden, double epsilon) \{
-  int row = blockIdx.x * blockDim.x + threadIdx.x;
+  int row = (blockIdx.x * blockDim.x + threadIdx.x) / warpSize;
+  int lane = threadIdx.x % warpSize;
   if (row >= rows) \{
     return;
   \}
 
   float sum = 0.0f;
-  for (int col = 0; col < hidden; ++col) \{
+  for (int col = lane; col < hidden; col += warpSize) \{
     float x = input[row * hidden + col];
     sum += x * x;
   \}
 
+  sum = warp_sum(sum);
   float scale = rsqrtf(sum / hidden + epsilon);
-  for (int col = 0; col < hidden; ++col) \{
+  for (int col = lane; col < hidden; col += warpSize) \{
     output[row * hidden + col] = input[row * hidden + col] * scale *
                                 __bfloat162float(weight[col]);
   \}
@@ -329,23 +341,29 @@ extern "C" __global__ void linear(const float *input,
                                  const __nv_bfloat16 *weight,
                                  const __nv_bfloat16 *bias, float *output,
                                  int rows, int inputs, int outputs) \{
-  int col = blockIdx.x * blockDim.x + threadIdx.x;
+  // A warp reads consecutive weights for one dot product.
+  int col = (blockIdx.x * blockDim.x + threadIdx.x) / warpSize;
+  int lane = threadIdx.x % warpSize;
   int row = blockIdx.y;
   if (col >= outputs || row >= rows) \{
     return;
   \}
 
-  float sum = bias ? __bfloat162float(bias[col]) : 0.0f;
-  for (int k = 0; k < inputs; ++k) \{
+  float sum = 0.0f;
+  for (int k = lane; k < inputs; k += warpSize) \{
     sum += input[row * inputs + k] *
            __bfloat162float(weight[(long long)col * inputs + k]);
   \}
-  output[row * outputs + col] = sum;
+
+  sum = warp_sum(sum);
+  if (lane == 0) \{
+    output[row * outputs + col] = sum + (bias ? __bfloat162float(bias[col]) : 0.0f);
+  \}
 \}
 
 // Qwen rotates matching coordinates in two halves, not adjacent pairs.
 // Q and K use separate launches: [tokens, 14, 64] and [tokens, 2, 64].
-extern "C" __global__ void rope(float *values, const int *positions,
+extern "C" __global__ void rope(float *values, int offset,
                                int tokens, int heads, int width, double theta) \{
   int pair = blockIdx.x * blockDim.x + threadIdx.x;
   int half = width / 2;
@@ -357,7 +375,7 @@ extern "C" __global__ void rope(float *values, const int *positions,
   int coordinate = pair % half;
   int head = pair / half;
   int token = head / heads;
-  float angle = positions[token] * powf((float)theta, -2.0f * coordinate / width);
+  float angle = (offset + token) * powf((float)theta, -2.0f * coordinate / width);
   float sine, cosine;
   sincosf(angle, &sine, &cosine);
   int first = head * width + coordinate;
@@ -367,18 +385,18 @@ extern "C" __global__ void rope(float *values, const int *positions,
   values[first] = x * cosine - y * sine;
   values[second] = y * cosine + x * sine;
 \}
-// Materialize [query_heads, tokens, tokens] scores for a readable baseline.
+// Only new queries attend to the cached prefix and their causal suffix.
 extern "C" __global__ void attention_scores(
     const float *q, const float *k, float *scores,
-    int tokens, int heads, int kv_heads, int width) \{
+    int queries, int tokens, int heads, int kv_heads, int width) \{
   int i = blockIdx.x * blockDim.x + threadIdx.x;
-  if (i >= heads * tokens * tokens) \{
+  if (i >= heads * queries * tokens) \{
     return;
   \}
   int key = i % tokens;
-  int query = (i / tokens) % tokens;
-  int head = i / (tokens * tokens);
-  if (key > query) \{
+  int query = (i / tokens) % queries;
+  int head = i / (queries * tokens);
+  if (key > tokens - queries + query) \{
     scores[i] = -CUDART_INF_F;
     return;
   \}
@@ -414,9 +432,9 @@ extern "C" __global__ void softmax(float *scores, int rows, int columns) \{
 
 extern "C" __global__ void attention_values(
     const float *scores, const float *v, float *output,
-    int tokens, int heads, int kv_heads, int width) \{
+    int queries, int tokens, int heads, int kv_heads, int width) \{
   int i = blockIdx.x * blockDim.x + threadIdx.x;
-  if (i >= tokens * heads * width) \{
+  if (i >= queries * heads * width) \{
     return;
   \}
   int d = i % width;
@@ -424,8 +442,8 @@ extern "C" __global__ void attention_values(
   int query = i / (heads * width);
   int kv_head = head / (heads / kv_heads);
   float sum = 0.0f;
-  for (int key = 0; key <= query; ++key) \{
-    sum += scores[(head * tokens + query) * tokens + key] *
+  for (int key = 0; key <= tokens - queries + query; ++key) \{
+    sum += scores[(head * queries + query) * tokens + key] *
            v[(key * kv_heads + kv_head) * width + d];
   \}
   output[i] = sum;
@@ -446,18 +464,32 @@ extern "C" __global__ void swiglu(float *gate, const float *up, int count) \{
   \}
 \}
 
-// Greedy next-token selection; strict > gives the lowest ID on ties.
+// Reduce lane winners by score, then lowest token ID.
 extern "C" __global__ void argmax(const float *values, int *output, int count) \{
-  if (blockIdx.x != 0 || threadIdx.x != 0) \{
-    return;
-  \}
+  constexpr int threads = 128;
+  __shared__ int winners[threads];
+  int lane = threadIdx.x;
   int best = 0;
-  for (int i = 1; i < count; ++i) \{
-    if (values[i] > values[best]) \{
+  float score = values[0];
+  for (int i = lane; i < count; i += blockDim.x) \{
+    if (values[i] > score) \{
+      score = values[i];
       best = i;
     \}
   \}
-  output[0] = best;
+  winners[lane] = best;
+  __syncthreads();
+
+  if (lane == 0) \{
+    for (int i = 1; i < blockDim.x; ++i) \{
+      int other = winners[i];
+      if (values[other] > values[best] ||
+          (values[other] == values[best] && other < best)) \{
+        best = other;
+      \}
+    \}
+    output[0] = best;
+  \}
 \}
 
 `;
@@ -469,7 +501,7 @@ let as_calculation = fn value: (Calculation) -> value;;
 let as_result = fn value: (Option of Calculation) -> value;;
 let as_bytes = fn value: (Array of Char) -> value;;
 
-# Driver helpers own allocations and synchronize before handing buffers upward.
+# Keep allocations, kernels and frees ordered on the default stream. Downloads wait for results.
 let as_device = fn value: (Option of Uint64) -> value;;
 
 type GpuStatus = | GpuDone;
@@ -480,6 +512,7 @@ let as_download = fn value: (Option of Array of Char) -> value;;
 let Gpu = module () ->
   let success = 0;
   let threads = 128;
+  let warp_size = 32;
   let f32_bytes = 4;
   let bf16_bytes = 2;
   let device_index = 0;
@@ -521,13 +554,13 @@ let Gpu = module () ->
   let alloc = fn bytes: (Int) -> (
       ready >>= (fn context ->
         let output = [| int64_from_int 0 |];
-        check "allocate" (cuMemAlloc_v2 (cstr output) (int64_from_int bytes))
+        check "allocate" (cuMemAllocAsync (cstr output) (int64_from_int bytes) (Ptr 0))
         <&> (fn done -> output[0])
       )
     ) |> as_device
   ;;
 
-  let free = fn buffer: (Uint64) -> check "free" (cuMemFree_v2 buffer);;
+  let free = fn buffer: (Uint64) -> check "free" (cuMemFreeAsync buffer (Ptr 0));;
 
   # Transfer ownership only when the dependent operation succeeds.
   let keep = fn resource: (Option of T) dispose: (T -> Option of GpuStatus) use: (T -> Option of U) ->
@@ -580,13 +613,16 @@ let Gpu = module () ->
     ((columns + threads - 1) / threads) rows 1
     threads 1 1 0 (Ptr 0) (cstr args) (Ptr 0);
     check "launch" status
-    >>= (fn done -> check "synchronize" (cuCtxSynchronize ()))
+  ;;
+
+  let copy = fn output input bytes ->
+    check "device copy" (cuMemcpyDtoDAsync_v2 output input (int64_from_int bytes) (Ptr 0))
   ;;
 
   let clone = fn value: (Calculation) -> (
       let bytes = value.rows * value.width * f32_bytes;
       buffer bytes (fn output: (Uint64) ->
-        check "save residual" (cuMemcpyDtoD_v2 output value.data (int64_from_int bytes))
+        copy output value.data bytes
         <&> (fn done -> output)
       )
     ) |> as_device
@@ -840,7 +876,7 @@ let RmsNorm = module () ->
         let rows_arg = [| value.rows |];
         let width_arg = [| value.width |];
         let epsilon_arg = [| epsilon |];
-        function >>= (fn kernel -> Gpu.launch kernel value.rows 1
+        function >>= (fn kernel -> Gpu.launch kernel (value.rows * Gpu.warp_size) 1
           [| cstr input_arg, cstr weight_arg, cstr output_arg,
             cstr rows_arg, cstr width_arg, cstr epsilon_arg |]) >>= (fn done ->
           let _ = Gpu.free value.data;
@@ -878,7 +914,7 @@ let Linear = module () ->
       let inputs_arg = [| layer.inputs |];
       let outputs_arg = [| layer.outputs |];
       function
-      >>= (fn kernel -> Gpu.launch kernel layer.outputs value.rows
+      >>= (fn kernel -> Gpu.launch kernel (layer.outputs * Gpu.warp_size) value.rows
         [| cstr input_arg, cstr weight_arg, cstr bias_arg, cstr output_arg,
           cstr rows_arg, cstr inputs_arg, cstr outputs_arg |])
       >>= (fn done -> Some (as_calculation (output, value.rows, layer.outputs, F32)))
@@ -930,11 +966,10 @@ let Rope = module () ->
   let function = Gpu.compile "rope";
   let head_width = 64;
   let theta = 1000000.;
-  let position_bytes = 4;
 
-  let apply = fn positions value: (Calculation) ->
+  let apply = fn offset value: (Calculation) ->
     let values_arg = [| value.data |];
-    let positions_arg = [| positions |];
+    let offset_arg = [| offset |];
     let tokens_arg = [| value.rows |];
     let heads_arg = [| value.width / head_width |];
     let width_arg = [| head_width |];
@@ -942,7 +977,7 @@ let Rope = module () ->
 
     function >>= (fn kernel ->
       Gpu.launch kernel (value.rows * value.width / 2) 1
-      [| cstr values_arg, cstr positions_arg, cstr tokens_arg,
+      [| cstr values_arg, cstr offset_arg, cstr tokens_arg,
         cstr heads_arg, cstr width_arg, cstr theta_arg |]
     )
   ;;
@@ -950,16 +985,28 @@ let Rope = module () ->
   # Prefill positions begin at offset; V passes through unchanged.
   let forward = fn offset value ->
     let value = as_qkv value;
-    let positions = array_fill_zeroes value.q.rows 0;
-    for i = 0 .. value.q.rows in (positions[i] := offset + i; ());
-    let bytes = value.q.rows * position_bytes;
+    apply offset value.q
+    >>= (fn done -> apply offset value.k)
+    <&> (fn done -> value)
+  ;;
+;
 
-    Gpu.temporary bytes (fn device ->
-      Gpu.upload device (cstr positions) bytes
-      >>= (fn done -> apply device value.q)
-      >>= (fn done -> apply device value.k)
-      <&> (fn done -> value)
-    )
+type KvCache = (data: Uint64, stride: Int, offset: Int);
+let as_cache = fn value: (KvCache) -> value;;
+
+let Cache = module () ->
+  let kv_width = 128;
+  let row_bytes = kv_width * Gpu.f32_bytes;
+
+  # Each layer owns adjacent K and V spans for one request.
+  let append = fn cache: (KvCache) index value: (QkvValues) ->
+    let keys = cache.data + int64_from_int (index * 2 * cache.stride);
+    let values = keys + int64_from_int cache.stride;
+    let offset = int64_from_int (cache.offset * row_bytes);
+    let bytes = value.q.rows * row_bytes;
+    Gpu.copy (keys + offset) value.k.data bytes
+    >>= (fn done -> Gpu.copy (values + offset) value.v.data bytes)
+    <&> (fn done -> (keys, values))
   ;;
 ;
 
@@ -968,44 +1015,44 @@ let Attention = module () ->
   let softmax_kernel = Gpu.compile "softmax";
   let value_kernel = Gpu.compile "attention_values";
 
-  let forward = fn value ->
+  let forward = fn cache: (KvCache) index value ->
     let value = as_qkv value;
-    let tokens = value.q.rows;
+    let queries = value.q.rows;
+    let tokens = cache.offset + queries;
     let heads = value.q.width / Rope.head_width;
     let kv_heads = value.k.width / Rope.head_width;
 
-    Gpu.temporary (heads * tokens * tokens * Gpu.f32_bytes) (fn scores ->
-      Gpu.buffer (tokens * value.q.width * Gpu.f32_bytes) (fn output: (Uint64) ->
-        let q_arg = [| value.q.data |];
-        let k_arg = [| value.k.data |];
-        let v_arg = [| value.v.data |];
-        let scores_arg = [| scores |];
-        let output_arg = [| output |];
-        let tokens_arg = [| tokens |];
-        let heads_arg = [| heads |];
-        let kv_arg = [| kv_heads |];
-        let width_arg = [| Rope.head_width |];
-        let rows_arg = [| heads * tokens |];
+    let result = Cache.append cache index value >>= (fn (keys, values) ->
+      Gpu.temporary (heads * queries * tokens * Gpu.f32_bytes) (fn scores ->
+        Gpu.buffer (queries * value.q.width * Gpu.f32_bytes) (fn output: (Uint64) ->
+          let q_arg = [| value.q.data |];
+          let k_arg = [| keys |];
+          let v_arg = [| values |];
+          let queries_arg = [| queries |];
+          let scores_arg = [| scores |];
+          let output_arg = [| output |];
+          let tokens_arg = [| tokens |];
+          let heads_arg = [| heads |];
+          let kv_arg = [| kv_heads |];
+          let width_arg = [| Rope.head_width |];
+          let rows_arg = [| heads * queries |];
 
-        score_kernel
-        >>= (fn kernel -> Gpu.launch kernel (heads * tokens * tokens) 1
-          [| cstr q_arg, cstr k_arg, cstr scores_arg, cstr tokens_arg,
-            cstr heads_arg, cstr kv_arg, cstr width_arg |])
-        >>= (fn done -> softmax_kernel)
-        >>= (fn kernel -> Gpu.launch kernel (heads * tokens) 1
-          [| cstr scores_arg, cstr rows_arg, cstr tokens_arg |])
-        >>= (fn done -> value_kernel)
-        >>= (fn kernel -> Gpu.launch kernel (tokens * value.q.width) 1
-          [| cstr scores_arg, cstr v_arg, cstr output_arg, cstr tokens_arg,
-            cstr heads_arg, cstr kv_arg, cstr width_arg |])
-        <&> (fn done ->
-          let _ = Gpu.free value.q.data;
-          let _ = Gpu.free value.k.data;
-          let _ = Gpu.free value.v.data;
-          as_calculation (output, tokens, value.q.width, F32)
+          score_kernel
+          >>= (fn kernel -> Gpu.launch kernel (heads * queries * tokens) 1
+            [| cstr q_arg, cstr k_arg, cstr scores_arg, cstr queries_arg, cstr tokens_arg,
+              cstr heads_arg, cstr kv_arg, cstr width_arg |])
+          >>= (fn done -> softmax_kernel)
+          >>= (fn kernel -> Gpu.launch kernel (heads * queries) 1
+            [| cstr scores_arg, cstr rows_arg, cstr tokens_arg |])
+          >>= (fn done -> value_kernel)
+          >>= (fn kernel -> Gpu.launch kernel (queries * value.q.width) 1
+            [| cstr scores_arg, cstr v_arg, cstr output_arg, cstr queries_arg, cstr tokens_arg,
+              cstr heads_arg, cstr kv_arg, cstr width_arg |])
+          <&> (fn done -> as_calculation (output, queries, value.q.width, F32))
         )
       )
-    )
+    );
+    result |> Gpu.release value.q.data |> Gpu.release value.k.data |> Gpu.release value.v.data
   ;;
 ;
 
@@ -1188,7 +1235,6 @@ let as_build = fn value: (DecoderBuild) -> value;;
 
 # Own partial weights until a complete decoder can take ownership.
 let DecoderLoad = module () ->
-  let kv_width = 128;
   let intermediate = 4864;
 
   let start = fn model index hidden ->
@@ -1215,8 +1261,8 @@ let DecoderLoad = module () ->
     match part with
     | InputNorm -> Gpu.weight model (string_add prefix "input_layernorm.weight") hidden <&> NormWeight
     | Query -> Linear.load model (string_add prefix "self_attn.q_proj") hidden hidden <&> ProjectWeight
-    | Key -> Linear.load model (string_add prefix "self_attn.k_proj") hidden kv_width <&> ProjectWeight
-    | Value -> Linear.load model (string_add prefix "self_attn.v_proj") hidden kv_width <&> ProjectWeight
+    | Key -> Linear.load model (string_add prefix "self_attn.k_proj") hidden Cache.kv_width <&> ProjectWeight
+    | Value -> Linear.load model (string_add prefix "self_attn.v_proj") hidden Cache.kv_width <&> ProjectWeight
     | AttentionOutput -> Linear.load_unbiased model (string_add prefix "self_attn.o_proj") hidden hidden <&> ProjectWeight
     | PostNorm -> Gpu.weight model (string_add prefix "post_attention_layernorm.weight") hidden <&> NormWeight
     | Gate -> Linear.load_unbiased model (string_add prefix "mlp.gate_proj") hidden intermediate <&> ProjectWeight
@@ -1303,16 +1349,16 @@ let Decoder = module () ->
     )
   ;;
 
-  let calculate = fn layer: (DecoderWeights) value: (Calculation) ->
+  let calculate = fn cache: (KvCache) index layer: (DecoderWeights) value: (Calculation) ->
     let attended = Gpu.using (Gpu.clone value) Gpu.free (fn skip ->
       (Some value
         >>= (RmsNorm.forward layer.norm)
         # |> Plots.stage "02-rmsnorm" "RMSNorm before attention"
         >>= (Qkv.forward (layer.q, layer.k, layer.v))
         # |> Plots.projections "03-projection" "Learned QKV projections"
-        >>= (Rope.forward 0)
+        >>= (Rope.forward cache.offset)
         # |> Plots.projections "04-rope" "Position-dependent Q and K rotation"
-        >>= Attention.forward
+        >>= (Attention.forward cache index)
         # |> Plots.stage "05-attention" "Causal grouped attention: weighted V per query"
         >>= (Linear.forward layer.o)
         # |> Plots.stage "06-output" "Output projection: mix attention heads"
@@ -1339,14 +1385,14 @@ let Decoder = module () ->
     )
   ;;
 
-  let forward = fn weights: (Array of DecoderWeights) index: (Int) value: (Calculation) ->
-    calculate (weights[index]) value |> as_result
+  let forward = fn cache weights: (Array of DecoderWeights) index: (Int) value: (Calculation) ->
+    calculate cache index (weights[index]) value |> as_result
   ;;
 
-  let rest = fn weights index value ->
+  let rest = fn cache weights index value ->
     if index >= layers then Some value
-    else forward weights index value
-    >>= (fn next -> rest weights (index + 1) next)
+    else forward cache weights index value
+    >>= (fn next -> rest cache weights (index + 1) next)
   ;;
 ;
 
@@ -1400,7 +1446,8 @@ let Forward = module () ->
 
   let as_token = fn value: (Option of Int) -> value;;
 
-  let predict = fn model: (QwenModel) weights embedding norm token_ids count ->
+  let predict = fn model: (QwenModel) weights embedding norm cache input ->
+    let (token_ids, count) = input;
     let (_, device, _) = embedding;
     let vocab = json_array_int 0 model.embedding.shape;
     (Some (token_ids, count)
@@ -1408,8 +1455,8 @@ let Forward = module () ->
       # |> check_embedding model token_ids
       # |> Plots.stage "01-embedding" "Embedding: token IDs become learned vectors"
       >>= Float32.forward
-      >>= (Decoder.forward weights 0)
-      >>= (Decoder.rest weights 1)
+      >>= (Decoder.forward cache weights 0)
+      >>= (Decoder.rest cache weights 1)
       >>= (RmsNorm.forward norm)
       # |> Plots.stage "12-finalnorm" "Final RMSNorm after 24 decoder blocks"
       >>= (Output.forward device vocab))
@@ -1430,36 +1477,46 @@ let Generation = module () ->
         print "generation exceeds context limit\n";
         None
       ) else (
-        let tokens = array_fill_zeroes (count + limit) 0;
-        for i = 0 .. count in (tokens[i] := original[i]; ());
-        let output = array_fill_zeroes limit 0;
-        let generated = [| 0 |];
-        let status = [| Generating |];
-        for step = 0 .. limit in (
-          match status[0] with
-          | Generating -> (
-            match Forward.predict model weights embedding norm tokens (count + generated[0])
-            |> Forward.as_token with
-            | None -> (status[0] := Failed; ())
-            | Some next if next == eos -> (status[0] := Finished; ())
-            | Some next -> (
-              tokens[count + generated[0]] := next;
-              output[generated[0]] := next;
-              generated[0] := generated[0] + 1;
-              print `token {generated[0]}/{limit}: {next}\n`;
-              ()
+        let stride = (count + limit) * Cache.row_bytes;
+        match Gpu.alloc (2 * Decoder.layers * stride) with
+        | None -> None
+        | Some data -> (
+          let token = [| 0 |];
+          let output = array_fill_zeroes limit 0;
+          let generated = [| 0 |];
+          let status = [| Generating |];
+          for step = 0 .. limit in (
+            match status[0] with
+            | Generating -> (
+              # Prefill once, then append only the last sampled token.
+              let offset = if step == 0 then 0 else count + step - 1;
+              let cache = as_cache (data, stride, offset);
+              let ids = if step == 0 then original else token;
+              let rows = if step == 0 then count else 1;
+              match Forward.predict model weights embedding norm cache (ids, rows)
+              |> Forward.as_token with
+              | None -> (status[0] := Failed; ())
+              | Some next if next == eos -> (status[0] := Finished; ())
+              | Some next -> (
+                token[0] := next;
+                output[generated[0]] := next;
+                generated[0] := generated[0] + 1;
+                print `token {generated[0]}/{limit}: {next}\n`;
+                ()
+              )
             )
+            | _ -> ()
+          );
+          let _ = Gpu.free data;
+          match status[0] with
+          | Failed -> (print "generation failed\n"; None)
+          | _ -> (
+            # Decode the sequence together to preserve split UTF-8 characters.
+            match Tokenizers.decode_ids tokenizer output (generated[0])
+            |> Tokenizers.as_decoded with
+            | None -> (print "decoding failed\n"; None)
+            | Some text -> (print `generated text: "{text}"\n`; Some GpuDone)
           )
-          | _ -> ()
-        );
-        match status[0] with
-        | Failed -> (print "generation failed\n"; None)
-        | _ -> (
-          # Decode the sequence together to preserve split UTF-8 characters.
-          match Tokenizers.decode_ids tokenizer output (generated[0])
-          |> Tokenizers.as_decoded with
-          | None -> (print "decoding failed\n"; None)
-          | Some text -> (print `generated text: "{text}"\n`; Some GpuDone)
         )
       )
     )

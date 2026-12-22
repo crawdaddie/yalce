@@ -1,0 +1,35 @@
+let classify_array = fn xs ->
+  match xs with
+  | [|1, 2, 3|] -> 1
+  | [|1, 2|] -> 2
+  | _ -> 0
+;;
+
+let test = module () ->
+  let test_string = "hello" == "hello";
+  let test_string_diff = "hello" != "hallo";
+  let test_string_match = match "hello" with | "hello" -> true | _ -> false;
+  let test_empty = [| |] == [| |];
+  let test_empty_nested = [|[| |]|] == [|[| |]|];
+  let test_empty_match = match [| |] with
+    | [|1|] -> false
+    | [| |] -> true
+    | _ -> false
+  ;
+  let test_array = [|1, 2, 3|] == [|1, 2, 3|];
+  let test_numeric = [|1, 2|] == [|1., 2.|];
+  let test_numeric_diff = [|1., 2.5|] != [|1, 2|];
+  let test_array_diff = [|1, 2, 3|] != [|1, 4, 3|];
+  let test_length = [|1, 2|] != [|1, 2, 3|];
+  let test_array_match = classify_array [|1, 2, 3|] == 1;
+  let test_shorter = classify_array [|1, 2|] == 2;
+  let test_other = classify_array [|1, 2, 4|] == 0;
+  let test_pairs = [|("a", 1), ("b", 2)|] == [|("a", 1), ("b", 2)|];
+  let test_pair_diff = [|("a", 1)|] != [|("a", 2)|];
+  let test_strings = [|"hi", "bye"|] == [|"hi", "bye"|];
+  let test_nested = [|[|1|], [|2|]|] == [|[|1|], [|2|]|];
+  let test_string_array_match = match [|"hi", "bye"|] with
+    | [|"hi", "bye"|] -> true
+    | _ -> false
+  ;
+;

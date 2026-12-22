@@ -102,11 +102,9 @@ static size_t mir_perceus_term_successors(MirTerminator *term,
     out[0] = term->target;
     return 1;
   case MIR_TERM_CORO_RESTART:
-    if (term->target == MIR_NO_BLOCK) {
-      return 0;
-    }
-    out[0] = term->target;
-    return 1;
+    // Restart arguments consume the old values and redefine entry parameters.
+    // Following the back edge would keep the previous iteration alive.
+    return 0;
   case MIR_TERM_COND: {
     size_t len = 0;
     if (term->then_block != MIR_NO_BLOCK) {
@@ -138,7 +136,8 @@ static bool mir_perceus_is_managed_type_depth(Type *type, int depth) {
     return false;
   }
 
-  if (is_array_type(type) || is_list_type(type) || is_string_type(type) ||
+  if (is_dynamic_ref(type) || is_array_type(type) || is_list_type(type) ||
+      is_string_type(type) ||
       is_closure(type) || is_coroutine_type(type)) {
     return true;
   }

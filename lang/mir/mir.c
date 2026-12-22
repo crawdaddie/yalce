@@ -1051,7 +1051,7 @@ bool mir_ctx_bind_export_custom_symbol(MirProgram *program, MirCtx *ctx,
 
 static MirFunction *mir_program_find_specialization(MirProgram *program,
                                                     MirFunction *source,
-                                                    Type *type) {
+                                                    Type *type, const char *name) {
   if (!program || !source || !type) {
     return NULL;
   }
@@ -1059,6 +1059,7 @@ static MirFunction *mir_program_find_specialization(MirProgram *program,
   for (size_t i = 0; i < program->functions.len; i++) {
     MirFunction *fn = program->functions.items[i];
     if (fn && fn->specialization_of == source && fn->specialization_type &&
+        name && strcmp(fn->name, name) == 0 &&
         types_equal(fn->specialization_type, type)) {
       return fn;
     }
@@ -1658,7 +1659,10 @@ static MirOperandUse mir_op_operand_use(const MirInstr *instr, size_t index) {
     return MIR_OPERAND_USE_BORROW;
   }
 
-  return ((instr->data.op.kind == MIR_OP_KIND_LIST_REVERSE && index == 0) ||
+  return (instr->data.op.kind == MIR_OP_KIND_DYNAMIC ||
+          instr->data.op.kind == MIR_OP_KIND_DYNAMIC_REBOX ||
+          (instr->data.op.kind == MIR_OP_KIND_DYNAMIC_SET && index == 1) ||
+          (instr->data.op.kind == MIR_OP_KIND_LIST_REVERSE && index == 0) ||
           (instr->data.op.kind == MIR_OP_KIND_ARRAY_SET && index == 2) ||
           (instr->data.op.kind == MIR_OP_KIND_STORE && index == 1) ||
           (instr->data.op.kind == MIR_OP_KIND_GLOBAL_STORE && index == 0))
@@ -1938,10 +1942,11 @@ bool mir_term_for_each_operand(MirTerminator *term, MirOperandVisitor visitor,
                                               MIR_OPERAND_USE_BORROW, 0),
                              ctx);
   case MIR_TERM_YIELD:
+    // Transfer ownership to the caller before suspending the coroutine.
     return mir_visit_operand(NULL, visitor,
                              mir_make_operand(term->value,
                                               MIR_OPERAND_ROLE_VALUE,
-                                              MIR_OPERAND_USE_BORROW, 0),
+                                              MIR_OPERAND_USE_CONSUME, 0),
                              ctx);
   case MIR_TERM_CORO_RESTART:
     for (size_t i = 0; i < term->args.len; i++) {
@@ -3201,6 +3206,12 @@ static const char *mir_type_symbol_fragment(MirArena *arena, Type *type) {
       if (!arg_fragment) {
         return NULL;
       }
+      // Dynamic reads distinguish records with the same layout but different labels.
+      const char **names = type->data.T_CONS.names;
+      if (names && names[i]) {
+        fragment = mir_arena_printf(arena, "%s_%zu_%s", fragment,
+                                    strlen(names[i]), names[i]);
+      }
       fragment = mir_arena_printf(arena, "%s_%s", fragment, arg_fragment);
     }
     return fragment;
@@ -3524,17 +3535,15 @@ static MirFunction *mir_specialize_fn_ref_instr(MirProgram *program,
     return target;
   }
 
-  MirFunction *specialized =
-      mir_program_find_specialization(program, target, specialized_type);
-  if (!specialized) {
-    const char *specialized_name = mir_specialized_function_name(
-        program->arena,
-        fn_ref->data.fn_ref.name ? fn_ref->data.fn_ref.name : target->name,
-        specialized_type);
-    if (specialized_name) {
-      specialized = mir_clone_specialized_function(
-          program, target, specialized_name, specialized_type, fn_ref->origin);
-    }
+  const char *specialized_name = mir_specialized_function_name(
+      program->arena,
+      fn_ref->data.fn_ref.name ? fn_ref->data.fn_ref.name : target->name,
+      specialized_type);
+  MirFunction *specialized = mir_program_find_specialization(
+      program, target, specialized_type, specialized_name);
+  if (!specialized && specialized_name) {
+    specialized = mir_clone_specialized_function(
+        program, target, specialized_name, specialized_type, fn_ref->origin);
   }
 
   if (specialized) {
@@ -4412,7 +4421,8 @@ static MirFunction *mir_materialize_call_specialization(MirBuilder *builder,
   }
 
   MirFunction *existing = mir_program_find_specialization(
-      builder->program, source, call->data.call.callee_type);
+      builder->program, source, call->data.call.callee_type,
+      call->data.call.specialized_name);
   if (existing) {
     return existing;
   }
@@ -9063,6 +9073,14 @@ static const char *mir_op_kind_name(MirOpKind kind) {
     return "sizeof";
   case MIR_OP_KIND_DLOPEN:
     return "dlopen";
+  case MIR_OP_KIND_DYNAMIC:
+    return DYNAMIC_BOX;
+  case MIR_OP_KIND_DYNAMIC_REBOX:
+    return DYNAMIC_REBOX;
+  case MIR_OP_KIND_DYNAMIC_SET:
+    return DYNAMIC_SET;
+  case MIR_OP_KIND_FROM_DYNAMIC:
+    return DYNAMIC_READ;
   case MIR_OP_KIND_AS_BYTES:
     return "asbytes";
   case MIR_OP_KIND_TYPEOF:
@@ -10539,6 +10557,29 @@ static void mir_reapply_call_summaries(MirProgram *program) {
   }
 }
 
+// Indirect callers use the consuming ABI. Only direct calls can follow
+// an inferred borrow contract.
+typedef struct {
+  MirFunction *fn;
+  bool *indirect;
+  size_t count;
+} MirCallbackScan;
+
+static bool mir_mark_callback(MirInstr *instr, MirOperand op, void *ctx) {
+  (void)instr;
+  MirCallbackScan *scan = ctx;
+  Type *type = mir_function_value_type(scan->fn, op.value);
+  if (op.role == MIR_OPERAND_ROLE_CALLEE || !type || type->kind != T_FN) {
+    return true;
+  }
+  MirInstr *def = mir_function_find_def_instr(scan->fn, op.value);
+  if (def && def->kind == MIR_FN_REF && def->data.fn_ref.fn &&
+      def->data.fn_ref.fn->id < scan->count) {
+    scan->indirect[def->data.fn_ref.fn->id] = true;
+  }
+  return true;
+}
+
 /* Fixed-point inference of parameter ownership modes across the call graph.
    A function's parameters depend on how it uses them, and a call's consume/
    borrow operands depend on the callee's parameter modes, so iterate until
@@ -10548,12 +10589,29 @@ static void mir_infer_param_uses_program(MirProgram *program) {
   if (!program) {
     return;
   }
+  size_t count = program->functions.len;
+  bool *indirect = calloc(count, sizeof(*indirect));
+  if (!indirect) {
+    return;
+  }
+  for (size_t i = program->imported_functions; i < count; i++) {
+    MirFunction *fn = program->functions.items[i];
+    MirCallbackScan scan = {fn, indirect, count};
+    for (size_t bi = 0; fn && bi < fn->blocks.len; bi++) {
+      MirBlock *block = fn->blocks.items[bi];
+      for (size_t j = 0; j < block->instrs.len; j++) {
+        mir_instr_for_each_operand(&block->instrs.items[j], mir_mark_callback, &scan);
+      }
+      mir_term_for_each_operand(&block->term, mir_mark_callback, &scan);
+    }
+  }
+
   for (int iter = 0; iter < 64; iter++) {
     bool changed = false;
     for (size_t fi = program->imported_functions; fi < program->functions.len; fi++) {
       MirFunction *fn =
           program->functions.items ? program->functions.items[fi] : NULL;
-      if (mir_infer_function_param_uses(fn)) {
+      if (!indirect[fi] && mir_infer_function_param_uses(fn)) {
         changed = true;
       }
     }
@@ -10564,16 +10622,24 @@ static void mir_infer_param_uses_program(MirProgram *program) {
       break;
     }
   }
+  free(indirect);
 }
 
-void mir_run_passes(MirProgram *program) {
+void mir_prepare_module(MirProgram *program) {
   if (mir_program_had_error(program)) {
     return;
   }
   mir_resolve_named_extract_fields_program(program);
+  mir_infer_param_uses_program(program);
+}
+
+void mir_run_passes(MirProgram *program) {
+  mir_prepare_module(program);
+  if (mir_program_had_error(program)) {
+    return;
+  }
   // Fusion discovery paused.
   // mir_coro_fusion(program, ylc_config.dump_mir ? stderr : NULL);
-  mir_infer_param_uses_program(program);
   mir_escape_analysis(program);
   if (ylc_config.perceus_rc) {
     mir_perceus_instrumentation(program);

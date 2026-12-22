@@ -250,6 +250,8 @@ Ast *ast_binop(token_type op, Ast *left, Ast *right) {
   case TOKEN_ASSIGNMENT: {
 
     if (left->tag == AST_APPLICATION &&
+        left->data.AST_APPLICATION.function->tag == AST_IDENTIFIER &&
+        left->data.AST_APPLICATION.len == 2 &&
         strcmp(left->data.AST_APPLICATION.function->data.AST_IDENTIFIER.value,
                "array_at") == 0) {
 
@@ -263,12 +265,8 @@ Ast *ast_binop(token_type op, Ast *left, Ast *right) {
       return app;
     }
 
-    Ast *b = Ast_new(AST_BINOP);
-    b->data.AST_BINOP.left = left;
-    b->data.AST_BINOP.right = right;
-    b->data.AST_BINOP.op = op;
-    ast_copy_loc(b, left);
-    return b;
+    function = ast_identifier((ObjString){DYNAMIC_SET, sizeof(DYNAMIC_SET) - 1});
+    break;
   }
   case TOKEN_PLUS: {
     function = ast_identifier((ObjString){"+", 1});

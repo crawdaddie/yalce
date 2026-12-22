@@ -1,0 +1,41 @@
+open std/Dynamics;
+open Patterns;
+
+let test = module () ->
+  let props = [("note", Dynamic 42), ("note", Dynamic 60.)];
+  let test_shadow = prop "note" 0 props == 42;
+  let test_missing = prop "absent" 8 props == 8;
+  let test_mismatch = prop "note" 1. props == 1.;
+
+  let sample = Dynamic "kick";
+  let ctx = PatternCtx 120. 0.5 0. [("sample", sample),];
+  let events = every [0.25, 0.25] |> with_ctx ctx
+    |> pbind "note" (pnext (iter [60, 62, 60]))
+    |> pbind "amp" (every [0.5, 0.5])
+    |> pbind "name" (pstep (every [0.5, 0.5]) (iter ["a", "b"]));
+  let check = fn note name ->
+    match events () with
+    | Some (ctx, _) ->
+         prop "sample" "" ctx.plist == "kick"
+      && prop "note" 0 ctx.plist == note
+      && prop "amp" 0. ctx.plist == 0.5
+      && prop "name" "" ctx.plist == name
+    | None -> false
+  ;;
+  let test_bind = check 60 "a" && check 62 "a" && check 60 "b";
+
+  # Advancing the stream must leave a retained event unchanged.
+  let test_retained = fn () ->
+    let notes = every [0.25,] |> bpm_ctx 120.
+      |> pbind "note" (pnext (iter [60, 62, 64]));
+    let first = notes ();
+    let second = notes ();
+    let third = notes ();
+    let note = fn event ->
+      match event with
+      | Some (ctx, _) -> prop "note" 0 ctx.plist
+      | None -> 0
+    ;;
+    note first == 60 && note second == 62 && note third == 64
+  ;;
+;

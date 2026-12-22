@@ -1,21 +1,20 @@
 #include "./audio_jit.h"
-#include "../engine/common.h"
-#include "../engine/ctx.h"
-#include "../engine/node.h"
 #include "../../lang/backend_llvm/lib_registry.h"
 #include "../../lang/config.h"
 #include "../../lang/types/builtins.h"
 #include "../../lang/types/inference.h"
 #include "../../lang/types/type_ser.h"
 #include "../../lang/ylc_datatypes.h"
+#include "../engine/common.h"
+#include "../engine/ctx.h"
+#include "../engine/node.h"
 #include "./osc_kernels.h"
 #include "mir/mir.h"
 #include "mir/mir_extension.h"
 #include "serde.h"
 
-#include <limits.h>
 #include <dlfcn.h>
-#include <sys/stat.h>
+#include <limits.h>
 #include <math.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -23,6 +22,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 /* ============================================================================
  * Audio JIT lowering pipeline
@@ -703,9 +703,9 @@ static MirValueId audio_mir_extern_ref(MirBuilder *builder, const char *name,
   return fn ? mir_fn_ref(builder, type, origin, fn) : MIR_NO_VALUE;
 }
 
-static void audio_set_callbacks(MirBuilder *builder, MirArena *arena, Ast *origin,
-                                MirValueId node, MirFunction *init_fn,
-                                MirFunction *block_fn) {
+static void audio_set_callbacks(MirBuilder *builder, MirArena *arena,
+                                Ast *origin, MirValueId node,
+                                MirFunction *init_fn, MirFunction *block_fn) {
   if (!builder || !arena || node == MIR_NO_VALUE || !init_fn || !block_fn) {
     return;
   }
@@ -713,8 +713,8 @@ static void audio_set_callbacks(MirBuilder *builder, MirArena *arena, Ast *origi
   Type *set_params[] = {&t_ptr, &t_ptr, &t_ptr};
   Type *set_type = audio_mir_fn_type(
       arena, set_params, sizeof(set_params) / sizeof(set_params[0]), &t_void);
-  MirValueId set_ref = audio_mir_extern_ref(
-      builder, "ylc_audio_set_callbacks", set_type, origin);
+  MirValueId set_ref = audio_mir_extern_ref(builder, "ylc_audio_set_callbacks",
+                                            set_type, origin);
   MirValueId init_ref = mir_fn_ref(builder, init_fn->type, origin, init_fn);
   MirValueId block_ref = mir_fn_ref(builder, block_fn->type, origin, block_fn);
   mir_call_value(builder, &t_void, origin, set_ref, set_type,
@@ -857,15 +857,15 @@ static MirFunction *audio_build_block_fn(MirAudioSynthBuildCtx *ctx) {
   if (!loop_type) {
     return NULL;
   }
-  MirValueId loop = audio_mir_extern_ref(&b, "ylc_audio_render_block",
-                                         loop_type, ctx->app);
+  MirValueId loop =
+      audio_mir_extern_ref(&b, "ylc_audio_render_block", loop_type, ctx->app);
   MirValueId args[count + 1];
   args[0] = mir_fn_ref(&b, frame->type, ctx->app, frame);
   for (size_t i = 0; i < count; i++) {
     args[i + 1] = block->params.items[i].value;
   }
-  if (mir_call_value(&b, &t_void, ctx->app, loop, loop_type, args,
-                     count + 1) == MIR_NO_VALUE) {
+  if (mir_call_value(&b, &t_void, ctx->app, loop, loop_type, args, count + 1) ==
+      MIR_NO_VALUE) {
     return NULL;
   }
   mir_builder_set_return(&b, mir_const_void(&b, &t_void, ctx->app));
@@ -3495,8 +3495,9 @@ static AudioValue audio_builtin_emit_array_env(const AudioBuiltin *builtin,
                                                Ast *origin, AudioValue *args,
                                                size_t argc);
 static AudioValue audio_builtin_emit_list_env(const AudioBuiltin *builtin,
-                                              AudioCompileCtx *audio, Ast *origin,
-                                              AudioValue *args, size_t argc);
+                                              AudioCompileCtx *audio,
+                                              Ast *origin, AudioValue *args,
+                                              size_t argc);
 static AudioValue audio_builtin_emit_adsr_array(const AudioBuiltin *builtin,
                                                 AudioCompileCtx *audio,
                                                 Ast *origin, AudioValue *args,
@@ -3609,7 +3610,8 @@ static const AudioBuiltin audio_builtins[] = {
      .state_size = sizeof(KsOscState),
      .state_align = __alignof__(KsOscState),
      .state_name = "ks_osc.state",
-     .lane_expand_mask = AUDIO_ARG_MASK(0) | AUDIO_ARG_MASK(1) | AUDIO_ARG_MASK(2),
+     .lane_expand_mask =
+         AUDIO_ARG_MASK(0) | AUDIO_ARG_MASK(1) | AUDIO_ARG_MASK(2),
      .arg_order = NULL,
      .kernel_argc = 3},
 
@@ -3784,10 +3786,13 @@ static const AudioBuiltin audio_builtins[] = {
      .kernel_argc = 0},
 
 #define BIQUAD(filter, argc)                                                   \
-  {.name = #filter "_tick", .source_argc = argc,                               \
+  {.name = #filter "_tick",                                                    \
+   .source_argc = argc,                                                        \
    .kernel_symbol = "ylc_audio_" #filter "_kernel",                            \
-   .emit = audio_builtin_emit_num_state, .state_size = sizeof(BiquadState),    \
-   .state_align = __alignof__(BiquadState), .state_name = #filter ".state",    \
+   .emit = audio_builtin_emit_num_state,                                       \
+   .state_size = sizeof(BiquadState),                                          \
+   .state_align = __alignof__(BiquadState),                                    \
+   .state_name = #filter ".state",                                             \
    .lane_expand_mask = AUDIO_ARG_MASK_ALL(argc)}
     BIQUAD(lpf, 3),
     BIQUAD(hpf, 3),
@@ -4263,11 +4268,10 @@ static const AudioBuiltin audio_builtins[] = {
      .state_size = sizeof(AdshrState),
      .state_align = __alignof__(AdshrState),
      .state_name = "adshr.state",
-     .lane_expand_mask = AUDIO_ARG_MASK(0) | AUDIO_ARG_MASK(1) |
-                         AUDIO_ARG_MASK(2) | AUDIO_ARG_MASK(3) |
-                         AUDIO_ARG_MASK(4) | AUDIO_ARG_MASK(5) |
-                         AUDIO_ARG_MASK(6) | AUDIO_ARG_MASK(7) |
-                         AUDIO_ARG_MASK(8),
+     .lane_expand_mask =
+         AUDIO_ARG_MASK(0) | AUDIO_ARG_MASK(1) | AUDIO_ARG_MASK(2) |
+         AUDIO_ARG_MASK(3) | AUDIO_ARG_MASK(4) | AUDIO_ARG_MASK(5) |
+         AUDIO_ARG_MASK(6) | AUDIO_ARG_MASK(7) | AUDIO_ARG_MASK(8),
      .arg_order = NULL,
      .kernel_argc = 0},
 
@@ -5939,8 +5943,7 @@ static AudioValue emit_sf_play(const AudioBuiltin *builtin,
       call_args[3 + control] = controls[control].values[lane];
     }
     call_args[kernel_argc - 1] =
-        mir_const_int(b, &t_int, origin,
-                      output_channels ? lane : SF_PLAY_MIX);
+        mir_const_int(b, &t_int, origin, output_channels ? lane : SF_PLAY_MIX);
     samples[lane] =
         mir_call_value(b, &t_num, origin, kernel, type, call_args, kernel_argc);
   }
@@ -6101,8 +6104,9 @@ static AudioValue audio_builtin_emit_array_env(const AudioBuiltin *builtin,
 }
 
 static AudioValue audio_builtin_emit_list_env(const AudioBuiltin *builtin,
-                                              AudioCompileCtx *audio, Ast *origin,
-                                              AudioValue *args, size_t argc) {
+                                              AudioCompileCtx *audio,
+                                              Ast *origin, AudioValue *args,
+                                              size_t argc) {
   if (!builtin || !audio || !origin || argc != 3 ||
       audio_mir_value_lane_count(args[0]) != 1) {
     return AUDIO_VALUE_NULL;
@@ -6119,18 +6123,19 @@ static AudioValue audio_builtin_emit_list_env(const AudioBuiltin *builtin,
   AudioMirKernelArgLanes controls[2];
   AudioValue control_values[] = {args[1], args[2]};
   int lanes = 0;
-  if (!audio_mir_normalize_num_kernel_args_masked(
-          audio, origin, control_values, controls, 2, control_mask, 0,
-          &lanes) || lanes <= 0) {
+  if (!audio_mir_normalize_num_kernel_args_masked(audio, origin, control_values,
+                                                  controls, 2, control_mask, 0,
+                                                  &lanes) ||
+      lanes <= 0) {
     return AUDIO_VALUE_NULL;
   }
 
   MirBuilder *b = audio->kernel_builder;
-  Type *params[] = {audio->ptr_char_type, &t_num, audio->ptr_char_type,
-                    &t_num, &t_num};
+  Type *params[] = {audio->ptr_char_type, &t_num, audio->ptr_char_type, &t_num,
+                    &t_num};
   Type *kernel_type = audio_mir_fn_type(audio->arena, params, 5, &t_num);
-  MirValueId kernel_fn = audio_mir_extern_ref(
-      b, builtin->kernel_symbol, kernel_type, origin);
+  MirValueId kernel_fn =
+      audio_mir_extern_ref(b, builtin->kernel_symbol, kernel_type, origin);
   if (kernel_fn == MIR_NO_VALUE) {
     return AUDIO_VALUE_NULL;
   }
@@ -6142,16 +6147,16 @@ static AudioValue audio_builtin_emit_list_env(const AudioBuiltin *builtin,
     return AUDIO_VALUE_NULL;
   }
 
-  MirValueId *samples = lanes > 1 ? audio_mir_alloc_lane_values(audio, lanes)
-                                  : NULL;
+  MirValueId *samples =
+      lanes > 1 ? audio_mir_alloc_lane_values(audio, lanes) : NULL;
   if (lanes > 1 && !samples) {
     return AUDIO_VALUE_NULL;
   }
   for (int lane = 0; lane < lanes; lane++) {
-    const char *slot_name = lanes > 1
-                                ? mir_arena_printf(audio->arena, "%s.%d",
-                                                   builtin->state_name, lane)
-                                : builtin->state_name;
+    const char *slot_name =
+        lanes > 1
+            ? mir_arena_printf(audio->arena, "%s.%d", builtin->state_name, lane)
+            : builtin->state_name;
     AudioStateSlot *slot = audio_mir_reserve_state_block(
         audio, builtin->state_size, builtin->state_align, slot_name);
     if (!slot) {
@@ -6162,8 +6167,8 @@ static AudioValue audio_builtin_emit_list_env(const AudioBuiltin *builtin,
     MirValueId call_args[] = {state, audio->spf_param, list,
                               controls[0].values[lane],
                               controls[1].values[lane]};
-    MirValueId sample = mir_call_value(b, &t_num, origin, kernel_fn,
-                                       kernel_type, call_args, 5);
+    MirValueId sample =
+        mir_call_value(b, &t_num, origin, kernel_fn, kernel_type, call_args, 5);
     if (sample == MIR_NO_VALUE) {
       return AUDIO_VALUE_NULL;
     }
@@ -8222,8 +8227,8 @@ static MirValueId audio_mir_read_frame_input_lane(AudioCompileCtx *audio,
 
 /* Emits the body of the synth's `frame_fn` -- the engine `frame_perform`
    entry, also used inside the block loop. It:
-     - reads each input child node's current sample (`ylc_read_inlet_node_lane_i32`)
-       for this frame,
+     - reads each input child node's current sample
+   (`ylc_read_inlet_node_lane_i32`) for this frame,
      - calls the synth `kernel_fn` with `[node, state, frame, spf, <inputs>]`,
      - writes the resulting sample(s) to the node's output buffer
        (`ylc_get_output_buf`), scattering multi-lane (tuple) results to
@@ -8340,13 +8345,12 @@ static void audio_mir_emit_frame_adapter(AudioCompileCtx *audio) {
   mir_builder_set_return(b, mir_const_void(b, &t_void, audio->app));
 }
 
-static void audio_mir_emit_bind_buf(MirBuilder *b, Ast *origin,
-                                    MirValueId node, int param,
-                                    int state_offset, Type *buffer_type,
-                                    MirValueId buffer) {
+static void audio_mir_emit_bind_buf(MirBuilder *b, Ast *origin, MirValueId node,
+                                    int param, int state_offset,
+                                    Type *buffer_type, MirValueId buffer) {
   Type *params[] = {&t_ptr, &t_int, &t_int, buffer_type};
-  Type *type = audio_mir_fn_type(
-      b->fn->arena, params, sizeof(params) / sizeof(params[0]), &t_void);
+  Type *type = audio_mir_fn_type(b->fn->arena, params,
+                                 sizeof(params) / sizeof(params[0]), &t_void);
   MirValueId fn = audio_mir_extern_ref(b, "bind_buf", type, origin);
   MirValueId args[] = {
       node,
@@ -8416,8 +8420,8 @@ static void audio_mir_emit_constructor(AudioCompileCtx *audio) {
       AudioParam *plan = &audio->bundle->params[i];
       if (plan->kind == AUDIO_PARAM_BUFFER) {
         audio_mir_emit_bind_buf(b, audio->app, node, (int)i,
-                               (int)plan->state_offset, param->type,
-                               param->value);
+                                (int)plan->state_offset, param->type,
+                                param->value);
         continue;
       }
       MirValueId input_node =
@@ -8690,8 +8694,8 @@ audio_mir_call_synth_outside_context(MirBuilder *builder, Ast *app, MirCtx *ctx,
       AudioParam *plan = &synth->params[i];
       if (plan->kind == AUDIO_PARAM_BUFFER) {
         audio_mir_emit_bind_buf(builder, app, node, (int)i,
-                               (int)plan->state_offset,
-                               arg_type ? arg_type : arg_ast->type, args[i]);
+                                (int)plan->state_offset,
+                                arg_type ? arg_type : arg_ast->type, args[i]);
         continue;
       }
       MirValueId input = audio_mir_value_as_node(builder, app, args[i],
@@ -8751,7 +8755,8 @@ static MirValueId audio_mir_nested_synth_state(AudioCompileCtx *audio,
 
 /* Pass stereo inputs together; broadcast a mono value across their channels. */
 static MirValueId audio_mir_synth_arg(AudioCompileCtx *audio, Ast *origin,
-                                     AudioValue value, int lane, Type *formal) {
+                                      AudioValue value, int lane,
+                                      Type *formal) {
   if (!audio_mir_is_tuple_type(formal)) {
     return audio_mir_lane_as_formal(audio, origin, value, lane, formal);
   }
@@ -8768,8 +8773,8 @@ static MirValueId audio_mir_synth_arg(AudioCompileCtx *audio, Ast *origin,
 
   MirValueIdVec values = {0};
   for (int i = 0; i < channels; i++) {
-    MirValueId sample = audio_mir_lane_as_formal(
-        audio, origin, value, i, formal->data.T_CONS.args[i]);
+    MirValueId sample = audio_mir_lane_as_formal(audio, origin, value, i,
+                                                 formal->data.T_CONS.args[i]);
     if (sample == MIR_NO_VALUE) {
       return MIR_NO_VALUE;
     }
@@ -8932,7 +8937,7 @@ audio_mir_apply_audio_synth(AudioCompileCtx *audio, Ast *origin,
           }
         }
         return audio_mir_multi_value(audio, origin, result_type, values,
-                                      channels);
+                                     channels);
       }
       return audio_mir_wrap_mir_value(audio, origin, result_type, sample);
     }
@@ -9940,7 +9945,8 @@ void ylc_audio_jit_register_current_program(const char *osc_bitcode_path) {
   }
 
   // Decoded modules have no source environment; names bind through this table.
-  for (size_t i = 0; i < sizeof(audio_builtins) / sizeof(*audio_builtins); i++) {
+  for (size_t i = 0; i < sizeof(audio_builtins) / sizeof(*audio_builtins);
+       i++) {
     TypeEnv tenv = {.name = audio_builtins[i].name};
     audio_mir_register_node_builtin(&tenv);
   }
@@ -9982,7 +9988,8 @@ static void ylc_audio_jit_register_program(MirProgram *program, MirCtx *ctx) {
   ylc_mir_ctx = saved_ctx;
 }
 
-// The descriptor carries layouts and code references, never process state or ASTs.
+// The descriptor carries layouts and code references, never process state or
+// ASTs.
 enum {
   AUDIO_CODEC_VERSION = 2,
   AUDIO_CODEC_HEADER = 4,
@@ -10000,20 +10007,21 @@ static bool audio_cache_pack(const MirSymbol *symbol, MirArena *arena,
   const MirAudioSynthSymbol *s = symbol->as.custom.data;
   if (!s || s->scope != AUDIO_SYNTH_EXPORTED || s->capture_count ||
       s->num_inputs < 0 || s->num_inputs > AUDIO_CODEC_MAX_PARAMS ||
-      s->metadata.count != s->num_inputs || !s->name ||
-      !s->ctor_fn || !s->init_fn || !s->kernel_fn || !s->frame_fn || !s->block_fn) {
+      s->metadata.count != s->num_inputs || !s->name || !s->ctor_fn ||
+      !s->init_fn || !s->kernel_fn || !s->frame_fn || !s->block_fn) {
     return false;
   }
-  *out = (MirExtPayload){
-      .word_count = AUDIO_CODEC_HEADER + AUDIO_CODEC_PARAM_WORDS * s->num_inputs,
-      .string_count = 1 + s->num_inputs,
-      .function_count = AUDIO_BUNDLE_FUNCTIONS};
+  *out = (MirExtPayload){.word_count = AUDIO_CODEC_HEADER +
+                                       AUDIO_CODEC_PARAM_WORDS * s->num_inputs,
+                         .string_count = 1 + s->num_inputs,
+                         .function_count = AUDIO_BUNDLE_FUNCTIONS};
   out->words = mir_arena_alloc(arena, out->word_count * sizeof(*out->words),
                                __alignof__(uint32_t));
-  out->strings = mir_arena_alloc(arena, out->string_count * sizeof(*out->strings),
-                                 __alignof__(char *));
-  out->functions = mir_arena_alloc(arena, out->function_count * sizeof(*out->functions),
-                                   __alignof__(MirFunction *));
+  out->strings = mir_arena_alloc(
+      arena, out->string_count * sizeof(*out->strings), __alignof__(char *));
+  out->functions =
+      mir_arena_alloc(arena, out->function_count * sizeof(*out->functions),
+                      __alignof__(MirFunction *));
   if (!out->words || !out->strings || !out->functions) {
     return false;
   }
@@ -10111,8 +10119,8 @@ static bool audio_cache_unpack(const MirExtPayload *in, MirArena *arena,
     return false;
   }
   MirAudioSynthSymbol *s = mir_arena_alloc(arena, sizeof(*s), __alignof__(*s));
-  AudioParam *params = mir_arena_alloc(arena, (count ? count : 1) * sizeof(*params),
-                                      __alignof__(*params));
+  AudioParam *params = mir_arena_alloc(
+      arena, (count ? count : 1) * sizeof(*params), __alignof__(*params));
   if (!s || !params) {
     return false;
   }
@@ -10128,21 +10136,28 @@ static bool audio_cache_unpack(const MirExtPayload *in, MirArena *arena,
          (bytes - offset < sizeof(void *) || offset % __alignof__(void *)))) {
       return false;
     }
-    params[i] = (AudioParam){.kind = kind, .input_index = (int)index,
-                             .state_offset = offset};
+    params[i] = (AudioParam){
+        .kind = kind, .input_index = (int)index, .state_offset = offset};
   }
   if (next_signal != signals) {
     return false;
   }
-  *s = (MirAudioSynthSymbol){
-      .name = in->strings[0], .scope = AUDIO_SYNTH_EXPORTED,
-      .metadata = {.id = next_synth_metadata_id++,
-                   .param_names = in->strings + 1, .count = count},
-      .num_inputs = count, .signal_count = signals, .output_lanes = lanes,
-      .params = params, .param_names = in->strings + 1, .state_bytes = bytes,
-      .ctor_fn = in->functions[0], .init_fn = in->functions[1],
-      .kernel_fn = in->functions[2], .frame_fn = in->functions[3],
-      .block_fn = in->functions[4]};
+  *s = (MirAudioSynthSymbol){.name = in->strings[0],
+                             .scope = AUDIO_SYNTH_EXPORTED,
+                             .metadata = {.id = next_synth_metadata_id++,
+                                          .param_names = in->strings + 1,
+                                          .count = count},
+                             .num_inputs = count,
+                             .signal_count = signals,
+                             .output_lanes = lanes,
+                             .params = params,
+                             .param_names = in->strings + 1,
+                             .state_bytes = bytes,
+                             .ctor_fn = in->functions[0],
+                             .init_fn = in->functions[1],
+                             .kernel_fn = in->functions[2],
+                             .frame_fn = in->functions[3],
+                             .block_fn = in->functions[4]};
   symbol->kind = MIR_SYMBOL_CUSTOM;
   symbol->as.custom.handler = MirAudioSynthSymbolHandler;
   symbol->as.custom.data = s;
@@ -10168,12 +10183,15 @@ typedef struct {
 static AudioCacheImage audio_cache_images[2];
 
 static bool audio_cache_ready(void) {
-  for (size_t i = 0; i < sizeof(audio_cache_images) / sizeof(*audio_cache_images); i++) {
+  for (size_t i = 0;
+       i < sizeof(audio_cache_images) / sizeof(*audio_cache_images); i++) {
     AudioCacheImage *image = &audio_cache_images[i];
     struct stat current;
     if (!image->path || stat(image->path, &current) ||
-        current.st_dev != image->loaded.st_dev || current.st_ino != image->loaded.st_ino ||
-        current.st_size != image->loaded.st_size || current.st_ctime != image->loaded.st_ctime) {
+        current.st_dev != image->loaded.st_dev ||
+        current.st_ino != image->loaded.st_ino ||
+        current.st_size != image->loaded.st_size ||
+        current.st_ctime != image->loaded.st_ctime) {
       return false;
     }
 #ifdef __APPLE__
@@ -10190,7 +10208,8 @@ static bool audio_cache_ready(void) {
 }
 
 static void audio_cache_record(void) {
-  const void *addresses[] = {(const void *)audio_cache_pack, (const void *)get_audio_ctx};
+  const void *addresses[] = {(const void *)audio_cache_pack,
+                             (const void *)get_audio_ctx};
   for (size_t i = 0; i < sizeof(addresses) / sizeof(*addresses); i++) {
     Dl_info info;
     if (dladdr(addresses[i], &info) && info.dli_fname) {
@@ -10202,12 +10221,13 @@ static void audio_cache_record(void) {
   }
 }
 
-// Audio owns its supported layout and every resource that affects generated code.
+// Audio owns its supported layout and every resource that affects generated
+// code.
 static const char *const *audio_cache_resources(const char *library,
                                                 size_t *count) {
-  static const char *const paths[] = {
-      "libs/audio_jit/libaudio_jit.so", "libs/engine/build/libyalce_synth.so",
-      "libs/audio_jit/build/osc_kernels.bc"};
+  static const char *const paths[] = {"libs/audio_jit/libaudio_jit.so",
+                                      "libs/engine/build/libyalce_synth.so",
+                                      "libs/audio_jit/build/osc_kernels.bc"};
   char *expected = realpath(paths[0], NULL);
   bool matches = expected && !strcmp(library, expected);
   free(expected);
@@ -10219,9 +10239,13 @@ static const char *const *audio_cache_resources(const char *library,
 }
 
 static const MirExtProvider audio_cache_provider = {
-    .name = "audio_jit", .version = AUDIO_CODEC_VERSION, .ready = audio_cache_ready,
-    .pack = audio_cache_pack, .unpack = audio_cache_unpack,
-    .builtin = audio_cache_builtin, .resources = audio_cache_resources};
+    .name = "audio_jit",
+    .version = AUDIO_CODEC_VERSION,
+    .ready = audio_cache_ready,
+    .pack = audio_cache_pack,
+    .unpack = audio_cache_unpack,
+    .builtin = audio_cache_builtin,
+    .resources = audio_cache_resources};
 
 __attribute__((constructor)) static void ylc_audio_jit_init(void) {
   audio_cache_record();

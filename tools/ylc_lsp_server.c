@@ -829,6 +829,7 @@ static node_match find_smallest_node_in_subtree(Ast *node,
   case AST_LIST:
   case AST_ARRAY:
   case AST_TUPLE:
+  case AST_FN_SIGNATURE:
   case AST_FMT_STRING:
     candidate =
         visit_ast_array(node->data.AST_LIST.items, node->data.AST_LIST.len,
@@ -896,6 +897,21 @@ static node_match find_smallest_node_in_subtree(Ast *node,
   return best;
 }
 
+// Each pipe appends its left side as the call's last argument.
+static Ast *stmt_start(Ast *stmt) {
+  while (stmt->tag == AST_APPLICATION && stmt->data.AST_APPLICATION.len) {
+    const struct AST_APPLICATION *call = &stmt->data.AST_APPLICATION;
+    Ast *input = &call->args[call->len - 1];
+    if (!input->loc_info ||
+        input->loc_info->absolute_offset >= stmt->loc_info->absolute_offset) {
+      break;
+    }
+    stmt = input;
+  }
+
+  return stmt;
+}
+
 static bool stmt_range(Ast *stmt, Ast *next_stmt, const char *src,
                        source_range *out_range) {
   long long end_offset = 0;
@@ -904,12 +920,13 @@ static bool stmt_range(Ast *stmt, Ast *next_stmt, const char *src,
     return false;
   }
 
+  stmt = stmt_start(stmt);
   out_range->start_offset = stmt->loc_info->absolute_offset;
   out_range->start_line = stmt->loc_info->line;
   out_range->start_col = stmt->loc_info->col;
 
   if (next_stmt && next_stmt->loc_info) {
-    end_offset = next_stmt->loc_info->absolute_offset;
+    end_offset = stmt_start(next_stmt)->loc_info->absolute_offset;
   } else {
     end_offset = (long long)strlen(src);
   }
@@ -1641,6 +1658,14 @@ static bool resolve_lambda_definition(definition_search *search,
     return false;
   }
 
+  // Parameter types refer to the enclosing scope.
+  for (AstList *type = lambda->data.AST_LAMBDA.type_annotations; type;
+       type = type->next) {
+    if (resolve_expr_definition(search, env, type->ast)) {
+      return true;
+    }
+  }
+
   for (AstList *param = lambda->data.AST_LAMBDA.params; param;
        param = param->next) {
     if (definition_target_in_pattern(search, param->ast)) {
@@ -1705,7 +1730,7 @@ static bool resolve_let_definition(definition_search *search,
   }
 
   if (binding && binding->tag == AST_IDENTIFIER && expr &&
-      expr->tag == AST_LAMBDA) {
+      (node->tag == AST_TYPE_DECL || expr->tag == AST_LAMBDA)) {
     expr_env = definition_push_binding(search, env, identifier_name(binding),
                                        node, expr);
   }
@@ -1806,6 +1831,7 @@ static bool resolve_expr_definition(definition_search *search,
   case AST_TUPLE:
   case AST_LIST:
   case AST_ARRAY:
+  case AST_FN_SIGNATURE:
   case AST_FMT_STRING:
     for (size_t i = 0; i < node->data.AST_LIST.len; i++) {
       if (resolve_expr_definition(search, env, node->data.AST_LIST.items + i)) {
