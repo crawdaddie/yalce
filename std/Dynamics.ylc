@@ -1,0 +1,104 @@
+# A mutable cell whose payload type is fixed at creation.
+type DynamicRef;
+
+let __dynamic_box = extern fn T -> DynamicRef;
+let __dynamic_rebox = extern fn DynamicRef -> T -> DynamicRef;
+let __dynamic_read = extern fn DynamicRef -> Option of T;
+let __dynamic_write = extern fn DynamicRef -> T -> Bool;
+
+# Preserve the payload type at runtime so mixed collections can share one type.
+let Dynamic = fn value -> __dynamic_box value;;
+let from_dynamic = fn ref -> __dynamic_read ref;;
+
+# A mismatched write leaves every alias unchanged.
+let dynamic_set = fn ref value -> __dynamic_write ref value;;
+
+let read_or = fn ref fallback ->
+  match from_dynamic ref with
+  | Some value -> value
+  | None -> fallback
+;;
+
+# Keep one candidate per stream. Perceus protects boxes retained by callers.
+let rebox_from = fn values: (Coroutine of T) previous ->
+  match values () with
+  | Some value -> (
+    let candidate = match previous with
+      | Some ref -> ref
+      | None -> Dynamic value
+    ;
+    let box = __dynamic_rebox candidate value;
+    yield box;
+    yield rebox_from values (Some box);
+    ()
+  )
+  | None -> ()
+;;
+
+let dynamic_values = fn values -> rebox_from values None;;
+
+let test = module () ->
+  let values = [Dynamic 42, Dynamic "snare", Dynamic 0.5];
+  let test_mixed_list = match values with
+    | count::name::gain::[] ->
+         read_or count 0 == 42
+      && read_or name "" == "snare"
+      && read_or gain 0. == 0.5
+    | _ -> false
+  ;
+
+  let ref = Dynamic 1;
+  let alias = ref;
+  let test_write = ref := 42;
+  let test_alias = read_or alias 0 == 42;
+  let accepted = alias := 0.5;
+  let test_wrong_write = accepted == false && read_or ref 0 == 42;
+  let test_wrong_read = read_or ref "missing" == "missing";
+
+  let env = Dynamic (attack: 0.1, release: 0.5);
+  let params = read_or env (attack: 0., release: 0.);
+  let test_record = params.attack == 0.1 && params.release == 0.5;
+  let other = read_or env (a: 1., b: 2.);
+  let test_field_names = other.b == 2.;
+
+  # Replacing a managed value must keep earlier reads alive.
+  let test_array = fn () ->
+    let r = Dynamic [|1, 2|];
+    let prev = read_or r [|0|];
+    let updated = r := [|3, 4|];
+    let rejected = r := [|3., 4.|];
+    let current = read_or r [|0|];
+    updated && rejected == false && prev[0] == 1 && current[0] == 3
+  ;;
+
+  let test_rebox_shared = fn () ->
+    let first = Dynamic 1;
+    let second = __dynamic_rebox first 2;
+    let changed = second := 3;
+    changed && read_or first 0 == 1 && read_or second 0 == 3
+  ;;
+
+  let test_rebox_type = fn () ->
+    let box = __dynamic_rebox (Dynamic 1) "hat";
+    read_or box "" == "hat" && read_or box 0 == 0
+  ;;
+
+  let test_rebox_array = fn () ->
+    let box = Dynamic [|1, 2|];
+    let saved = read_or box [|0|];
+    let next = __dynamic_rebox box [|3, 4|];
+    saved == [|1, 2|] && read_or next [|0|] == [|3, 4|]
+  ;;
+
+  let nested = Dynamic (Dynamic 3);
+  let test_nested = read_or (read_or nested (Dynamic 0)) 0 == 3;
+
+  let list = Dynamic [1, 2];
+  let test_list = match read_or list [0,] with
+    | a::b::[] -> a == 1 && b == 2
+    | _ -> false
+  ;
+
+  let refs = array_fill_zeroes 1 (Dynamic 1);
+  let test_empty = read_or (refs[0]) 7 == 7;
+;
