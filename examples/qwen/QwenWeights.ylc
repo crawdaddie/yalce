@@ -1,0 +1,168 @@
+open QwenAttention;
+open QwenMlp;
+
+type DecoderWeights = (
+  norm: Uint64, qkv: QkvLayers, o: Projection, post: Uint64,
+  mlp: MlpLayers, down: Projection
+);
+let as_decoder = fn value: (DecoderWeights) -> value;;
+
+type DecoderPart =
+| InputNorm
+| Qkv
+| AttentionOutput
+| PostNorm
+| MlpIn
+| Down
+;
+
+type DecoderResource =
+| NormWeight of Uint64
+| QkvWeight of QkvLayers
+| MlpWeight of MlpLayers
+| ProjectWeight of Projection
+;
+
+type DecoderBuild = (
+  model: QwenModel, prefix: String, hidden: Int,
+  weights: List of (DecoderPart, DecoderResource)
+);
+let as_build = fn value: (DecoderBuild) -> value;;
+
+let free_qkv_layers = fn layers: (QkvLayers) ->
+  match layers with
+  | PackedQkv layer -> Linear.free layer
+  | SplitQkv (q, k, v) -> (
+    let _ = Linear.free v;
+    let _ = Linear.free k;
+    Linear.free q
+  )
+;;
+
+let free_mlp_layers = fn layers: (MlpLayers) ->
+  match layers with
+  | PackedMlp layer -> Linear.free layer
+  | SplitMlp (gate, up) -> (
+    let _ = Linear.free up;
+    Linear.free gate
+  )
+;;
+
+# Own partial weights until a complete decoder can take ownership.
+let DecoderLoad = module () ->
+  let intermediate = 4864;
+
+  # Packed projections trade three applies for one; false restores separate loads.
+  let fused = true;
+  let fused_mlp = true;
+
+  let start = fn model index hidden ->
+    let prefix = string_add "model.layers."
+    (string_add (int64_str (int64_from_int index)) ".");
+    Some (as_build (model, prefix, hidden, []))
+  ;;
+
+  let discard = fn weights ->
+    match weights with
+    | [] -> ()
+    | (_, resource) :: rest -> (
+      let _ = match resource with
+      | NormWeight buffer -> Gpu.free buffer
+      | QkvWeight layers -> free_qkv_layers layers
+      | MlpWeight layers -> free_mlp_layers layers
+      | ProjectWeight layer -> Linear.free layer;
+      discard rest
+    )
+  ;;
+
+  # Pack Q/K/V weights and biases into row-aligned buffers, validating each
+  # tensor before upload; a later failure releases everything uploaded.
+  let load_qkv_group = fn model prefix hidden ->
+    let kv = Cache.kv_width;
+    let outputs = hidden + 2 * kv;
+    let row_bytes = hidden * Gpu.bf16_bytes;
+    (Gpu.alloc (outputs * row_bytes), Gpu.free)
+    >>! (fn weight ->
+      Gpu.weight_into model (string_add prefix "self_attn.q_proj.weight") (hidden * hidden) 0 weight
+      >>= (fn done -> Gpu.weight_into model (string_add prefix "self_attn.k_proj.weight") (hidden * kv) (hidden * row_bytes) weight)
+      >>= (fn done -> Gpu.weight_into model (string_add prefix "self_attn.v_proj.weight") (hidden * kv) ((hidden + kv) * row_bytes) weight)
+      >>= (fn done ->
+        (Gpu.alloc (outputs * Gpu.bf16_bytes), Gpu.free)
+        >>! (fn bias ->
+          Gpu.weight_into model (string_add prefix "self_attn.q_proj.bias") hidden 0 bias
+          >>= (fn done -> Gpu.weight_into model (string_add prefix "self_attn.k_proj.bias") kv (hidden * Gpu.bf16_bytes) bias)
+          >>= (fn done -> Gpu.weight_into model (string_add prefix "self_attn.v_proj.bias") kv ((hidden + kv) * Gpu.bf16_bytes) bias)
+          <&> (fn done -> as_projection (weight, bias, hidden, outputs))
+        )
+      )
+    )
+  ;;
+
+  # Gate and up share one weight buffer; neither has a bias.
+  let load_mlp_group = fn model prefix hidden ->
+    let outputs = 2 * intermediate;
+    let row_bytes = hidden * Gpu.bf16_bytes;
+    (Gpu.alloc (outputs * row_bytes), Gpu.free) >>! (fn weight ->
+      Gpu.weight_into model (string_add prefix "mlp.gate_proj.weight") (intermediate * hidden) 0 weight
+      >>= (fn done -> Gpu.weight_into model (string_add prefix "mlp.up_proj.weight") (intermediate * hidden) (intermediate * row_bytes) weight)
+      <&> (fn done -> as_projection (weight, int64_from_int 0, hidden, outputs))
+    )
+  ;;
+
+  let acquire = fn part state: (DecoderBuild) ->
+    let model = state.model;
+    let prefix = state.prefix;
+    let hidden = state.hidden;
+    match part with
+    | InputNorm -> Gpu.weight model (string_add prefix "input_layernorm.weight") hidden <&> NormWeight
+    | Qkv -> (
+      if fused then
+        load_qkv_group model prefix hidden <&> (fn layer -> QkvWeight (PackedQkv layer))
+      else (
+        (Linear.load model (string_add prefix "self_attn.q_proj") hidden hidden, Linear.free)
+        >>! (fn q ->
+          (Linear.load model (string_add prefix "self_attn.k_proj") hidden Cache.kv_width, Linear.free)
+          >>! (fn k ->
+            Linear.load model (string_add prefix "self_attn.v_proj") hidden Cache.kv_width
+            <&> (fn v -> QkvWeight (SplitQkv (q, k, v)))
+          )
+        )
+      )
+    )
+    | AttentionOutput -> Linear.load_unbiased model (string_add prefix "self_attn.o_proj") hidden hidden <&> ProjectWeight
+    | PostNorm -> Gpu.weight model (string_add prefix "post_attention_layernorm.weight") hidden <&> NormWeight
+    | MlpIn -> (
+      if fused_mlp then
+        load_mlp_group model prefix hidden <&> (fn layer -> MlpWeight (PackedMlp layer))
+      else (
+        (Linear.load_unbiased model (string_add prefix "mlp.gate_proj") hidden intermediate, Linear.free)
+        >>! (fn gate ->
+          Linear.load_unbiased model (string_add prefix "mlp.up_proj") hidden intermediate
+          <&> (fn up -> MlpWeight (SplitMlp (gate, up)))
+        )
+      )
+    )
+    | Down -> Linear.load_unbiased model (string_add prefix "mlp.down_proj") intermediate hidden <&> ProjectWeight
+  ;;
+
+  # Short-circuit later loads and unwind earlier weights in reverse order.
+  let step = fn part build ->
+    build >>= (fn state: (DecoderBuild) ->
+      match acquire part state with
+      | None -> (discard state.weights; None)
+      | Some weight -> Some (as_build
+        (state.model, state.prefix, state.hidden, (part, weight) :: state.weights))
+    )
+  ;;
+
+  let finish = fn build ->
+    build >>= (fn state: (DecoderBuild) ->
+      match state.weights with
+      | (Down, ProjectWeight down) :: (MlpIn, MlpWeight mlp)
+      :: (PostNorm, NormWeight post) :: (AttentionOutput, ProjectWeight o)
+      :: (Qkv, QkvWeight qkv) :: (InputNorm, NormWeight norm) :: [] ->
+      Some (as_decoder (norm, qkv, o, post, mlp, down))
+      | _ -> (discard state.weights; None)
+    )
+  ;;
+;

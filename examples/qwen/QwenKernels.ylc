@@ -1,0 +1,161 @@
+# NVRTC compilation of examples/qwen/instruct_kernels.cu with a PTX cache.
+
+open QwenModel;
+
+let ptr_is_null = fn pointer ->
+  let bytes = 8;
+  let actual = [| pointer |];
+  let null = [| Ptr 0 |];
+  memcmp (cstr actual) (cstr null) (int64_from_int bytes) == 0
+;;
+
+let read_text = fn path ->
+  let file = fopen (cstr path) (cstr "rb");
+  if ptr_is_null file then ""
+  else (
+    let _ = fseek file 0 2;
+    let size = ftell file;
+    let _ = fseek file 0 0;
+    let text = array_fill_zeroes (size + 1) (char_of_int 0);
+    let _ = fread (cstr text) (int64_from_int 1) (int64_from_int size) file;
+    let _ = fclose file;
+    text
+  )
+;;
+
+let _ = dlopen "/lib/libcuda.so.1";
+let cuModuleLoadData = extern fn Ptr -> Ptr -> Int;
+let cuModuleGetFunction = extern fn Ptr -> Ptr -> Ptr -> Int;
+
+let Kernels = module () ->
+  let _ = dlopen "/opt/cuda/lib64/libnvrtc.so.13";
+  let nvrtcCreateProgram = extern fn Ptr -> Ptr -> Ptr -> Int -> Ptr -> Ptr -> Int;
+  let nvrtcCompileProgram = extern fn Ptr -> Int -> Ptr -> Int;
+  let nvrtcGetProgramLogSize = extern fn Ptr -> Ptr -> Int;
+  let nvrtcGetProgramLog = extern fn Ptr -> Ptr -> Int;
+  let nvrtcGetPTXSize = extern fn Ptr -> Ptr -> Int;
+  let nvrtcGetPTX = extern fn Ptr -> Ptr -> Int;
+  let nvrtcDestroyProgram = extern fn Ptr -> Int;
+  let int64_to_int = extern fn Uint64 -> Int;
+
+  let nvrtc_success = 0;
+  let cuda_success = 0;
+
+  let checked = fn label status success ->
+    if status == success then true
+    else (print `{label}: status {status}\n`; false)
+  ;;
+
+  let create_program = fn name: (String) src: (String) ->
+    let output = [| Ptr 0 |];
+    let status = nvrtcCreateProgram (cstr output) (cstr src) (cstr name)
+    0 (Ptr 0) (Ptr 0);
+    if checked "create program" status nvrtc_success then Some (output[0])
+    else None
+  ;;
+
+  let print_log = fn program ->
+    let size = [| int64_from_int 0 |];
+    if checked "log size" (nvrtcGetProgramLogSize program (cstr size)) nvrtc_success then (
+      let log = array_fill_zeroes (int64_to_int (size[0])) (char_of_int 0);
+      if checked "read log" (nvrtcGetProgramLog program (cstr log)) nvrtc_success
+      then print log else ()
+    ) else ()
+  ;;
+
+  let compile_program = fn program ->
+    let options = [| cstr "--gpu-architecture=compute_120",
+      cstr "--include-path=/opt/cuda/include" |];
+    let status = nvrtcCompileProgram program (array_size options) (cstr options);
+    if checked "compile program" status nvrtc_success then Some program
+    else (print_log program; None)
+  ;;
+
+  let as_text = fn value: (String) -> value;;
+
+  let read_ptx = fn program ->
+    let size = [| int64_from_int 0 |];
+    if checked "PTX size" (nvrtcGetPTXSize program (cstr size)) nvrtc_success then (
+      let ptx = array_fill_zeroes (int64_to_int (size[0])) (char_of_int 0);
+      if checked "read PTX" (nvrtcGetPTX program (cstr ptx)) nvrtc_success
+      then Some (as_text ptx) else None
+    ) else None
+  ;;
+
+  let system = extern fn Ptr -> Int;
+
+  let hash = fn src multiplier ->
+    let value = [| 7 |];
+    let length = strlen (cstr src);
+    for index = 0 .. length in (
+      value[0] := (value[0] * multiplier + char_to_int (src[index])) % 65521;
+      ()
+    );
+    value[0]
+  ;;
+
+  let cache_path = fn src ->
+    let first = hash src 131;
+    let second = hash src 137;
+    let key = string_add (int64_str (int64_from_int first))
+      (string_add "-" (int64_str (int64_from_int second)));
+    let path = string_add "build/qwen/kernels/" (string_add key ".ptx");
+    path
+  ;;
+
+  let load_cached = fn src ->
+    let path = cache_path src;
+    let ptx = read_text path;
+    if strlen (cstr ptx) <= 0 then None
+    else (
+      let handle = [| Ptr 0 |];
+      if checked "load cached module" (cuModuleLoadData (cstr handle) (cstr ptx)) cuda_success then
+        Some (handle[0])
+      else None
+    )
+  ;;
+
+  let save_cached = fn src ptx ->
+    let _ = system (cstr "mkdir -p build/qwen/kernels");
+    let path = cache_path src;
+    let file = fopen (cstr path) (cstr "wb");
+    if ptr_is_null file then ()
+    else (
+      let count = strlen (cstr ptx);
+      let _ = fwrite (cstr ptx) (int64_from_int 1) (int64_from_int count) file;
+      let _ = fputc 0 file;
+      let _ = fclose file;
+      ()
+    )
+  ;;
+
+  let compile_module = fn name src ->
+    match load_cached src with
+    | Some handle -> Some handle
+    | None -> (
+      create_program name src >>= (fn program ->
+        let loaded = compile_program program >>= read_ptx >>= (fn ptx ->
+          let handle = [| Ptr 0 |];
+          if checked "load module" (cuModuleLoadData (cstr handle) (cstr ptx)) cuda_success then (
+            save_cached src ptx;
+            Some (handle[0])
+          ) else None
+        );
+        let owned = [| program |];
+        let status = nvrtcDestroyProgram (cstr owned);
+        let _ = checked "destroy program" status nvrtc_success;
+        loaded
+      )
+    )
+  ;;
+
+  let find_function = fn handle name ->
+    let function = [| Ptr 0 |];
+    let status = cuModuleGetFunction (cstr function) handle (cstr name);
+    if checked "find function" status cuda_success then Some (function[0])
+    else None
+  ;;
+
+;
+
+let layer_source = read_text "examples/qwen/instruct_kernels.cu";

@@ -8,7 +8,7 @@
 // Every scalar is little endian; graph references precede inline definitions.
 enum {
   CODEC_MAGIC = 0x52494d59,
-  CODEC_VERSION = 3,
+  CODEC_VERSION = 4,
   CODEC_MAX_BYTES = 64 * 1024 * 1024,
   CODEC_MAX_ITEMS = 100000,
   CODEC_MAX_DEPTH = 1024,
@@ -780,7 +780,7 @@ static void instr_fields(Codec *c, MirInstr *v) {
     break;
   case MIR_OP: {
     MirOp *o = &v->data.op;
-    TAG(c, o->kind, MIR_OP_KIND_DYNAMIC_REBOX);
+    TAG(c, o->kind, MIR_OP_KIND_STRING_ADD);
     TAG(c, o->argc, 3);
     for (unsigned i = 0; i < o->argc; i++) {
       U32(c, o->operands[i]);

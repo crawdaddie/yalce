@@ -1,0 +1,37 @@
+open QwenGeneration;
+
+let instruct_snapshot = "/home/adam/.cache/huggingface/hub/models--Qwen--Qwen2.5-0.5B-Instruct/snapshots/7ae557604adf67be50417f59c2c2f167def9a775";
+let eos_token_id = 151645;
+let model_path = `{instruct_snapshot}/model.safetensors`;
+
+let m = load_model model_path |> as_qwen;
+
+let upload_embedding = fn model: (QwenModel) ->
+  let bytes = model.embedding.count * model.embedding.stride;
+  Gpu.buffer bytes (fn output ->
+    Gpu.upload output model.embedding.data bytes <&> (fn done -> output)
+  )
+;;
+
+let embedding_device = upload_embedding m;
+let kernel = Gpu.compile "gather_embedding";
+
+let tokenizer = Tokenizers.load (string_add instruct_snapshot "/tokenizer.json");
+
+let hidden = json_array_int 1 m.embedding.shape;
+let vocab = json_array_int 0 m.embedding.shape;
+let embedding = embedding_device <&> (fn device -> (kernel, device, hidden));
+let final_norm = Gpu.weight m "model.norm.weight" hidden |> as_device;
+
+# Keep model resources alive for repeated REPL calls.
+let decoder_weights = final_norm >>= (fn norm -> Decoder.load_all m hidden);
+let default_max_tokens = 512;
+let chat_n = fn max_tokens input ->
+  embedding >>= (fn embedding ->
+    final_norm >>= (fn norm ->
+      decoder_weights >>= (fn weights ->
+        Generation.run m weights embedding norm tokenizer eos_token_id max_tokens input
+      ))) |> as_status
+;;
+let chat = fn input -> chat_n default_max_tokens input;;
+let reset_chat = fn () -> Generation.reset ();;

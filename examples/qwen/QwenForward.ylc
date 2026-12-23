@@ -1,0 +1,69 @@
+open QwenDecoder;
+open QwenOutput;
+
+let Forward = module () ->
+  # Verification preserves a successful calculation for the next layer.
+  let check_embedding = fn model ids calculation ->
+    calculation >>= (fn value ->
+      let value = as_calculation value;
+      if Embeddings.verify model value.data ids value.rows value.width then
+      Some value
+      else (let _ = Gpu.free value.data; None)
+    )
+  ;;
+
+  let finish = fn calculation ->
+    calculation >>= (fn value: (Calculation) ->
+      Gpu.release value.data (Output.pick value)
+    )
+  ;;
+
+  let as_token = fn value: (Option of Int) -> value;;
+
+  let eager = fn model: (QwenModel) weights embedding norm cache input ->
+    let (token_ids, count) = input;
+    let (_, device, _) = embedding;
+    let vocab = json_array_int 0 model.embedding.shape;
+    (Some (token_ids, count)
+      >>= (Embeddings.forward embedding)
+      # |> check_embedding model token_ids
+      # |> Plots.stage "01-embedding" "Embedding: token IDs become learned vectors"
+      >>= (Decoder.forward cache weights 0)
+      >>= (Decoder.rest cache weights 1)
+      >>= (RmsNorm.forward norm)
+      # |> Plots.stage "12-finalnorm" "Final RMSNorm after 24 decoder blocks"
+      >>= (Output.forward device vocab))
+    |> finish
+    |> as_token
+  ;;
+
+  let replay = fn data token position ->
+    let seed = Output.sampling_step[0];
+    Graph.launch data token position seed
+    >>= (fn done -> Output.read_token (Graph.result data))
+    <&> (fn next ->
+      if temperature > 0.0 then (Output.sampling_step[0] := seed + 1; ()) else ();
+      next
+    )
+  ;;
+
+  let predict = fn model weights embedding norm cache input ->
+    let (ids, rows) = input;
+    let storage = if rows == 1 && Graph.disabled[0] == false then Graph.storage else None;
+    match storage with
+    | None -> eager model weights embedding norm cache input
+    | Some data -> (
+      let ready = if Graph.exists () then Some GpuDone else (
+        Graph.begin data >>= (fn done ->
+          Graph.finish (eager model weights embedding norm cache input)
+        )
+      );
+      match ready with
+      | None -> (
+        Graph.disabled[0] := true;
+        eager model weights embedding norm cache input
+      )
+      | Some GpuDone -> replay data (ids[0]) cache.offset
+    )
+  ;;
+;

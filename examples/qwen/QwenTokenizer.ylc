@@ -1,0 +1,71 @@
+let Tokenizers = module () ->
+
+  let _ = dlopen
+  "../../libs/hf_tokenizer/target/release/libhf_tokenizer.so";
+  type TokenizerRef = Ptr;
+
+  let hf_tokenizer_load = extern fn Ptr -> Ptr;
+  let hf_tokenizer_encode = extern fn TokenizerRef -> Ptr -> Ptr -> Int -> Int;
+  let hf_tokenizer_free = extern fn Ptr -> ();
+  let hf_tokenizer_decode = extern fn Ptr -> Int -> Ptr -> Int -> Int;
+  let hf_tokenizer_decode_ids = extern fn Ptr -> Ptr -> Int -> Ptr -> Int -> Int;
+
+  let load = fn path ->
+    hf_tokenizer_load (cstr path)
+  ;;
+
+  # Grow the token buffer until it fits the whole encoded prompt.
+  let encode = fn tk: (TokenizerRef) inp ->
+    let capacity = [| 256 |];
+    let buffers = [| array_fill_zeroes 256 0 |];
+    let counts = [| 0 |];
+    let status = [| 0 |];
+    for _ = 0 .. 32 in (
+      if status[0] == 0 then (
+        let ids = array_fill_zeroes (capacity[0]) 0;
+        let c = hf_tokenizer_encode tk (cstr inp) (cstr ids) (capacity[0]);
+        if c == -1 then (
+          print "tokenizer failed\n";
+          status[0] := -1;
+          ()
+        ) else if c < 0 then (
+          capacity[0] := 0 - c;
+          ()
+        ) else (
+          buffers[0] := ids;
+          counts[0] := c;
+          status[0] := 1;
+          ()
+        )
+      ) else ()
+    );
+    if status[0] == 1 then Some (buffers[0], counts[0]) else None
+  ;;
+
+  let as_decoded = fn value: (Option of String) -> value;;
+
+  # Query the byte count so decoding never truncates UTF-8 or leading spaces.
+  let decode = fn tk token ->
+    let size = hf_tokenizer_decode tk token (Ptr 0) 0;
+    if size < 0 then None
+    else (
+      let text = array_fill_zeroes size (char_of_int 0);
+      let written = hf_tokenizer_decode tk token (cstr text) size;
+      let as_text = fn value: (String) -> value;;
+      if written == size then Some (as_text text) else None
+    )
+  ;;
+
+  let decode_ids = fn tk ids count ->
+    let size = hf_tokenizer_decode_ids tk (cstr ids) count (Ptr 0) 0;
+    if size < 0 then None
+    else (
+      let text = array_fill_zeroes size (char_of_int 0);
+      let written = hf_tokenizer_decode_ids tk (cstr ids) count (cstr text) size;
+      let as_text = fn value: (String) -> value;;
+      if written == size then Some (as_text text) else None
+    )
+  ;;
+
+  let free = fn tk -> hf_tokenizer_free tk;;
+;

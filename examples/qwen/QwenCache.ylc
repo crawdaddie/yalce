@@ -1,0 +1,78 @@
+open QwenDecoder;
+
+let KvStorage = module () ->
+  let cached = [| 0 |];
+  let cache = [| int64_from_int 0 |];
+  let capacity = [| 0 |];
+  let row_bytes = Cache.row_bytes;
+
+  let capacity_for = fn current: (Int) needed: (Int) ->
+    if current >= needed then current
+    else capacity_for (current * 2) needed
+  ;;
+
+  let copy_layers = fn old: (Uint64) data: (Uint64) index: (Int) old_stride: (Int) new_stride: (Int) bytes: (Int) ->
+    if index >= Decoder.layers then Some GpuDone
+    else (
+      let old_keys = old + int64_from_int (index * 2 * old_stride);
+      let new_keys = data + int64_from_int (index * 2 * new_stride);
+      match Gpu.copy new_keys old_keys bytes with
+      | None -> None
+      | Some GpuDone -> (
+        match Gpu.copy
+          (new_keys + int64_from_int new_stride)
+          (old_keys + int64_from_int old_stride)
+          bytes with
+        | None -> None
+        | Some GpuDone -> copy_layers old data (index + 1) old_stride new_stride bytes
+      )
+    )
+  ;;
+
+  # Grow KV storage and preserve cached rows for every layer.
+  let ensure = fn needed: (Int) ->
+    let old = cache[0];
+    let old_capacity = capacity[0];
+    if old_capacity >= needed then Some old
+    else (
+      let initial = if old_capacity == 0 then 64 else old_capacity;
+      let new_capacity = capacity_for initial needed;
+      let new_stride = new_capacity * row_bytes;
+      match Gpu.alloc (2 * Decoder.layers * new_stride) with
+      | None -> None
+      | Some data -> (
+        let bytes = cached[0] * row_bytes;
+        let old_stride = old_capacity * row_bytes;
+        let copied =
+          if old != int64_from_int 0 && bytes > 0 then
+            copy_layers old data 0 old_stride new_stride bytes
+          else Some GpuDone;
+        match copied with
+        | Some GpuDone -> (
+          Graph.discard ();
+          if old != int64_from_int 0 then (let _ = Gpu.free old; ());
+          cache[0] := data;
+          capacity[0] := new_capacity;
+          Some data
+        )
+        | None -> (let _ = Gpu.free data; None)
+      )
+    )
+  ;;
+
+  let reset = fn () ->
+    Graph.discard ();
+    if cache[0] != int64_from_int 0 then (
+      let _ = Gpu.free (cache[0]);
+      ()
+    ) else ();
+    cache[0] := int64_from_int 0;
+    capacity[0] := 0;
+    cached[0] := 0;
+    ()
+  ;;
+
+  let view = fn total ->
+    ensure total <&> (fn data -> as_cache (data, capacity[0] * row_bytes, cached[0]))
+  ;;
+;

@@ -1,4 +1,5 @@
 open std/Dynamics;
+import std/Maps;
 
 type PatternCtx = (
   bpm: Double,
@@ -9,10 +10,9 @@ type PatternCtx = (
 
 # The fallback determines the requested type. Newer bindings shadow older ones.
 let prop = fn key fallback plist ->
-  match plist with
-  | [] -> fallback
-  | (name, value)::rest ->
-    if name == key then read_or value fallback else prop key fallback rest
+  match Maps.Assoc.get key plist with
+  | None -> fallback
+  | Some value -> read_or value fallback
 ;;
 
 let print_plist = fn plist: (List of (String, DynamicRef)) ->
@@ -90,7 +90,7 @@ let pstep_from = fn
       ctx.bpm
       ctx.spl
       ctx.logical_time
-      ((key, next_value)::ctx.plist)
+      (Maps.Assoc.add key next_value ctx.plist)
     ;
 
     yield (next_ctx, event);
@@ -124,7 +124,7 @@ let pnext_from = fn
         ctx.bpm
         ctx.spl
         ctx.logical_time
-        ((key, value)::ctx.plist)
+        (Maps.Assoc.add key value ctx.plist)
         ;
 
       yield (next_ctx, event);

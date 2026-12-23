@@ -1,0 +1,110 @@
+# FP32 snapshots and gnuplot rendering of layer activations.
+
+open QwenLayers;
+open QwenAttention;
+import libs/Gnuplot/Gnuplot;
+
+# Keep binary snapshots so plots can be regenerated without another GPU run.
+let Snapshots = module () ->
+  let directory = "build/qwen/plots/";
+  let fopen = extern fn Ptr -> Ptr -> Ptr;
+  let fwrite = extern fn Ptr -> Uint64 -> Uint64 -> Ptr -> Uint64;
+  let fclose = extern fn Ptr -> Int;
+  let system = extern fn Ptr -> Int;
+  let exit = extern fn Int -> ();
+
+  let require = fn status ->
+    if status == 0 then ()
+    else (print "plot output failed\n"; exit 1)
+  ;;
+
+  # This demo targets the 64-bit CUDA driver ABI.
+  let is_null = fn pointer ->
+    let pointer_bytes = 8;
+    let actual = [| pointer |];
+    let null = [| Ptr 0 |];
+    memcmp (cstr actual) (cstr null) (int64_from_int pointer_bytes) == 0
+  ;;
+
+  let prepare = fn () ->
+    require (system (cstr "mkdir -p build/qwen/plots"))
+  ;;
+
+  let save = fn name value: (Calculation) ->
+    Float32.snapshot value >>= (fn host: (Array of Char) ->
+      let path = string_add directory (string_add name ".bin");
+      let file = fopen (cstr path) (cstr "wb");
+      let _ = if is_null file then require 1 else ();
+      let count = int64_from_int (value.rows * value.width * Gpu.f32_bytes);
+      let written = fwrite (cstr host) (int64_from_int 1) count file;
+      let _ = require (fclose file);
+      let _ = if written == int64_from_int (array_size host) then () else require 1;
+      Some path
+    )
+  ;;
+;
+
+let Plots = module () ->
+  let plot_width = 1200;
+  let plot_height = 800;
+  let trace_width = 64;
+
+  # Trace the first head, then show all features across all input tokens.
+  let render = fn name: (String) title: (String) value: (Calculation) ->
+    Snapshots.save name value >>= (fn path ->
+      let gp = Gnuplot.start ();
+      let _ = if Snapshots.is_null gp then Snapshots.require 1 else ();
+      let _ = Gnuplot.terminal_kitty plot_width plot_height gp;
+      let _ = Gnuplot.multiplot title 2 1 gp;
+      let _ = Gnuplot.title "First 64 features per token" gp;
+      let _ = Gnuplot.xlabel "Feature index" gp;
+      let _ = Gnuplot.ylabel "Activation" gp;
+      let _ = Gnuplot.xrange 0. (Double (trace_width - 1)) gp;
+      let _ = Gnuplot.grid gp;
+      let _ = Gnuplot.zeroaxis gp;
+      let _ = Gnuplot.write "set key outside right\nplot " gp;
+      for row = 0 .. value.rows in (
+        let _ = Gnuplot.binary_row path value.width row gp;
+        let _ = if row < value.rows - 1 then Gnuplot.write ", " gp
+        else Gnuplot.write "\n" gp;
+        ()
+      );
+      let _ = Gnuplot.write "unset grid\nunset key\nunset zeroaxis\n" gp;
+      let _ = Gnuplot.title "All features (independent colour scale per panel)" gp;
+      let _ = Gnuplot.xlabel "Feature index" gp;
+      let _ = Gnuplot.ylabel "Token position" gp;
+      let _ = Gnuplot.xrange (-0.5) (Double value.width - 0.5) gp;
+      let _ = Gnuplot.yrange (Double value.rows - 0.5) (-0.5) gp;
+      let _ = Gnuplot.write "set ytics 1\nset palette defined (-1 '#2166ac', 0 '#f7f7f7', 1 '#b2182b')\n" gp;
+      let _ = Gnuplot.write "set cblabel 'Activation'\n" gp;
+      let _ = Gnuplot.binary_image path value.width value.rows gp;
+      let _ = Gnuplot.write "unset multiplot\n" gp;
+      let status = Gnuplot.finish gp;
+      let _ = Snapshots.require status;
+      Some GpuDone
+    )
+  ;;
+
+  # Plotting borrows activations; |> returns the original calculation.
+  let activation = fn name title calculation ->
+    calculation >>= (fn value -> render name title value <&> (fn done -> value))
+  ;;
+
+  let qkv = fn prefix title calculation ->
+    calculation >>= (fn value ->
+      let value = as_qkv value;
+      render (string_add prefix "-q") (string_add title " / Q") value.q
+      >>= (fn done -> render (string_add prefix "-k") (string_add title " / K") value.k)
+      >>= (fn done -> render (string_add prefix "-v") (string_add title " / V (not rotated)") value.v)
+      <&> (fn done -> value)
+    )
+  ;;
+  let stage = fn name title calculation ->
+    activation name title calculation
+  ;;
+
+  let projections = fn prefix title calculation ->
+    qkv prefix title calculation
+  ;;
+
+;

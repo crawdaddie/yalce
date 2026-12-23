@@ -6047,10 +6047,20 @@ static LLVMValueRef lower_mir_rc_ptr_from_value(LLVMBuilderRef builder,
   return NULL;
 }
 
-static void lower_mir_emit_value_rc_marker(LLVMBuilderRef builder,
-                                           LLVMValueRef value, Type *type,
-                                           LLVMModuleRef module,
-                                           JITLangCtx *ctx, bool is_dup) {
+static void emit_field_rc(LLVMBuilderRef builder, LLVMValueRef value,
+                          Type *type, LLVMModuleRef module, JITLangCtx *ctx,
+                          bool is_dup, Type *owner) {
+  // A recursive array's declaration still carries generic payload types.
+  // Drop children using the concrete enclosing variant's layout.
+  if (!is_dup && owner && type && is_array_type(type) &&
+      type->data.T_CONS.num_args == 1 && type->data.T_CONS.args) {
+    Type *elem = type->data.T_CONS.args[0];
+    if (elem && elem->kind == T_SUM && is_generic(elem) &&
+        elem->data.T_CONS.name && owner->data.T_CONS.name &&
+        !strcmp(elem->data.T_CONS.name, owner->data.T_CONS.name)) {
+      type = create_array_type(owner);
+    }
+  }
   type = lower_mir_resolve_rc_type(type, ctx);
   if (!builder || !value || !type || !lower_mir_type_is_managed(type)) {
     return;
@@ -6141,8 +6151,8 @@ static void lower_mir_emit_value_rc_marker(LLVMBuilderRef builder,
         }
       }
       if (payload && lower_mir_type_is_managed(variant_type)) {
-        lower_mir_emit_value_rc_marker(builder, payload, variant_type, module,
-                                       ctx, is_dup);
+        emit_field_rc(builder, payload, variant_type, module, ctx, is_dup,
+                      type);
       }
       LLVMBuildBr(builder, done_bb);
 
@@ -6165,10 +6175,16 @@ static void lower_mir_emit_value_rc_marker(LLVMBuilderRef builder,
       }
       LLVMValueRef field = LLVMBuildExtractValue(
           builder, value, (unsigned)i, is_dup ? "dup.field" : "drop.field");
-      lower_mir_emit_value_rc_marker(builder, field, field_type, module, ctx,
-                                     is_dup);
+      emit_field_rc(builder, field, field_type, module, ctx, is_dup, owner);
     }
   }
+}
+
+static void lower_mir_emit_value_rc_marker(LLVMBuilderRef builder,
+                                           LLVMValueRef value, Type *type,
+                                           LLVMModuleRef module,
+                                           JITLangCtx *ctx, bool is_dup) {
+  emit_field_rc(builder, value, type, module, ctx, is_dup, NULL);
 }
 
 static void lower_mir_drop_emit_child_drop(LLVMBuilderRef builder,
@@ -7011,6 +7027,24 @@ static LLVMValueRef lower_mir_str(MirFunction *fn, MirInstr *instr,
   return stringify_value(value, type, ctx, module, builder);
 }
 
+static LLVMValueRef lower_mir_string_add(MirInstr *instr,
+                                         MirLlvmValueMap *values,
+                                         LLVMModuleRef module,
+                                         LLVMBuilderRef builder) {
+  if (!instr || !values || instr->data.op.argc != 2) {
+    return NULL;
+  }
+
+  LLVMValueRef parts[2] = {
+      mir_llvm_value_get_rvalue(values, instr->data.op.operands[0], builder),
+      mir_llvm_value_get_rvalue(values, instr->data.op.operands[1], builder),
+  };
+  if (!parts[0] || !parts[1]) {
+    return NULL;
+  }
+  return stream_string_concat(parts, 2, module, builder);
+}
+
 static LLVMValueRef lower_mir_as_bytes(MirFunction *fn, MirInstr *instr,
                                        MirLlvmValueMap *values,
                                        LLVMModuleRef module,
@@ -7165,6 +7199,8 @@ static LLVMValueRef lower_mir_op(MirFunction *fn, MirInstr *instr,
     return lower_mir_tag_eq(instr, values, builder);
   case MIR_OP_KIND_STR:
     return lower_mir_str(fn, instr, values, module, builder, ctx);
+  case MIR_OP_KIND_STRING_ADD:
+    return lower_mir_string_add(instr, values, module, builder);
   case MIR_OP_KIND_DYNAMIC:
   case MIR_OP_KIND_DYNAMIC_REBOX:
   case MIR_OP_KIND_DYNAMIC_SET: {

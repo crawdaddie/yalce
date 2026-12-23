@@ -1,24 +1,4 @@
-# let hash_string = extern fn Ptr -> Int -> Uint64 ;
-let u64_bit_and = extern fn Uint64 -> Uint64 -> Uint64;
-let u64_bit_xor = extern fn Uint64 -> Uint64 -> Uint64;
-let u64_to_int = extern fn Uint64 -> Int;
-let char_to_uint64 = extern fn Char -> Uint64;
-
-let FNV_OFFSET = 14695981039346656037u64;
-let FNV_PRIME = 1099511628211u64;
-
-let hash_string = fn str ->
-  let aux = fn h str ->
-    match (array_size str) with
-    | 0 -> h
-    | _ -> (
-      let c = str[0];
-      aux (h |> u64_bit_xor (char_to_uint64 c) |> (*) FNV_PRIME) (array_succ str)
-    )
-  ;;
-  aux FNV_OFFSET str
-;;
-
+open std/Hash;
 
 let Set = module
   hash: (a -> Uint64)

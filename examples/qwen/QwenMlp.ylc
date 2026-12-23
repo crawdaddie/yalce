@@ -1,0 +1,41 @@
+open QwenLinear;
+
+type MlpLayers = | PackedMlp of Projection | SplitMlp of (Projection, Projection);
+
+let gated = Gpu.compile "gated_bf";
+
+# A null up pointer selects packed gate/up rows.
+let mlp_combine = fn gate: (Calculation) up: (Uint64) width: (Int) ->
+  let count = gate.rows * width;
+  Gpu.buffer (count * Gpu.bf16_bytes) (fn output: (Uint64) ->
+    let gate_arg = [| gate.data |];
+    let up_arg = [| up |];
+    let output_arg = [| output |];
+    let width_arg = [| width |];
+    let count_arg = [| count |];
+    gated >>= (fn kernel -> Gpu.launch kernel count 1
+      [| cstr gate_arg, cstr up_arg, cstr output_arg, cstr width_arg, cstr count_arg |])
+    <&> (fn done -> as_calculation (output, gate.rows, width, BF16))
+  )
+;;
+
+let mlp_separate = fn gate_layer: (Projection) up_layer: (Projection) value: (Calculation) ->
+  Gpu.using (Linear.apply gate_layer value) (fn gate -> Gpu.free gate.data)
+    (fn gate: (Calculation) ->
+      Gpu.using (Linear.apply up_layer value) (fn up -> Gpu.free up.data)
+        (fn up: (Calculation) -> mlp_combine gate up.data gate.width)
+    )
+  |> Gpu.release value.data
+;;
+
+let mlp_packed = fn group: (Projection) value: (Calculation) ->
+  Gpu.using (Linear.apply group value) (fn pair -> Gpu.free pair.data)
+    (fn pair -> mlp_combine pair (int64_from_int 0) (group.outputs / 2))
+  |> Gpu.release value.data
+;;
+
+let mlp_forward = fn layers: (MlpLayers) value: (Calculation) ->
+  match layers with
+  | PackedMlp group -> mlp_packed group value
+  | SplitMlp (gate, up) -> mlp_separate gate up value
+;;

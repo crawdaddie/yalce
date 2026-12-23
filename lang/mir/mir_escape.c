@@ -122,6 +122,7 @@ static bool mir_escape_op_is_alloc_site(MirInstr *instr) {
   switch (instr->data.op.kind) {
   case MIR_OP_KIND_AS_BYTES:
   case MIR_OP_KIND_STR:
+  case MIR_OP_KIND_STRING_ADD:
   case MIR_OP_KIND_TYPEOF:
     return true;
   default:

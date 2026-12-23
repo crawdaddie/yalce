@@ -1,0 +1,31 @@
+open QwenGraph;
+
+let Blas = module () ->
+  let _ = dlopen "/opt/cuda/lib64/libcublas.so.13";
+  let cublasCreate_v2 = extern fn Ptr -> Int;
+  let cublasSetStream_v2 = extern fn Ptr -> Ptr -> Int;
+  let cublasGemmEx = extern fn Ptr -> Int -> Int -> Int -> Int -> Int -> Ptr -> Uint64 -> Int -> Int -> Uint64 -> Int -> Int -> Ptr -> Uint64 -> Int -> Int -> Int -> Int -> Int;
+
+  let handle = [| Ptr 0 |];
+  let ready = Gpu.ready >>= (fn done ->
+    Gpu.check "create cuBLAS" (cublasCreate_v2 (cstr handle))
+    >>= (fn done -> Gpu.check "set cuBLAS stream" (cublasSetStream_v2 (handle[0]) (Gpu.stream[0])))
+  );
+
+  # cuBLAS reads row-major buffers as transposed column-major matrices.
+  let transpose = 1;
+  let normal = 0;
+  let bf16 = 14;
+  let compute_f32 = 68;
+  let default_algorithm = -1;
+  let one = [| 1065353216 |]; # IEEE 754 binary32 1.0
+  let zero = [| 0 |];
+
+  let multiply = fn weight input output rows inputs outputs beta ->
+    ready >>= (fn done ->
+      Gpu.check "cuBLAS GEMM" (cublasGemmEx (handle[0]) transpose normal
+        outputs rows inputs (cstr one) weight bf16 inputs input bf16 inputs
+        (cstr beta) output bf16 outputs compute_f32 default_algorithm)
+    )
+  ;;
+;

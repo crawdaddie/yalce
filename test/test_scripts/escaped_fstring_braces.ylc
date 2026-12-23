@@ -1,5 +1,6 @@
 let test = module () ->
-  let cuda = `
+  let test_escaped = (
+    let cuda = `
 extern "C" __global__ void f() \{
   if (true) \{
     return;
@@ -7,6 +8,17 @@ extern "C" __global__ void f() \{
 \}
 `;
 
-  let expected = "\nextern \"C\" __global__ void f() {\n  if (true) {\n    return;\n  }\n}\n";
-  cuda == expected
+    let expected = "\nextern \"C\" __global__ void f() {\n  if (true) {\n    return;\n  }\n}\n";
+    cuda == expected
+  );
+  let test_fstring_binding = (
+    let root = "/tmp/models";
+    let model = `{root}/model.safetensors`;
+    model == "/tmp/models/model.safetensors"
+  );
+  let test_multi = (
+    let a = 7;
+    let b = "x";
+    `pre-{a}-{b}-post` == "pre-7-x-post"
+  );
 ;

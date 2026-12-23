@@ -1,0 +1,112 @@
+open QwenGraph;
+
+# Owns temporary token storage; callers own successful output buffers.
+let Embeddings = module () ->
+  let bf16_bytes = Gpu.bf16_bytes;
+  let token_bytes = 4;
+  # Stream ordering keeps IDs alive through gather without a host wait.
+  let gather = fn kernel embedding ids count hidden ->
+    if count <= 0 || hidden <= 0 then None
+    else kernel >>= (fn function ->
+      let bytes = count * token_bytes;
+      Gpu.temporary bytes (fn tokens ->
+        (if Graph.active () then Gpu.copy tokens (Graph.recording[0]) bytes
+        else Gpu.upload tokens (cstr ids) bytes) >>= (fn done ->
+          Gpu.buffer (count * hidden * bf16_bytes) (fn output ->
+            let embedding_arg = [| embedding |];
+            let ids_arg = [| tokens |];
+            let output_arg = [| output |];
+            let hidden_arg = [| hidden |];
+            Gpu.launch function hidden count
+              [| cstr embedding_arg, cstr ids_arg, cstr output_arg, cstr hidden_arg |]
+            <&> (fn done -> output)
+          )
+        )
+      )
+    )
+  ;;
+
+  let forward = fn parameters tokens ->
+    let (kernel, embedding, hidden) = parameters;
+    let (ids, count) = tokens;
+    gather kernel embedding ids count hidden
+    <&> (fn output -> as_calculation (output, count, hidden, BF16))
+  ;;
+
+  # Compare every row against the mapped checkpoint, independent of upload.
+  let verify = fn model: (QwenModel) output ids count hidden ->
+    let bytes = hidden * bf16_bytes;
+    let row_bytes = int64_from_int bytes;
+    let actual = array_fill_zeroes bytes (char_of_int 0);
+    let mismatches = [| 0 |];
+    for token = 0 .. count in (
+      let source = output + int64_from_int (token * bytes);
+      let equal = match Gpu.read (cstr actual) source bytes with
+      | None -> false
+      | Some GpuDone -> (
+        let expected = mmap_file_ptr model.embedding.data (ids[token] * bytes);
+        memcmp (cstr actual) expected row_bytes == 0
+      );
+      if equal then () else (mismatches[0] := mismatches[0] + 1; ())
+    );
+    print `embedding verification: {count} rows, {mismatches[0]} mismatches\n`;
+    mismatches[0] == 0
+  ;;
+;
+
+
+let Float32 = module () ->
+  let function = Gpu.compile "bf16_to_float";
+
+  # Borrow BF16 input; callers own the converted buffer.
+  let convert = fn value: (Calculation) ->
+    let count = value.rows * value.width;
+    Gpu.buffer (count * Gpu.f32_bytes) (fn output ->
+      let input_arg = [| value.data |];
+      let output_arg = [| output |];
+      let count_arg = [| count |];
+      function >>= (fn kernel -> Gpu.launch kernel count 1
+        [| cstr input_arg, cstr output_arg, cstr count_arg |]) >>= (fn done ->
+        Some (as_calculation (output, value.rows, value.width, F32))
+      )
+    )
+  ;;
+
+  let snapshot = fn value: (Calculation) ->
+    match value.precision with
+    | F32 -> Gpu.download value
+    | BF16 -> Gpu.using (convert value)
+    (fn converted: (Calculation) -> Gpu.free converted.data) Gpu.download
+  ;;
+
+  let forward = fn value: (Calculation) ->
+    match value.precision with
+    | F32 -> Some value
+    | BF16 -> Gpu.release value.data (convert value)
+  ;;
+;
+
+let RmsNorm = module () ->
+  let function = Gpu.compile "norm_bf";
+  let epsilon = 0.000001;
+
+  # The residual path retains the input until its projection completes.
+  let apply = fn weight: (Uint64) value: (Calculation) ->
+    Gpu.buffer (value.rows * value.width * Gpu.bf16_bytes) (fn output: (Uint64) ->
+      let input_arg = [| value.data |];
+      let weight_arg = [| weight |];
+      let output_arg = [| output |];
+      let rows_arg = [| value.rows |];
+      let width_arg = [| value.width |];
+      let epsilon_arg = [| epsilon |];
+      function >>= (fn kernel -> Gpu.launch kernel (value.rows * Gpu.warp_size) 1
+        [| cstr input_arg, cstr weight_arg, cstr output_arg,
+           cstr rows_arg, cstr width_arg, cstr epsilon_arg |])
+      <&> (fn done -> as_calculation (output, value.rows, value.width, BF16))
+    )
+  ;;
+
+  let forward = fn weight value: (Calculation) ->
+    Gpu.release value.data (apply weight value)
+  ;;
+;

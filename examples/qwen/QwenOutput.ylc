@@ -1,0 +1,59 @@
+open QwenLinear;
+open QwenLayers;
+
+let temperature = 0.7;
+let top_k = 20;
+let top_p = 0.8;
+
+let Output = module () ->
+  let finalists = Gpu.compile "finalists";
+  let function = Gpu.compile "argmax";
+  let sampler = Gpu.compile "sample";
+  let token_bytes = 4;
+  let sampling_step = [| 1 |];
+
+  # Only the last position is needed for greedy next-token prediction.
+  let forward = fn embedding vocab value: (Calculation) ->
+    let offset = int64_from_int ((value.rows - 1) * value.width * Gpu.bf16_bytes);
+    let last = as_calculation (value.data + offset, 1, value.width, BF16);
+    let tied = as_projection (embedding, int64_from_int 0, value.width, vocab);
+    Gpu.using (Float32.convert last) (fn row -> Gpu.free row.data) (Linear.logits tied)
+    |> Gpu.release value.data
+  ;;
+
+  let read_token = fn output: (Uint64) ->
+    let host = [| 0 |];
+    Gpu.read (cstr host) output token_bytes <&> (fn done -> host[0])
+  ;;
+
+  let pick = fn value: (Calculation) ->
+    Gpu.temporary (Gpu.threads * token_bytes) (fn output: (Uint64) ->
+      let data_arg = [| value.data |];
+      let output_arg = [| output |];
+      let count_arg = [| value.width |];
+      finalists
+      >>= (fn kernel -> Gpu.launch_grid kernel Gpu.threads 1
+        [| cstr data_arg, cstr output_arg, cstr count_arg |])
+      >>= (fn done -> if temperature <= 0.0 then (
+        function
+        >>= (fn kernel ->
+          Gpu.launch kernel 1 1 [| cstr data_arg, cstr output_arg |])
+      ) else (
+        let seed = sampling_step[0];
+        if Graph.active () then () else (sampling_step[0] := seed + 1; ());
+        let temperature_arg = [| temperature |];
+        let top_k_arg = [| top_k |];
+        let top_p_arg = [| top_p |];
+        let seed_arg = [| seed |];
+        sampler
+        >>= (fn kernel ->
+          Gpu.launch kernel 1 1
+            [| cstr data_arg, cstr output_arg, cstr count_arg,
+               cstr temperature_arg, cstr top_k_arg, cstr top_p_arg, cstr seed_arg, cstr Graph.recording |])
+      ))
+      >>= (fn done -> if Graph.active () then
+        Gpu.copy (Graph.result (Graph.recording[0])) output token_bytes <&> (fn copied -> 0)
+      else read_token output)
+    )
+  ;;
+;

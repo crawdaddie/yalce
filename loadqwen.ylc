@@ -1,7 +1,6 @@
 # First safetensors loader for Qwen 2.5 0.5B.
 # The model file is mmap'ed; only its small JSON header is copied.
 
-let max_new_tokens = 16;
 let eos_token_id = 151643;
 
 let model_path = "./Qwen2.5-0.5B/model.safetensors";
@@ -46,9 +45,9 @@ let as_qwen = fn model: (QwenModel) -> model;;
 
 let header_size = fn bytes ->
   char_to_int (bytes[0])
-  + lshift (char_to_int (bytes[1])) 8
-  + lshift (char_to_int (bytes[2])) 16
-  + lshift (char_to_int (bytes[3])) 24
+  + lshift (bytes[1] |> char_to_int) 8
+  + lshift (bytes[2] |> char_to_int) 16
+  + lshift (bytes[3] |> char_to_int) 24
 ;;
 
 let read_header = fn file ->
@@ -337,27 +336,51 @@ extern "C" __global__ void rms_norm(const float *input,
 \}
 
 // Checkpoint weights are [out, in]. Q/K/V have bias; pass null for O/MLP.
+// One warp streams a weight row with 128-bit-wide slices; blocks stride columns.
 extern "C" __global__ void linear(const float *input,
                                  const __nv_bfloat16 *weight,
                                  const __nv_bfloat16 *bias, float *output,
                                  int rows, int inputs, int outputs) \{
-  // A warp reads consecutive weights for one dot product.
-  int col = (blockIdx.x * blockDim.x + threadIdx.x) / warpSize;
-  int lane = threadIdx.x % warpSize;
+  int lane = (int)threadIdx.x % warpSize;
+  int warp = (int)(blockIdx.x * blockDim.x + threadIdx.x) / warpSize;
+  int warps = (int)(gridDim.x * blockDim.x) / warpSize;
   int row = blockIdx.y;
-  if (col >= outputs || row >= rows) \{
+  if (row >= rows) \{
     return;
   \}
 
-  float sum = 0.0f;
-  for (int k = lane; k < inputs; k += warpSize) \{
-    sum += input[row * inputs + k] *
-           __bfloat162float(weight[(long long)col * inputs + k]);
-  \}
+  int vectors = inputs / 4;
+  for (int col = warp; col < outputs; col += warps) \{
+    float sum = 0.0f;
+    if ((inputs & 3) != 0) \{
+      for (int k = lane; k < inputs; k += warpSize) \{
+        sum += input[row * inputs + k] *
+               __bfloat162float(weight[(long long)col * inputs + k]);
+      \}
+    \} else \{
+      const float4 *x4 = (const float4 *)(input + (long long)row * inputs);
+      const uint2 *w4 = (const uint2 *)(weight + (long long)col * inputs);
+      float first = 0.0f;
+      float second = 0.0f;
+      for (int i = lane; i < vectors; i += warpSize) \{
+        uint2 packed = __ldg(w4 + i);
+        float4 x = __ldg(x4 + i);
+        float2 low = __bfloat1622float2(
+            *reinterpret_cast<const __nv_bfloat162 *>(&packed.x));
+        float2 high = __bfloat1622float2(
+            *reinterpret_cast<const __nv_bfloat162 *>(&packed.y));
+        first = fmaf(x.x, low.x, first);
+        first = fmaf(x.y, low.y, first);
+        second = fmaf(x.z, high.x, second);
+        second = fmaf(x.w, high.y, second);
+      \}
+      sum = first + second;
+    \}
 
-  sum = warp_sum(sum);
-  if (lane == 0) \{
-    output[row * outputs + col] = sum + (bias ? __bfloat162float(bias[col]) : 0.0f);
+    sum = warp_sum(sum);
+    if (lane == 0) \{
+      output[row * outputs + col] = sum + (bias ? __bfloat162float(bias[col]) : 0.0f);
+    \}
   \}
 \}
 
@@ -615,6 +638,25 @@ let Gpu = module () ->
     check "launch" status
   ;;
 
+  let launch_grid = fn function: (Ptr) blocks: (Int) rows: (Int) args: (Array of Ptr) ->
+    let status = cuLaunchKernel function blocks rows 1
+    threads 1 1 0 (Ptr 0) (cstr args) (Ptr 0);
+    check "launch" status
+  ;;
+
+  # Split columns evenly across a capped persistent warp grid.
+  let column_blocks = fn columns: (Int) ->
+    let warps_per_block = threads / warp_size;
+    let required = (columns + warps_per_block - 1) / warps_per_block;
+    let cap = 448;
+    if required <= cap then required
+    else (
+      let capacity = cap * warps_per_block;
+      let waves = (columns + capacity - 1) / capacity;
+      (columns + warps_per_block * waves - 1) / (warps_per_block * waves)
+    )
+  ;;
+
   let copy = fn output input bytes ->
     check "device copy" (cuMemcpyDtoDAsync_v2 output input (int64_from_int bytes) (Ptr 0))
   ;;
@@ -692,16 +734,33 @@ let Tokenizers = module () ->
     hf_tokenizer_load (cstr path)
   ;;
 
+  # Grow the token buffer until it fits the whole encoded prompt.
   let encode = fn tk: (TokenizerRef) inp: (String) ->
-    let capacity = 256;
-    let ids = array_fill_zeroes capacity 0;
-    match hf_tokenizer_encode
-    tk
-    (cstr inp)
-    (cstr ids)
-    capacity with
-    | c if c < 0 -> (print "tokenizer failed\n"; None)
-    | c -> Some (ids, c) ;;
+    let capacity = [| 256 |];
+    let buffers = [| array_fill_zeroes 256 0 |];
+    let counts = [| 0 |];
+    let status = [| 0 |];
+    for _ = 0 .. 32 in (
+      if status[0] == 0 then (
+        let ids = array_fill_zeroes (capacity[0]) 0;
+        let c = hf_tokenizer_encode tk (cstr inp) (cstr ids) (capacity[0]);
+        if c == -1 then (
+          print "tokenizer failed\n";
+          status[0] := -1;
+          ()
+        ) else if c < 0 then (
+          capacity[0] := 0 - c;
+          ()
+        ) else (
+          buffers[0] := ids;
+          counts[0] := c;
+          status[0] := 1;
+          ()
+        )
+      ) else ()
+    );
+    if status[0] == 1 then Some (buffers[0], counts[0]) else None
+  ;;
 
   let as_decoded = fn value: (Option of String) -> value;;
 
@@ -914,7 +973,7 @@ let Linear = module () ->
       let inputs_arg = [| layer.inputs |];
       let outputs_arg = [| layer.outputs |];
       function
-      >>= (fn kernel -> Gpu.launch kernel (layer.outputs * Gpu.warp_size) value.rows
+      >>= (fn kernel -> Gpu.launch_grid kernel (Gpu.column_blocks layer.outputs) value.rows
         [| cstr input_arg, cstr weight_arg, cstr bias_arg, cstr output_arg,
           cstr rows_arg, cstr inputs_arg, cstr outputs_arg |])
       >>= (fn done -> Some (as_calculation (output, value.rows, layer.outputs, F32)))
@@ -1465,57 +1524,168 @@ let Forward = module () ->
   ;;
 ;
 
-type GenerationStatus = | Generating | Finished | Failed;
 let Generation = module () ->
-  let max_context = 32768;
+  let history = [| array_fill_zeroes 16 0 |];
+  let length = [| 0 |];
+  let cached = [| 0 |];
+  let cache = [| int64_from_int 0 |];
+  let capacity = [| 0 |];
+  let row_bytes = Cache.row_bytes;
 
-  let run = fn model weights embedding norm tokenizer limit eos input ->
+  let append = fn token: (Int) ->
+    let h = history[0];
+    let used = length[0];
+    if used < array_size h then (
+      h[used] := token;
+      length[0] := used + 1;
+      ()
+    ) else (
+      let fresh = array_fill_zeroes (array_size h * 2) 0;
+      for index = 0 .. used in (fresh[index] := h[index]);
+      fresh[used] := token;
+      history[0] := fresh;
+      length[0] := used + 1;
+      ()
+    )
+  ;;
+
+  let append_ids = fn ids: (Array of Int) count: (Int) ->
+    for index = 0 .. count in (
+      append (ids[index]);
+      ()
+    )
+  ;;
+
+  let capacity_for = fn current: (Int) needed: (Int) ->
+    if current >= needed then current
+    else capacity_for (current * 2) needed
+  ;;
+
+  let copy_layers = fn old: (Uint64) data: (Uint64) index: (Int) old_stride: (Int) new_stride: (Int) bytes: (Int) ->
+    if index >= Decoder.layers then Some GpuDone
+    else (
+      let old_keys = old + int64_from_int (index * 2 * old_stride);
+      let new_keys = data + int64_from_int (index * 2 * new_stride);
+      match Gpu.copy new_keys old_keys bytes with
+      | None -> None
+      | Some GpuDone -> (
+        match Gpu.copy
+          (new_keys + int64_from_int new_stride)
+          (old_keys + int64_from_int old_stride)
+          bytes with
+        | None -> None
+        | Some GpuDone -> copy_layers old data (index + 1) old_stride new_stride bytes
+      )
+    )
+  ;;
+
+  # Grow KV storage and preserve cached rows for every layer.
+  let ensure = fn needed: (Int) ->
+    let old = cache[0];
+    let old_capacity = capacity[0];
+    if old_capacity >= needed then Some old
+    else (
+      let initial = if old_capacity == 0 then 64 else old_capacity;
+      let new_capacity = capacity_for initial needed;
+      let new_stride = new_capacity * row_bytes;
+      match Gpu.alloc (2 * Decoder.layers * new_stride) with
+      | None -> None
+      | Some data -> (
+        let bytes = cached[0] * row_bytes;
+        let old_stride = old_capacity * row_bytes;
+        let copied =
+          if old != int64_from_int 0 && bytes > 0 then
+            copy_layers old data 0 old_stride new_stride bytes
+          else Some GpuDone;
+        match copied with
+        | Some GpuDone -> (
+          if old != int64_from_int 0 then (let _ = Gpu.free old; ());
+          cache[0] := data;
+          capacity[0] := new_capacity;
+          Some data
+        )
+        | None -> (let _ = Gpu.free data; None)
+      )
+    )
+  ;;
+
+  let reset = fn () ->
+    if cache[0] != int64_from_int 0 then (
+      let _ = Gpu.free (cache[0]);
+      ()
+    ) else ();
+    cache[0] := int64_from_int 0;
+    capacity[0] := 0;
+    cached[0] := 0;
+    length[0] := 0;
+    ()
+  ;;
+
+  let finish = fn tokenizer start ->
+    let count = length[0] - start;
+    let output = array_fill_zeroes count 0;
+    let h = history[0];
+    for index = 0 .. count in (output[index] := h[start + index]; ());
+    match Tokenizers.decode_ids tokenizer output count |> Tokenizers.as_decoded with
+    | None -> (print "decoding failed\n"; None)
+    | Some text -> (print `generated text: "{text}"\n`; Some GpuDone)
+  ;;
+
+  let print_token = fn produced limit next ->
+    let show = if limit < 0 then produced else limit;
+    print `token {produced}/{show}: {next}\n`
+  ;;
+
+  let step = fn model weights embedding norm tokenizer eos limit start token ->
+    let offset = cached[0];
+    ensure (offset + 1) >>= (fn data ->
+      let cache_view = as_cache (data, capacity[0] * row_bytes, offset);
+      let ids = [| token |];
+      match Forward.predict model weights embedding norm cache_view (ids, 1) |> Forward.as_token with
+      | None -> (print "generation failed\n"; None)
+      | Some next -> (
+        cached[0] := offset + 1;
+        if next == eos then finish tokenizer start
+        else (
+          append next;
+          let produced = length[0] - start;
+          print_token produced limit next;
+          if limit >= 0 && produced >= limit then finish tokenizer start
+          else step model weights embedding norm tokenizer eos limit start next
+        )
+      )
+    )
+  ;;
+
+  let run = fn model weights embedding norm tokenizer eos limit input ->
     match input with
     | None -> None
-    | Some (original, count) -> (
-      if limit < 0 || count + limit > max_context then (
-        print "generation exceeds context limit\n";
-        None
-      ) else (
-        let stride = (count + limit) * Cache.row_bytes;
-        match Gpu.alloc (2 * Decoder.layers * stride) with
+    | Some (ids, count) -> (
+      append_ids ids count;
+      let start = length[0];
+      let offset = cached[0];
+      let total = length[0];
+      let rows = total - offset;
+      if limit == 0 then finish tokenizer start
+      else if rows <= 0 then finish tokenizer start
+      else (
+        match ensure total with
         | None -> None
         | Some data -> (
-          let token = [| 0 |];
-          let output = array_fill_zeroes limit 0;
-          let generated = [| 0 |];
-          let status = [| Generating |];
-          for step = 0 .. limit in (
-            match status[0] with
-            | Generating -> (
-              # Prefill once, then append only the last sampled token.
-              let offset = if step == 0 then 0 else count + step - 1;
-              let cache = as_cache (data, stride, offset);
-              let ids = if step == 0 then original else token;
-              let rows = if step == 0 then count else 1;
-              match Forward.predict model weights embedding norm cache (ids, rows)
-              |> Forward.as_token with
-              | None -> (status[0] := Failed; ())
-              | Some next if next == eos -> (status[0] := Finished; ())
-              | Some next -> (
-                token[0] := next;
-                output[generated[0]] := next;
-                generated[0] := generated[0] + 1;
-                print `token {generated[0]}/{limit}: {next}\n`;
-                ()
-              )
+          let suffix = array_offset offset (history[0]);
+          let cache_view = as_cache (data, capacity[0] * row_bytes, offset);
+          match Forward.predict model weights embedding norm cache_view (suffix, rows) |> Forward.as_token with
+          | None -> (print "generation failed\n"; None)
+          | Some next -> (
+            cached[0] := total;
+            if next == eos then finish tokenizer start
+            else (
+              append next;
+              let produced = length[0] - start;
+              print_token produced limit next;
+              if limit >= 0 && produced >= limit then finish tokenizer start
+              else step model weights embedding norm tokenizer eos limit start next
             )
-            | _ -> ()
-          );
-          let _ = Gpu.free data;
-          match status[0] with
-          | Failed -> (print "generation failed\n"; None)
-          | _ -> (
-            # Decode the sequence together to preserve split UTF-8 characters.
-            match Tokenizers.decode_ids tokenizer output (generated[0])
-            |> Tokenizers.as_decoded with
-            | None -> (print "decoding failed\n"; None)
-            | Some text -> (print `generated text: "{text}"\n`; Some GpuDone)
           )
         )
       )
@@ -1530,11 +1700,14 @@ let final_norm = Gpu.weight m "model.norm.weight" hidden |> as_device;
 
 # Keep model resources alive for repeated REPL calls.
 let decoder_weights = final_norm >>= (fn norm -> Decoder.load_all m hidden);
-let chat = fn input: (String) ->
+let default_max_tokens = 512;
+let chat_n = fn max_tokens input ->
   embedding >>= (fn embedding ->
     final_norm >>= (fn norm ->
       decoder_weights >>= (fn weights ->
         Tokenizers.encode tokenizer input
-        |> Generation.run m weights embedding norm tokenizer max_new_tokens eos_token_id
+        |> Generation.run m weights embedding norm tokenizer eos_token_id max_tokens
       ))) |> as_status
 ;;
+let chat = fn input -> chat_n default_max_tokens input;;
+let reset_chat = fn () -> Generation.reset ();;

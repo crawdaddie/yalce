@@ -8738,11 +8738,27 @@ MirValueId mir_expr(MirBuilder *builder, Ast *ast, MirCtx *ctx) {
   case AST_STRING:
     return mir_const_string(builder, ast->type, ast, ast->data.AST_STRING.value,
                             ast->data.AST_STRING.length);
-  case AST_FMT_STRING:
-    if (ast->data.AST_LIST.len == 1) {
-      return mir_expr(builder, ast->data.AST_LIST.items, ctx);
+  case AST_FMT_STRING: {
+    // Non-print uses need one concatenated String value.
+    int count = ast->data.AST_LIST.len;
+    if (count == 0) {
+      return mir_const_string(builder, ast->type, ast, "", 0);
     }
-    return MIR_NO_VALUE;
+    MirValueId result = mir_expr(builder, ast->data.AST_LIST.items, ctx);
+    if (result == MIR_NO_VALUE) {
+      return MIR_NO_VALUE;
+    }
+    for (int i = 1; i < count; i++) {
+      MirValueId part = mir_expr(builder, ast->data.AST_LIST.items + i, ctx);
+      result =
+          mir_emit_op2(builder, MIR_OP_KIND_STRING_ADD,
+                       ast->type ? ast->type : &t_string, ast, result, part);
+      if (result == MIR_NO_VALUE) {
+        return MIR_NO_VALUE;
+      }
+    }
+    return result;
+  }
   case AST_VOID:
     return mir_const_void(builder, ast->type, ast);
   case AST_TYPE_DECL:
@@ -9091,6 +9107,8 @@ static const char *mir_op_kind_name(MirOpKind kind) {
     return "drop";
   case MIR_OP_KIND_DROP_REUSE:
     return "drop-reuse";
+  case MIR_OP_KIND_STRING_ADD:
+    return "string_add";
   }
   return "op.unknown";
 }

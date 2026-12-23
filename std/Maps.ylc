@@ -1,0 +1,271 @@
+import std/Hash;
+
+# Next maps
+# RBTree: persistent ordered keys and range queries. Reuse the Perceus tree tests.
+# HashMap: mutable open addressing for frequent updates in place.
+# IntMap: Patricia trie for sparse integer keys.
+
+# New bindings shadow older ones, as in Patterns.plist.
+let Assoc = module () ->
+  let empty = fn () -> [];;
+  let add = fn key value entries -> (key, value)::entries;;
+  let get = fn key entries ->
+    match entries with
+    | [] -> None
+    | (name, value)::rest -> if key == name then Some value else get key rest
+  ;;
+;
+
+# Persistent string keys. Versions share unchanged T values.
+# Hash Array Mapped Trie
+let HAMT = module () ->
+  type Node =
+    | Empty
+    | Bucket of (Uint64, List of (String, T))
+    | Branch of (Uint64, Array of Node)
+  ;
+  type Map = (root: Node, size: Int);
+
+  # Let the first add or a typed lookup determine the value type.
+  let empty = fn () -> Map Empty 0;;
+
+  # Consume five bits per level. A bucket stores the remaining hash.
+  let width = 32u64;
+  let bits = fn () ->
+    let size = Hash.u64_to_int width;
+    let masks = array_fill_zeroes size 1u64;
+    masks[0] := 1u64;
+    for i = 1 .. size in (masks[i] := masks[i - 1] * 2u64);
+    masks
+  ;;
+  let masks = bits ();
+  let bit = fn hash ->
+    masks[Hash.u64_to_int (Hash.u64_bit_and hash (width - 1u64))]
+  ;;
+
+  # Count occupied slots below the requested bit in the packed child array.
+  let count = fn n total ->
+    if n == 0u64 then total
+    else count (Hash.u64_bit_and n (n - 1u64)) (total + 1)
+  ;;
+  let rank = fn bitmap mask -> count (Hash.u64_bit_and bitmap (mask - 1u64)) 0;;
+
+  let lookup = fn hash key node ->
+    match node with
+    | Empty -> None
+    | Bucket (h, entries) -> if hash == h then Assoc.get key entries else None
+    | Branch (bitmap, children) -> (
+      let mask = bit hash;
+      if Hash.u64_bit_and bitmap mask == 0u64 then None
+      else lookup (hash / width) key (children[rank bitmap mask])
+    )
+  ;;
+
+  let get = fn key map ->
+    lookup (Hash.hash_string key) key map.root
+  ;;
+
+  # Distinct hashes eventually diverge. Shared prefixes need only one child.
+  let split = fn h entries k other ->
+    let a = bit h;
+    let b = bit k;
+    if a == b then Branch (a, [|split (h / width) entries (k / width) other|])
+    else (
+      let left = Bucket (h / width, entries);
+      let right = Bucket (k / width, other);
+      if a < b then Branch (a + b, [|left, right|])
+      else Branch (a + b, [|right, left|])
+    )
+  ;;
+
+  let upsert = fn key value entries ->
+    match entries with
+    | [] -> ([(key, value),], 1)
+    | (name, old)::rest ->
+      if key == name then ((key, value)::rest, 0)
+      else (
+        let tail, added = upsert key value rest;
+        ((name, old)::tail, added)
+      )
+  ;;
+
+  # Copy only the changed path. All other subtrees stay shared.
+  let patch = fn children index extra child ->
+    let size = array_size children + extra;
+    let out = array_fill_zeroes size child;
+    for i = 0 .. index in (out[i] := children[i]);
+    out[index] := child;
+    for i = (index + 1) .. size in (out[i] := children[i - extra]);
+    out
+  ;;
+
+  let insert = fn hash key value node ->
+    match node with
+    | Empty -> (Bucket (hash, [(key, value),]), 1)
+    | Bucket (h, entries) ->
+      if h == hash then (
+        let updated, added = upsert key value entries;
+        (Bucket (h, updated), added)
+      )
+      else (split h entries hash [(key, value),], 1)
+    | Branch (bitmap, children) -> (
+      let mask = bit hash;
+      let index = rank bitmap mask;
+      let extra = if Hash.u64_bit_and bitmap mask == 0u64 then 1 else 0;
+      let updated, added =
+        if extra == 1 then (Bucket (hash / width, [(key, value),]), 1)
+        else insert (hash / width) key value (children[index])
+      ;
+      let next = if extra == 1 then bitmap + mask else bitmap;
+      (Branch (next, patch children index extra updated), added)
+    )
+  ;;
+
+  let add = fn key value map ->
+    let root, added = insert (Hash.hash_string key) key value map.root;
+    Map root (map.size + added)
+  ;;
+;
+
+
+let SmallMap = module () ->
+  # Read-heavy crossover from test/bench_maps.py. Promotion costs one rebuild.
+  let limit = 128;
+  let empty = fn () -> HAMT.Map HAMT.Empty 0;;
+
+  # A single bucket holds the list until promotion.
+  let get = fn key map ->
+    if map.size > limit then HAMT.get key map
+    else HAMT.lookup 0u64 key map.root
+  ;;
+
+  let promote = fn entries trie ->
+    match entries with
+    | [] -> trie
+    | (key, value)::rest -> promote rest (HAMT.add key value trie)
+  ;;
+
+  let add = fn key value map ->
+    if map.size > limit then HAMT.add key value map
+    else (
+      let root, added = match map.root with
+        | HAMT.Bucket (_, entries) -> (
+          match Assoc.get key entries with
+          | None -> (HAMT.Bucket (0u64, Assoc.add key value entries), 1)
+          | Some _ -> HAMT.insert 0u64 key value map.root
+        )
+        | _ -> HAMT.insert 0u64 key value map.root
+      ;
+      let size = map.size + added;
+      match root with
+      | HAMT.Bucket (_, entries) if size > limit -> promote entries (HAMT.Map HAMT.Empty 0)
+      | _ -> HAMT.Map root size
+    )
+  ;;
+;
+
+let test = module () ->
+
+  open std/Dynamics;
+  let b = HAMT.empty () |> HAMT.add "freq" (Dynamic 440.) |> HAMT.add "name" (Dynamic "hat");
+  let c = b |> HAMT.add "freq" (Dynamic 880.) |> HAMT.add "note" (Dynamic 60);
+
+  let test_missing = match HAMT.get "note" b with | None -> true | _ -> false;
+  let test_size = b.size == 2 && c.size == 3;
+  let freq = fn m ->
+    match HAMT.get "freq" m with | Some v -> read_or v 0. | None -> 0.
+  ;;
+  let test_empty = freq (HAMT.empty ()) == 0.;
+  let test_replace = freq b == 440. && freq c == 880.;
+  let test_name = match HAMT.get "name" c with
+    | Some v -> read_or v "" == "hat"
+    | None -> false
+  ;
+
+  let test_shared = fn () ->
+    let ref = Dynamic 1;
+    let original = HAMT.add "x" ref (HAMT.empty ());
+    let extended = HAMT.add "y" (Dynamic 2) original;
+    let changed = ref := 3;
+    let read = fn m ->
+      match HAMT.get "x" m with | Some v -> read_or v 0 | None -> 0
+    ;;
+    changed && read original == 3 && read extended == 3
+  ;;
+
+  # Force a collision and a split at the last hash fragment.
+  let number = fn hash key root ->
+    match HAMT.lookup hash key root with | Some v -> read_or v 0 | None -> 0
+  ;;
+  let test_collisions = fn () ->
+    let high = 9223372036854775808u64;
+    let first, _ = HAMT.insert 0u64 "a" (Dynamic 1) HAMT.Empty;
+    let pair, added = HAMT.insert 0u64 "b" (Dynamic 2) first;
+    let tree, _ = HAMT.insert high "c" (Dynamic 3) pair;
+    let next, replaced = HAMT.insert 0u64 "b" (Dynamic 4) tree;
+       added == 1 && replaced == 0
+    && number 0u64 "b" tree == 2 && number 0u64 "b" next == 4
+    && number 0u64 "a" next == 1 && number high "c" next == 3
+    && number 0u64 "missing" next == 0
+  ;;
+
+  let test_strings = fn () ->
+    let names = HAMT.empty () |> HAMT.add "a" "kick" |> HAMT.add "b" "hat";
+    let next = HAMT.add "a" "snare" names;
+       HAMT.get "a" names == Some "kick"
+    && HAMT.get "a" next == Some "snare"
+    && HAMT.get "b" next == Some "hat"
+  ;;
+
+  let test_records = fn () ->
+    let notes = HAMT.empty ()
+      |> HAMT.add "a" (note: 60, name: "lead")
+      |> HAMT.add "b" (note: 62, name: "bass");
+    match HAMT.get "a" notes with
+    | Some v -> v.note == 60 && v.name == "lead"
+    | None -> false
+  ;;
+
+  let fill = fn i map ->
+    if i == 0 then map else fill (i - 1) (HAMT.add (str i) i map)
+  ;;
+  let check = fn i map ->
+    if i == 0 then true else (
+      match HAMT.get (str i) map with
+      | Some v -> v == i && check (i - 1) map
+      | None -> false
+    )
+  ;;
+  let test_many = fn () ->
+    let size = 512;
+    let map = fill size (HAMT.empty ());
+    map.size == size && check size map
+  ;;
+
+  let test_assoc = fn () ->
+    let a = Assoc.empty () |> Assoc.add "note" 60;
+    let b = Assoc.add "note" 62 a;
+       Assoc.get "note" a == Some 60 && Assoc.get "note" b == Some 62
+    && Assoc.get "missing" b == None
+  ;;
+
+  let test_promotion = fn () ->
+    let seed = fn i m ->
+      if i == 0 then m else seed (i - 1) (SmallMap.add (str i) i m)
+    ;;
+    let n = SmallMap.limit;
+    let full = seed n (SmallMap.empty ());
+    let updated = SmallMap.add "1" 0 full;
+    let large = SmallMap.add "extra" n updated;
+    let next = SmallMap.add "1" 1 large;
+       updated.size == n && large.size == n + 1 && next.size == large.size
+    && SmallMap.get "1" full == Some 1 && SmallMap.get "1" large == Some 0
+    && SmallMap.get "extra" updated == None && SmallMap.get "extra" next == Some n
+    && check n next
+  ;;
+
+  let test_small_strings = fn () ->
+    let m = SmallMap.empty () |> SmallMap.add "name" "hat";
+    SmallMap.get "name" m == Some "hat"
+  ;;
+;

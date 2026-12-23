@@ -1,0 +1,12 @@
+open QwenGpu;
+
+let FlashAttention = module () ->
+  let kernel = Gpu.compile "flash_attention";
+  let tile = 64;
+  let width = 64;
+
+  let forward = fn queries heads args ->
+    let tiles = (queries + tile - 1) / tile;
+    kernel >>= (fn function -> Gpu.launch_grid function (tiles * heads) 1 args)
+  ;;
+;

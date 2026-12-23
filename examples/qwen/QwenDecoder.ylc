@@ -1,0 +1,94 @@
+open QwenWeights;
+open QwenLayers;
+
+let Decoder = module () ->
+  let layers = 24;
+
+  # Upload each block once; predictions borrow its resident weights.
+  let load = fn model index hidden ->
+    DecoderLoad.start model index hidden
+    |> DecoderLoad.step InputNorm
+    |> DecoderLoad.step Qkv
+    |> DecoderLoad.step AttentionOutput
+    |> DecoderLoad.step PostNorm
+    |> DecoderLoad.step MlpIn
+    |> DecoderLoad.step Down
+    |> DecoderLoad.finish
+  ;;
+
+  let free = fn layer: (DecoderWeights) ->
+    let _ = Gpu.free layer.norm;
+    let _ = free_qkv_layers layer.qkv;
+    let _ = Linear.free layer.o;
+    let _ = Gpu.free layer.post;
+    let _ = free_mlp_layers layer.mlp;
+    Linear.free layer.down
+  ;;
+
+  # Stop loading at the first failure and release completed layers.
+  let load_all = fn model hidden ->
+    load model 0 hidden >>= (fn first ->
+      let weights = array_fill_const layers first;
+      let loaded = [| 1 |];
+      let result = [| Some GpuDone |];
+      for index = 1 .. layers in (
+        result[0] := result[0] >>= (fn done ->
+          load model index hidden <&> (fn layer ->
+            weights[index] := layer;
+            loaded[0] := index + 1;
+            GpuDone
+          )
+        );
+        ()
+      );
+      match result[0] with
+      | Some GpuDone -> Some weights
+      | None -> (
+        for index = 0 .. loaded[0] in (let _ = free (weights[index]); ());
+        None
+      )
+    )
+  ;;
+
+  let calculate = fn cache index layer: (DecoderWeights) value: (Calculation) ->
+    let attended = Gpu.keep (Some value) (fn skip -> Gpu.free skip.data) (fn skip ->
+      (Some value
+        >>= (RmsNorm.apply layer.norm)
+        # |> Plots.stage "02-rmsnorm" "RMSNorm before attention"
+        >>= (qkv_forward layer.qkv)
+        # |> Plots.projections "03-projection" "Learned QKV projections"
+        >>= (Rope.forward cache.offset)
+        # |> Plots.projections "04-rope" "Position-dependent Q and K rotation"
+        >>= (Attention.forward cache index)
+        # |> Plots.stage "05-attention" "Causal grouped attention: weighted V per query"
+        >>= (Linear.residual skip layer.o))
+      |> as_result
+      # |> Plots.stage "07-residual" "Attention output plus original input";
+    );
+    match attended with
+    | None -> None
+    | Some value -> (
+      let value = as_calculation value;
+      Gpu.keep (Some value) (fn skip -> Gpu.free skip.data) (fn skip ->
+        (Some value
+          >>= (RmsNorm.apply layer.post)
+          # |> Plots.stage "08-postnorm" "RMSNorm before MLP"
+          >>= (mlp_forward layer.mlp)
+          #|> Plots.stage "09-swiglu" "MLP expansion: SiLU(gate) times up"
+          >>= (Linear.residual skip layer.down))
+        |> as_result
+        #|> Plots.stage "11-block" "Decoder block output: second residual"
+      )
+    )
+  ;;
+
+  let forward = fn cache weights: (Array of DecoderWeights) index: (Int) value: (Calculation) ->
+    calculate cache index (weights[index]) value |> as_result
+  ;;
+
+  let rest = fn cache weights index value ->
+    if index >= layers then Some value
+    else forward cache weights index value
+    >>= (fn next -> rest cache weights (index + 1) next)
+  ;;
+;

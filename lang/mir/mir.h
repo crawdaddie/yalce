@@ -193,6 +193,7 @@ typedef enum {
   MIR_OP_KIND_FROM_DYNAMIC,
   MIR_OP_KIND_DYNAMIC_SET,
   MIR_OP_KIND_DYNAMIC_REBOX,
+  MIR_OP_KIND_STRING_ADD,
 } MirOpKind;
 
 typedef enum {

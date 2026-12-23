@@ -1,0 +1,165 @@
+# Qwen 2.5 checkpoint loading: mmap'ed safetensors with a small JSON header.
+# Shared C externs for the qwen example modules live here too; externs link
+# by binding name, so every module reaches them through `open QwenModel`.
+
+import std/Json;
+open std/Opt;
+
+let mmap_file = extern fn Ptr -> Ptr;
+
+let mmap_file_size = extern fn Ptr -> Int;
+let mmap_file_read = extern fn Ptr -> Int -> Int -> String;
+let mmap_file_ptr = extern fn Ptr -> Int -> Ptr;
+let munmap_file = extern fn Ptr -> Int -> ();
+let strlen = extern fn Ptr -> Int;
+let from_cstr = extern fn Int -> Ptr -> String;
+let string_add = extern fn String -> String -> String;
+let int64_from_int = extern fn Int -> Uint64;
+let int64_str = extern fn Uint64 -> String;
+let char_to_int = extern fn Char -> Int;
+let lshift = extern fn Int -> Int -> Int;
+
+let memcmp = extern fn Ptr -> Ptr -> Uint64 -> Int;
+
+let fopen = extern fn Ptr -> Ptr -> Ptr;
+let fread = extern fn Ptr -> Uint64 -> Uint64 -> Ptr -> Uint64;
+let fwrite = extern fn Ptr -> Uint64 -> Uint64 -> Ptr -> Uint64;
+let fputc = extern fn Int -> Ptr -> Int;
+let fseek = extern fn Ptr -> Int -> Int -> Int;
+let ftell = extern fn Ptr -> Int;
+let fclose = extern fn Ptr -> Int;
+
+type MappedTensor = (
+  data: Ptr,
+  count: Int,
+  stride: Int,
+  shape: Ptr
+);
+
+type QwenModel = (
+  file: Ptr,
+  file_size: Int,
+  header: Ptr,
+  header_bytes: Int,
+  embedding: MappedTensor,
+  tensor_ptrs: Array of Ptr,
+  tensor_counts: Array of Int,
+  tensor_strides: Array of Int
+);
+
+let as_qwen = fn model: (QwenModel) -> model;;
+
+
+
+let header_size = fn bytes ->
+  char_to_int (bytes[0])
+  + lshift (bytes[1] |> char_to_int) 8
+  + lshift (bytes[2] |> char_to_int) 16
+  + lshift (bytes[3] |> char_to_int) 24
+;;
+
+let read_header = fn file ->
+  let prefix = mmap_file_read file 0 8;
+  let size = header_size prefix;
+  mmap_file_read file 8 size
+;;
+
+let json_array_int = fn idx object ->
+  Json.int (Json.array_get_idx idx object)
+;;
+
+let dtype_size = fn dtype ->
+  if dtype == "BF16" then 2
+  else if dtype == "F32" then 4
+  else if dtype == "F16" then 2
+  else 1
+;;
+
+let map_tensor = fn file data_offset tensor ->
+  Json.get "data_offsets" tensor
+  >>= (fn offsets ->
+    let start = json_array_int 0 offsets;
+    let end = json_array_int 1 offsets;
+    Json.get "dtype" tensor <&> (fn dtype ->
+      (start, end, dtype_size (Json.string dtype))
+    )
+  )
+  >>= (fn metadata ->
+    let (start, end, stride) = metadata;
+    Json.get "shape" tensor <&> (fn shape ->
+      let data = mmap_file_ptr file (data_offset + start);
+      (data, (end - start) / stride, stride, shape)
+    )
+  )
+;;
+
+
+let print_embedding_info = fn header ->
+  match header |> Json.get "model.embed_tokens.weight" with
+  | Some tensor_jo -> (
+    let dtype = tensor_jo |> Json.get "dtype";
+    let shape = tensor_jo |> Json.get "shape";
+    match dtype with
+    | Some dtype -> print `dtype: {Json.string dtype}\n`
+    | _ -> ();
+    match shape with
+    | Some shape -> (
+      print `shape: {shape |> Json.array_get_idx 0 |> Json.int}`;
+      print ` x {shape |> Json.array_get_idx 1 |> Json.int}\n`
+    )
+    | _ -> ()
+  )
+  | _ -> print "embedding tensor not found\n"
+;;
+
+# let embeddings =
+let empty_model = fn () ->
+  (Ptr 0, 0, Ptr 0, 0, (Ptr 0, 0, 0, Ptr 0),
+    array_fill_zeroes 0 (Ptr 0),
+    array_fill_zeroes 0 0,
+    array_fill_zeroes 0 0)
+;;
+
+let load_model = fn model_path ->
+  match mmap_file_size (cstr model_path) with
+  | 0 -> empty_model ()
+  | size -> (
+    let file_size = size;
+    let file = mmap_file (cstr model_path);
+    let prefix = mmap_file_read file 0 8;
+    let header_bytes = header_size prefix;
+    let source = read_header file;
+    let header = Json.parse source;
+    print_embedding_info header;
+    # Chain optional lookups, then unwrap the completed model once.
+    let model = Json.get "model.embed_tokens.weight" header
+    >>= (fn tensor-> map_tensor file (8 + header_bytes) tensor)
+    <&> (fn tensor ->
+      let (data, count, stride, shape) = tensor;
+      let embedding = (data, count, stride, shape);
+      print `mapped embedding: {count} values, {stride} bytes/value\n`;
+      print `storage: {data}, shape: {shape}\n`;
+      let tensor_total = Json.length header;
+      let tensor_ptrs = array_fill_zeroes tensor_total (Ptr 0);
+      let tensor_counts = array_fill_zeroes tensor_total 0;
+      let tensor_strides = array_fill_zeroes tensor_total 0;
+      for index = 0 .. tensor_total in (
+        let tensor = Json.value index header;
+        match map_tensor file (8 + header_bytes) tensor with
+        | Some (data, count, stride, _) -> (
+          tensor_ptrs[index] := data;
+          tensor_counts[index] := count;
+          tensor_strides[index] := stride;
+          ()
+        )
+        | _ -> ()
+      );
+      print `registered {tensor_total} header entries\n`;
+      (file, file_size, header, header_bytes, embedding,
+        tensor_ptrs, tensor_counts, tensor_strides)
+    );
+    match model with
+    | Some value -> value
+    | None -> empty_model ()
+  )
+;;

@@ -1,0 +1,218 @@
+# CUDA driver context, kernel launches and FP32 calculation buffers.
+
+open QwenKernels;
+
+let cuStreamCreate = extern fn Ptr -> Int -> Int;
+let cuStreamSynchronize = extern fn Ptr -> Int;
+let cuInit = extern fn Int -> Int;
+let cuDeviceGet = extern fn Ptr -> Int -> Int;
+let cuDevicePrimaryCtxRetain = extern fn Ptr -> Int -> Int;
+let cuCtxSetCurrent = extern fn Ptr -> Int;
+let cuMemAllocAsync = extern fn Ptr -> Uint64 -> Ptr -> Int;
+let cuMemFreeAsync = extern fn Uint64 -> Ptr -> Int;
+let cuMemcpyHtoD_v2 = extern fn Uint64 -> Ptr -> Uint64 -> Int;
+let cuMemcpyDtoDAsync_v2 = extern fn Uint64 -> Uint64 -> Uint64 -> Ptr -> Int;
+let cuMemcpyDtoH_v2 = extern fn Ptr -> Uint64 -> Uint64 -> Int;
+
+let cuLaunchKernel = extern fn Ptr -> Int -> Int -> Int -> Int -> Int -> Int -> Int -> Ptr -> Ptr -> Ptr -> Int;
+
+# Layer stages accept parameters first and calculation last for |> composition.
+type Precision = | BF16 | F32;
+type Calculation = (data: Uint64, rows: Int, width: Int, precision: Precision);
+let as_calculation = fn value: (Calculation) -> value;;
+let as_result = fn value: (Option of Calculation) -> value;;
+let as_bytes = fn value: (Array of Char) -> value;;
+
+# Keep allocations, kernels and frees ordered on a blocking stream. Downloads wait for results.
+let as_device = fn value: (Option of Uint64) -> value;;
+
+type GpuStatus = | GpuDone;
+let as_status = fn value: (Option of GpuStatus) -> value;;
+let as_kernel = fn value: (Option of Ptr) -> value;;
+let as_download = fn value: (Option of Array of Char) -> value;;
+
+let Gpu = module () ->
+  let success = 0;
+  let threads = 128;
+  let warp_size = 32;
+  let f32_bytes = 4;
+  let bf16_bytes = 2;
+  let device_index = 0;
+  let init_flags = 0;
+  let cuDevicePrimaryCtxRelease = extern fn Int -> Int;
+
+  let check = fn label status ->
+    if status == success then Some GpuDone
+    else (print `{label}: CUDA status {status}\n`; None)
+  ;;
+
+  let device = fn index ->
+    let output = [| 0 |];
+    check "get device" (cuDeviceGet (cstr output) index)
+    <&> (fn done -> output[0])
+  ;;
+
+  let context = fn device ->
+    let output = [| Ptr 0 |];
+    check "retain context" (cuDevicePrimaryCtxRetain (cstr output) device)
+    >>= (fn done ->
+      match check "set context" (cuCtxSetCurrent (output[0])) with
+      | Some GpuDone -> Some (output[0])
+      | None -> (
+        let _ = check "release context" (cuDevicePrimaryCtxRelease device);
+        None
+      )
+    )
+  ;;
+
+  let initialize = fn () ->
+    check "initialize" (cuInit init_flags)
+    >>= (fn done -> device device_index)
+    >>= context
+  ;;
+
+  # A blocking stream orders synchronous host transfers with the legacy stream.
+  let stream = [| Ptr 0 |];
+  let ready = initialize () >>= (fn context ->
+    let blocking = 0;
+    check "create stream" (cuStreamCreate (cstr stream) blocking)
+  );
+
+  let sync = fn () -> check "synchronize" (cuStreamSynchronize (stream[0]));;
+
+  let alloc = fn bytes -> (
+      ready >>= (fn context ->
+        let output = [| int64_from_int 0 |];
+        check "allocate" (cuMemAllocAsync (cstr output) (int64_from_int bytes) (stream[0]))
+        <&> (fn done -> output[0])
+      )
+    ) |> as_device
+  ;;
+
+  let free = fn buffer -> check "free" (cuMemFreeAsync buffer (stream[0]));;
+
+  # Transfer ownership only when the dependent operation succeeds.
+  let keep = fn resource: (Option of T) dispose: (T -> Option of GpuStatus) use: (T -> Option of U) ->
+    resource >>= (fn value ->
+      match use value with
+      | Some result -> Some result
+      | None -> (let _ = dispose value; None)
+    )
+  ;;
+
+  # Bind an owned resource; downstream failure runs its cleanup.
+  let (>>!) = fn owned use ->
+    let (resource, dispose) = owned;
+    keep resource dispose use
+  ;;
+
+  # Temporary resources are released on both paths.
+  let using = fn resource: (Option of T) dispose: (T -> Option of GpuStatus) use: (T -> Option of U) ->
+    resource >>= (fn value ->
+      let result = use value;
+      let released = dispose value;
+      result >>= (fn output -> released <&> (fn done -> output))
+    )
+  ;;
+
+  let buffer = fn bytes: (Int) use: (Uint64 -> Option of T) -> keep (alloc bytes) free use;;
+
+  let temporary = fn bytes: (Int) use: (Uint64 -> Option of T) -> using (alloc bytes) free use;;
+
+  let release = fn buffer: (Uint64) result: (Option of T) ->
+    let released = free buffer;
+    result >>= (fn value -> released <&> (fn done -> value))
+  ;;
+
+  let upload = fn output: (Uint64) data: (Ptr) bytes: (Int) ->
+    check "upload" (cuMemcpyHtoD_v2 output data (int64_from_int bytes))
+  ;;
+
+  let read = fn host: (Ptr) input: (Uint64) bytes: (Int) ->
+    check "download" (cuMemcpyDtoH_v2 host input (int64_from_int bytes))
+  ;;
+
+  # All entry points share one cached module, including embedding lookup.
+  let layer_module = ready >>= (fn context ->
+    Kernels.compile_module "instruct_kernels.cu" layer_source
+  ) |> as_kernel;
+
+  let compile = fn name: (String) -> (
+    layer_module >>= (fn handle -> Kernels.find_function handle name)
+  ) |> as_kernel
+  ;;
+
+  let launch_blocks = fn function: (Ptr) blocks: (Int) rows: (Int) size: (Int) args: (Array of Ptr) ->
+    let status = cuLaunchKernel function blocks rows 1
+    size 1 1 0 (stream[0]) (cstr args) (Ptr 0);
+    check "launch" status
+  ;;
+
+  let launch_grid = fn function blocks rows args ->
+    launch_blocks function blocks rows threads args
+  ;;
+
+  let launch = fn function columns rows args ->
+    launch_grid function ((columns + threads - 1) / threads) rows args
+  ;;
+
+  let column_blocks = fn columns: (Int) ->
+    let warps = threads / warp_size;
+    (columns + warps - 1) / warps
+  ;;
+
+  let copy = fn output input bytes ->
+    check "device copy" (cuMemcpyDtoDAsync_v2 output input (int64_from_int bytes) (stream[0]))
+  ;;
+
+  let download = fn value: (Calculation) -> (
+      let bytes = value.rows * value.width * f32_bytes;
+      let host = array_fill_zeroes bytes (char_of_int 0);
+      match read (cstr host) value.data bytes with
+      | Some done -> Some (as_bytes host)
+      | None -> None
+    ) |> as_download
+  ;;
+
+  # Resolve by name and validate BF16 storage before uploading a layer weight.
+  let weight = fn model: (QwenModel) name count -> (
+      match Json.get name model.header with
+      | None -> (print `missing tensor: {name}\n`; None)
+      | Some object -> (
+        match map_tensor model.file (8 + model.header_bytes) object with
+        | Some mapped -> (
+          let (data, actual, stride, _) = mapped;
+          if actual != count || stride != bf16_bytes then
+          (print `invalid tensor: {name}\n`; None)
+          else (
+            let bytes = count * stride;
+            buffer bytes (fn output: (Uint64) ->
+              upload output data bytes <&> (fn done -> output)
+            )
+          )
+        )
+        | _ -> (print `invalid tensor: {name}\n`; None)
+      )
+    ) |> as_device
+  ;;
+
+  # Upload one validated BF16 tensor into a byte range of an existing buffer.
+  let weight_into = fn model: (QwenModel) name: (String) count: (Int) offset: (Int) destination: (Uint64) ->
+    match Json.get name model.header with
+    | None -> (print `missing tensor: {name}\n`; None)
+    | Some object -> (
+      match map_tensor model.file (8 + model.header_bytes) object with
+      | Some mapped -> (
+        let (data, actual, stride, _) = mapped;
+        if actual != count || stride != bf16_bytes then
+        (print `invalid tensor: {name}\n`; None)
+        else
+        check "upload" (cuMemcpyHtoD_v2
+          (destination + int64_from_int offset) data (int64_from_int (count * stride)))
+      )
+      | _ -> (print `invalid tensor: {name}\n`; None)
+    )
+  ;;
+;
+
+open Gpu;

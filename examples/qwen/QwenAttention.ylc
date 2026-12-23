@@ -1,0 +1,150 @@
+open QwenLinear;
+open QwenFlashAttention;
+
+# base is the single owner buffer behind borrowed q/k/v slices; 0 when
+# the three calculations are owned separately.
+type QkvValues = (base: Uint64, q: Calculation, k: Calculation, v: Calculation);
+let as_qkv = fn value: (QkvValues) -> value;;
+
+type KvCache = (data: Uint64, stride: Int, offset: Int);
+let as_cache = fn value: (KvCache) -> value;;
+
+let Cache = module () ->
+  let kv_width = 128;
+  let append_row = Gpu.compile "append_kv";
+  let row_bytes = kv_width * Gpu.bf16_bytes;
+
+  # Each layer owns adjacent K and V spans for one request.
+  let append = fn cache: (KvCache) index value: (QkvValues) ->
+    let keys = cache.data + int64_from_int (index * 2 * cache.stride);
+    let values = keys + int64_from_int cache.stride;
+    let offset = int64_from_int (cache.offset * row_bytes);
+    let bytes = value.q.rows * row_bytes;
+    (if Graph.active () then (
+      let keys_arg = [| keys |];
+      let values_arg = [| values |];
+      let k_arg = [| value.k.data |];
+      let v_arg = [| value.v.data |];
+      let width_arg = [| kv_width |];
+      append_row >>= (fn kernel -> Gpu.launch kernel kv_width 1
+        [| cstr keys_arg, cstr values_arg, cstr k_arg, cstr v_arg, cstr width_arg, cstr Graph.recording |])
+    ) else (
+      Gpu.copy (keys + offset) value.k.data bytes
+      >>= (fn done -> Gpu.copy (values + offset) value.v.data bytes)
+    ))
+    <&> (fn done -> (keys, values))
+  ;;
+;
+
+type QkvLayers = | PackedQkv of Projection | SplitQkv of (Projection, Projection, Projection);
+
+# Transfer Q and K together so a failed V projection releases both.
+let qkv_pair = fn q_layer: (Projection) k_layer: (Projection) value: (Calculation) ->
+  (Linear.apply q_layer value, (fn q -> Gpu.free q.data))
+  >>! (fn q -> Linear.apply k_layer value <&> (fn k -> (q, k)))
+;;
+
+let qkv_free_pair = fn values: (Calculation, Calculation) ->
+  let (q, k) = values;
+  Gpu.free k.data >>= (fn done -> Gpu.free q.data)
+;;
+
+let qkv_separate = fn q_layer: (Projection) k_layer: (Projection) v_layer: (Projection) value: (Calculation) ->
+  ((qkv_pair q_layer k_layer value, qkv_free_pair)
+    >>! (fn values ->
+      let (q, k) = values;
+      Linear.apply v_layer value <&> (fn v ->
+        as_qkv (int64_from_int 0, q, k, v))
+    ))
+  |> Gpu.release value.data
+;;
+
+# One packed apply; q/k/v borrow the output and only the base is freed.
+let qkv_packed = fn group: (Projection) value: (Calculation) ->
+  let kv_width = Cache.kv_width;
+  let q_width = group.outputs - 2 * kv_width;
+  project_planes group q_width kv_width value
+  <&> (fn base: (Uint64) ->
+    let stride = value.rows * Gpu.bf16_bytes;
+    let k = base + int64_from_int (q_width * stride);
+    let v = k + int64_from_int (kv_width * stride);
+    as_qkv (base,
+      as_calculation (base, value.rows, q_width, BF16),
+      as_calculation (k, value.rows, kv_width, BF16),
+      as_calculation (v, value.rows, kv_width, BF16))
+  )
+  |> Gpu.release value.data
+;;
+
+let qkv_forward = fn layers: (QkvLayers) value: (Calculation) ->
+  match layers with
+  | PackedQkv group -> qkv_packed group value
+  | SplitQkv (q, k, v) -> qkv_separate q k v value
+;;
+
+let Rope = module () ->
+  let function = Gpu.compile "rope";
+  let head_width = FlashAttention.width;
+  let theta = 1000000.;
+
+  let apply = fn offset value: (Calculation) ->
+    let values_arg = [| value.data |];
+    let offset_arg = [| offset |];
+    let tokens_arg = [| value.rows |];
+    let heads_arg = [| value.width / head_width |];
+    let width_arg = [| head_width |];
+    let theta_arg = [| theta |];
+
+    function >>= (fn kernel ->
+      Gpu.launch kernel (value.rows * value.width / 2) 1
+      [| cstr values_arg, cstr offset_arg, cstr tokens_arg,
+        cstr heads_arg, cstr width_arg, cstr theta_arg, cstr Graph.recording |]
+    )
+  ;;
+
+  # Prefill positions begin at offset; V passes through unchanged.
+  let forward = fn offset value ->
+    let value = as_qkv value;
+    apply offset value.q
+    >>= (fn done -> apply offset value.k)
+    <&> (fn done -> value)
+  ;;
+;
+
+let Attention = module () ->
+  let decode_threads = 1024;
+  let decode = Gpu.compile "decode_attention";
+
+  let forward = fn cache: (KvCache) index value ->
+    let value = as_qkv value;
+    let queries = value.q.rows;
+    let heads = value.q.width / Rope.head_width;
+    let kv_heads = value.k.width / Rope.head_width;
+
+    let result = Cache.append cache index value >>= (fn (keys, values) ->
+      Gpu.buffer (queries * value.q.width * Gpu.bf16_bytes) (fn output: (Uint64) ->
+        let q_arg = [| value.q.data |];
+        let k_arg = [| keys |];
+        let v_arg = [| values |];
+        let output_arg = [| output |];
+        let offset_arg = [| cache.offset |];
+        let queries_arg = [| queries |];
+        let heads_arg = [| heads |];
+        let kv_arg = [| kv_heads |];
+        let width_arg = [| Rope.head_width |];
+
+        let args = [| cstr q_arg, cstr k_arg, cstr v_arg, cstr output_arg,
+          cstr offset_arg, cstr queries_arg, cstr heads_arg, cstr kv_arg, cstr width_arg, cstr Graph.recording |];
+        (if queries == 1 then
+          decode >>= (fn function -> Gpu.launch_blocks function heads 1 decode_threads args)
+        else FlashAttention.forward queries heads args)
+        <&> (fn done -> as_calculation (output, queries, value.q.width, BF16))
+      )
+    );
+    # Packed q/k/v share one base; separate values own their buffers.
+    if value.base != int64_from_int 0 then result |> Gpu.release value.base
+    else
+    result |> Gpu.release value.q.data |> Gpu.release value.k.data
+    |> Gpu.release value.v.data
+  ;;
+;

@@ -1,0 +1,111 @@
+open QwenBlas;
+
+type Projection = (weight: Uint64, bias: Uint64, inputs: Int, outputs: Int);
+let as_projection = fn value: (Projection) -> value;;
+let Linear = module () ->
+  let function = Gpu.compile "linear";
+  let vector = Gpu.compile "vector_bf";
+  let bias_kernel = Gpu.compile "bias_bf";
+
+  let load = fn model name inputs outputs ->
+    (Gpu.weight model (string_add name ".weight") (inputs * outputs), Gpu.free)
+    >>! (fn weight ->
+      Gpu.weight model (string_add name ".bias") outputs
+      <&> (fn bias -> as_projection (weight, bias, inputs, outputs))
+    )
+  ;;
+
+  # beta=1 folds the residual into the projection destination.
+  let project = fn layer: (Projection) value: (Calculation) output: (Uint64) beta: (Array of Int) ->
+    let bias_arg = [| layer.bias |];
+    let output_arg = [| output |];
+    let outputs_arg = [| layer.outputs |];
+    if value.rows == 1 then (
+      let input_arg = [| value.data |];
+      let weight_arg = [| layer.weight |];
+      let inputs_arg = [| layer.inputs |];
+      vector >>= (fn kernel -> Gpu.launch_grid kernel (Gpu.column_blocks layer.outputs) 1
+        [| cstr input_arg, cstr weight_arg, cstr bias_arg, cstr output_arg,
+           cstr inputs_arg, cstr outputs_arg, cstr beta |])
+    ) else (
+      Blas.multiply layer.weight value.data output value.rows layer.inputs layer.outputs beta
+      >>= (fn done -> if layer.bias == int64_from_int 0 then Some done else (
+        let count = value.rows * layer.outputs;
+        let count_arg = [| count |];
+        bias_kernel >>= (fn kernel -> Gpu.launch kernel count 1
+          [| cstr output_arg, cstr bias_arg, cstr outputs_arg, cstr count_arg |])
+      ))
+    )
+  ;;
+
+  let apply = fn layer: (Projection) value: (Calculation) ->
+    Gpu.buffer (value.rows * layer.outputs * Gpu.bf16_bytes) (fn output ->
+      project layer value output Blas.zero
+      <&> (fn done -> as_calculation (output, value.rows, layer.outputs, BF16))
+    )
+  ;;
+
+  # The vocabulary projection retains FP32 logits for sampling.
+  let logits = fn layer: (Projection) value: (Calculation) ->
+    Gpu.buffer (layer.outputs * Gpu.f32_bytes) (fn output: (Uint64) ->
+      let input_arg = [| value.data |];
+      let weight_arg = [| layer.weight |];
+      let bias_arg = [| layer.bias |];
+      let output_arg = [| output |];
+      let rows_arg = [| 1 |];
+      let inputs_arg = [| layer.inputs |];
+      let outputs_arg = [| layer.outputs |];
+      function >>= (fn kernel -> Gpu.launch_grid kernel (Gpu.column_blocks layer.outputs) 1
+        [| cstr input_arg, cstr weight_arg, cstr bias_arg, cstr output_arg,
+           cstr rows_arg, cstr inputs_arg, cstr outputs_arg |])
+      <&> (fn done -> as_calculation (output, 1, layer.outputs, F32))
+    )
+  ;;
+
+  let load_unbiased = fn model name inputs outputs ->
+    Gpu.weight model (string_add name ".weight") (inputs * outputs)
+    <&> (fn weight -> as_projection (weight, int64_from_int 0, inputs, outputs))
+  ;;
+
+  let residual = fn skip: (Calculation) layer value: (Calculation) ->
+    Gpu.release value.data (project layer value skip.data Blas.one)
+    <&> (fn done -> skip)
+  ;;
+
+  let free = fn layer: (Projection) ->
+    let weight = Gpu.free layer.weight;
+    let bias = if layer.bias == int64_from_int 0 then Some GpuDone else Gpu.free layer.bias;
+    weight >>= (fn done -> bias)
+  ;;
+;
+
+# Copies packed projection rows into contiguous planes so consumers keep
+# plane-relative indexing. One-row decode borrows slices with no copy.
+let Planes = module () ->
+  let split = Gpu.compile "split_bf";
+
+  let unpack = fn packed: (Calculation) first: (Int) second: (Int) ->
+    Gpu.buffer (packed.rows * packed.width * Gpu.bf16_bytes) (fn planes: (Uint64) ->
+      let packed_arg = [| packed.data |];
+      let planes_arg = [| planes |];
+      let rows_arg = [| packed.rows |];
+      let width_arg = [| packed.width |];
+      let first_arg = [| first |];
+      let second_arg = [| second |];
+      split
+      >>= (fn kernel -> Gpu.launch kernel (packed.rows * packed.width) 1
+        [| cstr packed_arg, cstr planes_arg, cstr rows_arg,
+          cstr width_arg, cstr first_arg, cstr second_arg |])
+      <&> (fn done -> planes)
+    )
+  ;;
+;
+
+# Transfer the single allocation to the caller, including one-row decode.
+let project_planes = fn layer: (Projection) first second value: (Calculation) ->
+  if value.rows == 1 then
+    Linear.apply layer value <&> (fn output: (Calculation) -> output.data)
+  else
+    Gpu.using (Linear.apply layer value) (fn output -> Gpu.free output.data)
+      (fn output -> Planes.unpack output first second)
+;;

@@ -1,0 +1,57 @@
+open QwenGpu;
+
+let Graph = module () ->
+  let cuStreamBeginCapture_v2 = extern fn Ptr -> Int -> Int;
+  let cuStreamEndCapture = extern fn Ptr -> Ptr -> Int;
+  let cuGraphInstantiateWithFlags = extern fn Ptr -> Ptr -> Uint64 -> Int;
+  let cuGraphDestroy = extern fn Ptr -> Int;
+  let cuGraphExecDestroy = extern fn Ptr -> Int;
+  let cuGraphLaunch = extern fn Ptr -> Ptr -> Int;
+
+  let enabled = false;
+  let executable = [| Ptr 0 |];
+  let recording = [| int64_from_int 0 |];
+  let disabled = [| false |];
+  let token_bytes = 4;
+  let input_bytes = 3 * token_bytes;
+  let storage = (if enabled then Gpu.alloc (input_bytes + token_bytes) else None) |> as_device;
+  let result = fn data -> data + int64_from_int input_bytes;;
+  let active = fn () -> recording[0] != int64_from_int 0;;
+  let exists = fn () -> if ptr_is_null (executable[0]) then false else true;;
+
+  let discard = fn () ->
+    if exists () then (
+      let _ = Gpu.sync ();
+      let _ = Gpu.check "destroy graph" (cuGraphExecDestroy (executable[0]));
+      executable[0] := Ptr 0;
+      ()
+    ) else ()
+  ;;
+
+  # Stream-ordered allocations become graph-owned scratch nodes.
+  let begin = fn data: (Uint64) ->
+    let thread_local = 1;
+    Gpu.check "begin capture" (cuStreamBeginCapture_v2 (Gpu.stream[0]) thread_local)
+    <&> (fn done -> recording[0] := data; done)
+  ;;
+
+  let finish = fn recorded: (Option of Int) ->
+    recording[0] := int64_from_int 0;
+    let graph = [| Ptr 0 |];
+    Gpu.check "end capture" (cuStreamEndCapture (Gpu.stream[0]) (cstr graph))
+    >>= (fn done ->
+      let status = recorded >>= (fn token ->
+        Gpu.check "instantiate" (cuGraphInstantiateWithFlags (cstr executable) (graph[0]) (int64_from_int 0))
+      );
+      let _ = Gpu.check "release capture" (cuGraphDestroy (graph[0]));
+      status
+    )
+  ;;
+
+  let launch = fn data: (Uint64) token position seed ->
+    let state = [| token, position, seed |];
+    Gpu.upload data (cstr state) input_bytes >>= (fn done ->
+      Gpu.check "replay" (cuGraphLaunch (executable[0]) (Gpu.stream[0]))
+    )
+  ;;
+;

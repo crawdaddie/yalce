@@ -1,6 +1,7 @@
 """Run from the repository root with vLLM installed."""
 import re
 import subprocess
+import sys
 from statistics import median
 from time import perf_counter
 
@@ -65,6 +66,12 @@ def run_vllm():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--instruct"]:
+        from long_context import main
+
+        main((64,))
+        sys.exit()
+
     actual = run_ylc()
     reference = run_vllm()
     if actual != reference:

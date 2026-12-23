@@ -1,0 +1,21 @@
+let fopen = extern fn Ptr -> Ptr -> Ptr;
+let fread = extern fn Ptr -> Uint64 -> Uint64 -> Ptr -> Uint64;
+let fwrite = extern fn Ptr -> Uint64 -> Uint64 -> Ptr -> Uint64;
+let fputc = extern fn Int -> Ptr -> Int;
+let fseek = extern fn Ptr -> Int -> Int -> Int;
+let ftell = extern fn Ptr -> Int;
+let fclose = extern fn Ptr -> Int;
+
+let read_file = fn path ->
+  let file = fopen (cstr path) (cstr "rb");
+  if ptr_is_null file then ""
+  else (
+    let _ = fseek file 0 2;
+    let size = ftell file;
+    let _ = fseek file 0 0;
+    let text = array_fill_zeroes (size + 1) (char_of_int 0);
+    let _ = fread (cstr text) (int64_from_int 1) (int64_from_int size) file;
+    let _ = fclose file;
+    text
+  )
+;;

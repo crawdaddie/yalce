@@ -10,11 +10,11 @@ let map = fn f: (T -> U) o: (Option of T) ->
   | None -> None
 ;;
 let or_else = fn f: (() -> Option of T) o: (Option of T) -> 
-
   match o with
   | Some t -> o
   | None -> f ()
 ;;
+
 # Invoke callbacks directly to preserve captures through specialization.
 let (>>=) = fn o: (Option of T) f: (T -> Option of U) ->
   match o with

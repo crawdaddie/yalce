@@ -1,0 +1,194 @@
+open QwenForward;
+open QwenCache;
+open QwenTokenizer;
+
+let end_of_text_token_id = 151643;
+let context_window = 32768;
+
+let Generation = module () ->
+  let history = [| array_fill_zeroes 16 0 |];
+  let length = [| 0 |];
+  let turns = [| 0 |];
+  let turn_starts = [| array_fill_zeroes 8 0 |];
+  let system_length = [| 0 |];
+
+  let system_text = "<|im_start|>system\nYou are Qwen, created by Alibaba Cloud. You are a helpful assistant.<|im_end|>\n";
+  let user_prefix = "<|im_start|>user\n";
+  let assistant_suffix = "<|im_end|>\n<|im_start|>assistant\n";
+  let turn_end = "<|im_end|>\n";
+
+  let append = fn token ->
+    let h = history[0];
+    let used = length[0];
+    if used < array_size h then (
+      h[used] := token;
+      length[0] := used + 1;
+      ()
+    ) else (
+      let fresh = array_fill_zeroes (array_size h * 2) 0;
+      for index = 0 .. used in (fresh[index] := h[index]);
+      fresh[used] := token;
+      history[0] := fresh;
+      length[0] := used + 1;
+      ()
+    )
+  ;;
+
+  let append_ids = fn ids count ->
+    for index = 0 .. count in (
+      append (ids[index]);
+      ()
+    )
+  ;;
+
+  let push_turn = fn start ->
+    let starts = turn_starts[0];
+    let used = turns[0];
+    if used < array_size starts then (
+      starts[used] := start;
+      turns[0] := used + 1;
+      ()
+    ) else (
+      let fresh = array_fill_zeroes (array_size starts * 2) 0;
+      for index = 0 .. used in (fresh[index] := starts[index]; ());
+      fresh[used] := start;
+      turn_starts[0] := fresh;
+      turns[0] := used + 1;
+      ()
+    )
+  ;;
+
+  let drop_oldest = fn sys_len ->
+    let count = turns[0];
+    if count <= 0 then false
+    else (
+      let starts = turn_starts[0];
+      let start = starts[0];
+      let end = if count >= 2 then starts[1] else length[0];
+      let removed = end - start;
+      let total = length[0];
+      let remaining = total - end;
+      let h = history[0];
+      for index = 0 .. remaining in (
+        h[sys_len + index] := h[end + index];
+        ()
+      );
+      length[0] := sys_len + remaining;
+      for index = 1 .. count in (
+        starts[index - 1] := starts[index] - removed;
+        ()
+      );
+      turns[0] := count - 1;
+      KvStorage.cached[0] := 0;
+      true
+    )
+  ;;
+
+  let fit = fn budget count sys_len ->
+    if length[0] + count <= budget then true
+    else if turns[0] <= 0 then false
+    else (
+      let _ = drop_oldest sys_len;
+      fit budget count sys_len
+    )
+  ;;
+
+  let reset = fn () ->
+    KvStorage.reset ();
+    length[0] := 0;
+    turns[0] := 0;
+    system_length[0] := 0;
+    ()
+  ;;
+
+  let finish = fn tokenizer start ->
+    let count = length[0] - start;
+    let output = array_fill_zeroes count 0;
+    let h = history[0];
+    for index = 0 .. count in (output[index] := h[start + index]; ());
+    match Tokenizers.decode_ids tokenizer output count |> Tokenizers.as_decoded with
+    | None -> (print "decoding failed\n"; None)
+    | Some text -> (print `generated text: "{text}"\n`; Some GpuDone)
+  ;;
+
+  let print_token = fn produced limit next ->
+    let show = if limit < 0 then produced else limit;
+    print `token {produced}/{show}: {next}\n`
+  ;;
+
+  # Prefill and decode both process only the uncached suffix.
+  let step = fn model weights embedding norm tokenizer eos limit start ->
+    let total = length[0];
+    KvStorage.view total >>= (fn view ->
+      let suffix = array_offset view.offset (history[0]);
+      let rows = total - view.offset;
+      match Forward.predict model weights embedding norm view (suffix, rows) |> Forward.as_token with
+      | None -> (KvStorage.reset (); print "generation failed\n"; None)
+      | Some next -> (
+        KvStorage.cached[0] := total;
+        if next == eos || next == end_of_text_token_id then finish tokenizer start
+        else (
+          append next;
+          let produced = length[0] - start;
+          print_token produced limit next;
+          if limit >= 0 && produced >= limit then finish tokenizer start
+          else step model weights embedding norm tokenizer eos limit start
+        )
+      )
+    )
+  ;;
+
+  let run = fn model weights embedding norm tokenizer eos max_tokens input ->
+    let turn_text = string_add user_prefix (string_add input assistant_suffix);
+    match Tokenizers.encode tokenizer turn_text with
+    | None -> (print "tokenizer failed\n"; None)
+    | Some (ids, count) -> (
+      let ready =
+        if length[0] == 0 then (
+          match Tokenizers.encode tokenizer system_text with
+          | None -> None
+          | Some (system_ids, system_count) -> (
+            append_ids system_ids system_count;
+            system_length[0] := system_count;
+            Some GpuDone
+          )
+        ) else Some GpuDone;
+      match ready with
+      | None -> (print "tokenizer failed\n"; None)
+      | Some GpuDone -> (
+        let reserved =
+          if max_tokens < 0 then 0
+          else if max_tokens > context_window then context_window
+          else max_tokens;
+        let prompt_budget = context_window - reserved;
+        if fit prompt_budget count (system_length[0]) then (
+          push_turn (length[0]);
+          append_ids ids count;
+          let start = length[0];
+          let prompt_total = length[0];
+          let remaining = context_window - prompt_total;
+          let turn_limit =
+            if max_tokens < 0 then remaining
+            else if max_tokens < remaining then max_tokens
+            else remaining;
+          let result =
+            if turn_limit <= 0 then finish tokenizer start
+            else step model weights embedding norm tokenizer eos turn_limit start;
+          match result with
+          | Some GpuDone -> (
+            match Tokenizers.encode tokenizer turn_end with
+            | Some (end_ids, end_count) -> (
+              append_ids end_ids end_count;
+              result
+            )
+            | None -> result
+          )
+          | None -> result
+        ) else (
+          print "prompt exceeds context window\n";
+          None
+        )
+      )
+    )
+  ;;
+;
