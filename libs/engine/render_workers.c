@@ -6,7 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-enum { MAX_WORKERS = 32 };
+enum { DEFAULT_WORKERS = 8, MAX_WORKERS = 32 };
 
 static pthread_t threads[MAX_WORKERS];
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -73,15 +73,14 @@ static void stop_workers(void) {
 
 static void start_workers(void) {
   const char *setting = getenv("YLC_AUDIO_WORKERS");
-  if (!setting) {
-    return;
-  }
-
-  char *end;
-  long requested = strtol(setting, &end, 10);
-  if (end == setting || *end || requested < 0 || requested > MAX_WORKERS) {
-    fprintf(stderr, "YLC_AUDIO_WORKERS must be between 0 and %d\n", MAX_WORKERS);
-    return;
+  long requested = DEFAULT_WORKERS;
+  if (setting) {
+    char *end;
+    requested = strtol(setting, &end, 10);
+    if (end == setting || *end || requested < 0 || requested > MAX_WORKERS) {
+      fprintf(stderr, "YLC_AUDIO_WORKERS must be between 0 and %d\n", MAX_WORKERS);
+      return;
+    }
   }
   if (requested == 0 || atexit(stop_workers) != 0) {
     return;
