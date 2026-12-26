@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <pthread.h>
 #include <sndfile.h>
+#include <time.h>
 
 static bool block_open;
 static bool opener_entered;
@@ -124,30 +125,50 @@ static void test_render_plan_trace(void) {
   free(graph.render_plan.ops);
 }
 
-typedef struct {
-  double sample;
-  pthread_t thread;
-} WorkerProbe;
-
 static void worker_probe(void *raw, void *state, void *inputs, int begin,
                          int end, double spf) {
   Node *node = raw;
-  WorkerProbe *probe = state;
-  probe->thread = pthread_self();
+  double sample = *(double *)state;
   for (int i = begin; i < end; i++) {
-    node->output.buf[i] = probe->sample;
+    node->output.buf[i] = sample;
   }
+}
+
+enum { CLAIM_JOBS = 12 };
+typedef struct {
+  pthread_mutex_t lock;
+  pthread_cond_t ready;
+  int seen[CLAIM_JOBS];
+  int completed;
+} ClaimProbe;
+
+static void check_claim(void *raw, int index) {
+  ClaimProbe *probe = raw;
+  pthread_mutex_lock(&probe->lock);
+  if (index == 0) {
+    // Workers must be able to finish the batch while the callback is occupied.
+    struct timespec deadline;
+    assert(clock_gettime(CLOCK_REALTIME, &deadline) == 0);
+    deadline.tv_sec += 2;
+    while (probe->completed < CLAIM_JOBS - 1) {
+      assert(pthread_cond_timedwait(&probe->ready, &probe->lock, &deadline) == 0);
+    }
+  }
+  probe->seen[index]++;
+  probe->completed++;
+  pthread_cond_signal(&probe->ready);
+  pthread_mutex_unlock(&probe->lock);
 }
 
 static void test_worker_render(void) {
   enum { VOICES = 3, FRAMES = 4 };
-  WorkerProbe probes[VOICES] = {{.sample = 1e20}, {.sample = -1e20}, {.sample = 1.}};
+  double values[VOICES] = {1e20, -1e20, 1.};
   double samples[VOICES][FRAMES] = {0};
   Node voices[VOICES] = {0};
   for (int i = 0; i < VOICES; i++) {
     voices[i] = (Node){
         .block_perform = worker_probe,
-        .state_ptr = &probes[i],
+        .state_ptr = &values[i],
         .output = {.layout = 1, .size = FRAMES, .buf = samples[i]},
         .write_to_output = true,
         .next = i + 1 < VOICES ? &voices[i + 1] : NULL,
@@ -167,15 +188,21 @@ static void test_worker_render(void) {
   assert(setenv("YLC_AUDIO_WORKERS", "2", 1) == 0);
   render_workers_init();
   assert(render_workers_active());
+  ClaimProbe claims = {.lock = PTHREAD_MUTEX_INITIALIZER,
+                       .ready = PTHREAD_COND_INITIALIZER};
+  assert(render_workers_run(CLAIM_JOBS, check_claim, &claims));
+  assert(claims.completed == CLAIM_JOBS);
+  for (int i = 0; i < CLAIM_JOBS; i++) {
+    assert(claims.seen[i] == 1);
+  }
+  pthread_cond_destroy(&claims.ready);
+  pthread_mutex_destroy(&claims.lock);
   ctx.graph = graph;
   for (int repeat = 0; repeat < 16; repeat++) {
     voices[VOICES - 1].frame_offset = 2;
     audio_engine_render(&ctx, FRAMES, ctx.spf);
     assert(ctx.render_plan.ops[0].worker_span == VOICES);
     assert(memcmp(expected, ctx.output_buf, sizeof(expected)) == 0);
-    assert(pthread_equal(probes[0].thread, pthread_self()));
-    assert(!pthread_equal(probes[1].thread, pthread_self()));
-    assert(!pthread_equal(probes[2].thread, pthread_self()));
   }
   free(ctx.render_plan.ops);
   ctx.render_plan = (AudioRenderPlan){0};

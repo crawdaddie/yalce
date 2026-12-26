@@ -3,7 +3,6 @@
 #include "audio_profile.h"
 #include <pthread.h>
 #include <stdatomic.h>
-#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -17,21 +16,23 @@ static atomic_int thread_count;
 static bool stopping;
 static unsigned generation;
 static int pending;
-static int participants;
-static int job_count;
+static unsigned job_count;
+static atomic_uint next_job;
 static void (*job_perform)(void *, int);
 static void *job_data;
 
-static void run_chunk(int lane) {
-  int begin = (int)((int64_t)job_count * lane / participants);
-  int end = (int)((int64_t)job_count * (lane + 1) / participants);
-  for (int i = begin; i < end; i++) {
-    job_perform(job_data, i);
+static unsigned claim_job(void) {
+  return atomic_fetch_add_explicit(&next_job, 1, memory_order_relaxed);
+}
+
+static void run_jobs(unsigned index) {
+  for (; index < job_count; index = claim_job()) {
+    job_perform(job_data, (int)index);
   }
 }
 
 static void *worker(void *arg) {
-  int lane = (int)(intptr_t)arg;
+  (void)arg;
   unsigned seen = 0;
 
   pthread_mutex_lock(&lock);
@@ -44,12 +45,18 @@ static void *worker(void *arg) {
       return NULL;
     }
     seen = generation;
-    if (lane >= participants) {
+    if (!job_count) {
       continue;
     }
 
+    // Join the barrier only after taking work from the current batch.
+    unsigned index = claim_job();
+    if (index >= job_count) {
+      continue;
+    }
+    pending++;
     pthread_mutex_unlock(&lock);
-    run_chunk(lane);
+    run_jobs(index);
     pthread_mutex_lock(&lock);
     if (--pending == 0) {
       pthread_cond_broadcast(&done);
@@ -60,7 +67,7 @@ static void *worker(void *arg) {
 static void stop_workers(void) {
   pthread_mutex_lock(&lock);
   int count = atomic_exchange(&thread_count, 0);
-  while (participants) {
+  while (job_count) {
     pthread_cond_wait(&done, &lock);
   }
   stopping = true;
@@ -90,9 +97,7 @@ static void start_workers(void) {
   }
 
   int count = 0;
-  while (count < requested &&
-         pthread_create(&threads[count], NULL, worker,
-                        (void *)(intptr_t)(count + 1)) == 0) {
+  while (count < requested && pthread_create(&threads[count], NULL, worker, NULL) == 0) {
     audio_affinity_pin_worker(threads[count], count);
     count++;
   }
@@ -112,22 +117,21 @@ bool render_workers_active(void) { return atomic_load(&thread_count) > 0; }
 bool render_workers_run(int jobs, void (*perform)(void *, int), void *data) {
   pthread_mutex_lock(&lock);
   int workers = atomic_load(&thread_count);
-  if (workers == 0 || jobs < 2 || participants) {
+  if (workers == 0 || jobs < 2 || job_count) {
     pthread_mutex_unlock(&lock);
     return false;
   }
 
-  // The audio thread takes lane zero and joins the workers before mixing.
-  participants = workers < jobs ? workers + 1 : jobs;
-  pending = participants - 1;
   job_count = jobs;
   job_perform = perform;
   job_data = data;
+  // Reserve the first job for the callback before waking workers.
+  atomic_store_explicit(&next_job, 1, memory_order_relaxed);
   generation++;
   pthread_cond_broadcast(&ready);
   pthread_mutex_unlock(&lock);
 
-  run_chunk(0);
+  run_jobs(0);
 
   // shortcut: blocking barrier for the prototype, measure before live use.
   double wait_start = audio_profile_now();
@@ -135,7 +139,7 @@ bool render_workers_run(int jobs, void (*perform)(void *, int), void *data) {
   while (pending) {
     pthread_cond_wait(&done, &lock);
   }
-  participants = 0;
+  job_count = 0;
   pthread_cond_broadcast(&done);
   pthread_mutex_unlock(&lock);
   audio_profile_add(PROFILE_WORKER_WAIT, wait_start);
