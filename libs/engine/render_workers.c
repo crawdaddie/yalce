@@ -1,4 +1,5 @@
 #include "render_workers.h"
+#include "audio_affinity.h"
 #include "audio_profile.h"
 #include <pthread.h>
 #include <stdatomic.h>
@@ -78,10 +79,12 @@ static void start_workers(void) {
     char *end;
     requested = strtol(setting, &end, 10);
     if (end == setting || *end || requested < 0 || requested > MAX_WORKERS) {
-      fprintf(stderr, "YLC_AUDIO_WORKERS must be between 0 and %d\n", MAX_WORKERS);
+      fprintf(stderr, "YLC_AUDIO_WORKERS must be between 0 and %d\n",
+              MAX_WORKERS);
       return;
     }
   }
+  audio_affinity_init((int)requested);
   if (requested == 0 || atexit(stop_workers) != 0) {
     return;
   }
@@ -90,6 +93,7 @@ static void start_workers(void) {
   while (count < requested &&
          pthread_create(&threads[count], NULL, worker,
                         (void *)(intptr_t)(count + 1)) == 0) {
+    audio_affinity_pin_worker(threads[count], count);
     count++;
   }
   atomic_store(&thread_count, count);
