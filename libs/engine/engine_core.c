@@ -4,6 +4,7 @@
 #include "./scheduling.h"
 #include "sf_buffer.h"
 #include "record_history.h"
+#include "render_split.h"
 #include <errno.h>
 #include <math.h>
 #include <pthread.h>
@@ -579,17 +580,8 @@ static int render_plan_reserve(AudioRenderPlan *plan, int needed) {
   return 1;
 }
 
-static int render_plan_contains(AudioRenderPlan *plan, Node *node) {
-  for (int i = 0; i < plan->len; i++) {
-    if (plan->ops[i].node == node) {
-      return 1;
-    }
-  }
-  return 0;
-}
-
 static int render_plan_add_node(AudioRenderPlan *plan, Node *node) {
-  if (!node || node->trig_end || render_plan_contains(plan, node)) {
+  if (!node || node->trig_end || render_plan_index(plan, node) >= 0) {
     return 1;
   }
 
@@ -640,6 +632,52 @@ static int render_plan_add_node(AudioRenderPlan *plan, Node *node) {
   return 1;
 }
 
+static void trace_plan_dep(FILE *out, const AudioRenderPlan *plan,
+                           const Node *source) {
+  int index = render_plan_index(plan, source);
+  if (index < 0) {
+    fprintf(out, "%s (unplanned)", source->meta ? source->meta : "node");
+    return;
+  }
+
+  fprintf(out, "#%d", index);
+}
+
+static void trace_render_plan(FILE *out, const AudioRenderPlan *plan,
+                              unsigned generation, const Node *recorded) {
+  fprintf(out, "[render plan] generation %u -> %u, %d ops, %d DSP stages%s\n",
+          plan->built_generation, generation, plan->len, plan->stage_count,
+          recorded != plan->record_source ? ", recorder source changed" : "");
+  for (int i = 0; i < plan->len; i++) {
+    const AudioRenderOp *op = &plan->ops[i];
+    const Node *node = op->node;
+    fprintf(out, "  #%d %s", i, node->meta ? node->meta : "node");
+    for (int input = 0; input < node->num_inputs && input < MAX_INPUTS; input++) {
+      if (op->inputs[input]) {
+        fprintf(out, " in[%d]=", input);
+        trace_plan_dep(out, plan, op->inputs[input]);
+      }
+    }
+    for (const Node *source = node->mix_head; source; source = source->mix_next) {
+      fputs(" mix=", out);
+      trace_plan_dep(out, plan, source);
+    }
+
+    if (node->bus) {
+      fputs(" bus->", out);
+      trace_plan_dep(out, plan, node->bus);
+    }
+    if (node->write_to_output) {
+      fputs(" ->main", out);
+    }
+    if (node == recorded) {
+      fputs(" ->recorder", out);
+    }
+
+    fprintf(out, " dsp-stage=%d\n", op->dsp_stage);
+  }
+}
+
 static void render_plan_build(Ctx *ctx, Node *recorded, int record_offset) {
   AudioRenderPlan *plan = &ctx->render_plan;
   plan->len = 0;
@@ -659,6 +697,11 @@ static void render_plan_build(Ctx *ctx, Node *recorded, int record_offset) {
         plan->ops[i].node->frame_offset = record_offset;
       }
     }
+  }
+  render_split_build(plan);
+  const char *trace = getenv("YLC_TRACE_RENDER_PLAN");
+  if (trace && strcmp(trace, "1") == 0) {
+    trace_render_plan(stderr, plan, ctx->graph.generation, recorded);
   }
   plan->record_source = recorded;
   plan->built_generation = ctx->graph.generation;

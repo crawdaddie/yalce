@@ -84,7 +84,48 @@ static void tone_frame(void *raw, void *state, void *inputs, int frame,
   ((Node *)raw)->output.buf[frame] = 0.5;
 }
 
+static void test_render_plan_trace(void) {
+  Node right = {.meta = "right", .frame_perform = tone_frame};
+  Node left = {.meta = "left", .frame_perform = tone_frame, .mix_next = &right};
+  Node mix = {.meta = "mix", .frame_perform = mix_bus_perform, .mix_head = &left};
+  Node output = {.meta = "output", .write_to_output = true};
+  node_connect_input(0, &output, &mix);
+  node_connect_input(1, &output, &left);
+
+  Ctx graph = {.graph = {.head = &output, .tail = &output, .generation = 1}};
+  render_plan_build(&graph, NULL, 0);
+  assert(graph.render_plan.len == 4 && graph.render_plan.stage_count == 3);
+  FILE *trace = tmpfile();
+  assert(trace);
+  trace_render_plan(trace, &graph.render_plan, 1, &output);
+  rewind(trace);
+
+  char line[128];
+  assert(fgets(line, sizeof(line), trace) && strstr(line, "recorder source changed"));
+  assert(fgets(line, sizeof(line), trace) && strstr(line, "#0 left dsp-stage=0"));
+  assert(fgets(line, sizeof(line), trace) && strstr(line, "#1 right dsp-stage=0"));
+  assert(fgets(line, sizeof(line), trace) && strstr(line, "#2 mix mix=#0 mix=#1 dsp-stage=1"));
+  assert(fgets(line, sizeof(line), trace) &&
+         strstr(line, "#3 output in[0]=#2 in[1]=#0 ->main ->recorder dsp-stage=2"));
+  fclose(trace);
+
+  Node following = {.frame_perform = tone_frame};
+  Node writer = {.bus = &mix, .next = &following};
+  output.next = &writer;
+  graph.graph.tail = &following;
+  audio_engine_mark_dirty(&graph);
+  render_plan_build(&graph, NULL, 0);
+  assert(graph.render_plan.stage_count == 5);
+  assert(graph.render_plan.ops[4].node == &writer);
+  assert(graph.render_plan.ops[4].dsp_stage == 3);
+  assert(graph.render_plan.ops[5].node == &following);
+  assert(graph.render_plan.ops[5].dsp_stage == 4);
+  free(graph.render_plan.ops);
+}
+
 int main(void) {
+  test_render_plan_trace();
+
   char path[] = "/tmp/ylc-recorder-XXXXXX";
   int fd = mkstemp(path);
   assert(fd >= 0 && close(fd) == 0);

@@ -19,6 +19,7 @@ typedef struct {
   Node *node;
   void *state;
   Node *inputs[MAX_INPUTS];
+  int dsp_stage;
 } AudioRenderOp;
 
 typedef struct {
@@ -27,6 +28,7 @@ typedef struct {
   int len;
   int capacity;
   unsigned built_generation;
+  int stage_count;
 } AudioRenderPlan;
 
 typedef struct {
