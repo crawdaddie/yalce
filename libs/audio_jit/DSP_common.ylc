@@ -1,8 +1,48 @@
 let Audio = extern fn (T: (Double ... -> Double)) -> T;
 let pmap = extern fn T -> (String -> Int);
 let synth = extern fn T -> Array of Double -> Ptr;
-let synth_default = extern fn Array of Double -> T -> (List of (String, Double) -> Ptr);
 
+open std/Dynamics;
+import std/Maps;
+
+type SynthParams = List of (String, DynamicRef);
+let synth_default = extern fn Array of Double -> T -> (SynthParams -> Ptr);
+
+let set_input_scalar = extern fn Ptr -> Int -> Double -> Ptr;
+let ylc_input_index = extern fn Ptr -> String -> Int;
+let set_input_plist = fn node: (Ptr) plist: (SynthParams) ->
+  # Newer keys shadow older ones even when the value is not a double.
+  let apply = fn target entries seen ->
+    match entries with
+    | [] -> target
+    | (key, ref)::rest -> (
+      let index = ylc_input_index target key;
+      if index < 0 then apply target rest seen else
+      match Maps.Assoc.get key seen with
+      | Some _ -> apply target rest seen
+      | None -> (
+        match from_dynamic ref with
+        | Some value -> set_input_scalar target index value
+        | None -> target
+        ;
+        apply target rest (Maps.Assoc.add key ref seen)
+      )
+    )
+  ;;
+  apply node plist []
+;;
+
+let SynthParams : From = module () ->
+  # Legacy double lists put the last override first in lookup order.
+  let from_doubles = fn plist: (List of (String, Double)) ->
+    let collect = fn entries params ->
+      match entries with
+      | [] -> params
+      | (key, value)::rest -> collect rest ((key, Dynamic value)::params)
+    ;;
+    collect plist []
+  ;;
+;
 
 let ~ = extern fn Array of T -> T;
 # a table-lookup sine oscillator. Arg: frequency in Hz.
@@ -27,6 +67,8 @@ let freq_shift = extern fn Double -> Double -> Double -> Double;
 let fir8 = extern fn Double -> Double -> Double;
 # Held random value in [lo, hi], refreshed on a rising trigger.
 let rand_trig = extern fn Double -> Double -> Double -> Double;
+# Uniform random double in [lo, hi) at audio rate; one RNG per call site.
+let rrand = extern fn Double -> Double -> Double;
 # Fold input into [-bound, bound].
 let fold2 = extern fn Double -> Double -> Double;
 # Impulse generator. Arg: trigger frequency; `0` is commonly used for a one-shot trigger.
@@ -238,6 +280,11 @@ let biquad = @Audio fn b0 b1 b2 a1 a2 x ->
   y
 ;;
 
+# Sum parallel modes. Args: Hz, 60 dB decay seconds, input.
+# At least one array needs a compile-time length. Unpaired entries are ignored.
+# Modes outside (0, Nyquist) or with nonpositive decay are muted.
+let resonator_bank = extern fn Array of Double -> Array of Double -> Double -> Double;
+
 # basic 1st-order IIR filter
 let iir1 = @Audio fn b0 b1 a1 x ->
   let X = [| 0. |];
@@ -352,13 +399,13 @@ let nonlinear_comb = @Audio fn time feedback drive cutoff inp ->
 ;;
 
 let white = @Audio fn () ->
-  Math.rrand -1. 1.
+  rrand -1. 1.
 ;;
 
 # Pink noise (-3 dB/oct) in the range [-1, 1], via Paul Kellet's filter.
 let pink = @Audio fn () ->
   let B = [| 0., 0., 0., 0., 0., 0., 0. |];
-  let w = Math.rrand -1. 1.;
+  let w = rrand -1. 1.;
   let b0 = 0.99886  * B[0] + w * 0.0555179;
   let b1 = 0.99332  * B[1] + w * 0.0750759;
   let b2 = 0.96900  * B[2] + w * 0.1538520;
@@ -573,7 +620,7 @@ let mega_cathedral = @Audio fn inp ->
 
 let dust = @Audio fn density ->
   let thresh = density * spf ;
-  let z = Math.rand_double () ;
+  let z = rrand 0. 1. ;
   match (z < thresh) with
   | true -> 1.
   | _ -> 0.

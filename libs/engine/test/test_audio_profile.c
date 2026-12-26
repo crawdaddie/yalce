@@ -27,6 +27,32 @@ int main(void) {
   assert(atomic_load(&underflow_notices) == 1);
   assert(atomic_load(&underflow_writes) == 1);
 
+  // The latest finisher can be a helper or the callback itself.
+  audio_profile_begin(&sample);
+  audio_profile_dispatch();
+  now = 5.;
+  audio_profile_add(PROFILE_DSP, 4.);
+  helpers[0].sample = (AudioProfileSample){.jobs = 1, .last_dsp = 7.};
+  helpers[1].sample = (AudioProfileSample){.jobs = 1, .last_dsp = 6.};
+  now = 8.;
+  audio_profile_collect(2, now);
+  assert(sample.elapsed[PROFILE_COMPLETION_GAP] == 1.);
+
+  audio_profile_dispatch();
+  now = 11.;
+  audio_profile_add(PROFILE_DSP, 9.);
+  helpers[1].sample = (AudioProfileSample){.jobs = 1, .last_dsp = 10.};
+  now = 13.;
+  audio_profile_collect(2, now);
+  assert(sample.elapsed[PROFILE_COMPLETION_GAP] == 2.);
+
+  // A dispatch without timed jobs must not reuse a previous timestamp.
+  audio_profile_dispatch();
+  now = 17.;
+  audio_profile_collect(2, now);
+  assert(sample.elapsed[PROFILE_COMPLETION_GAP] == 2.);
+  audio_profile_end(1, 1.);
+
   const double sorted[] = {1., 2., 3., 4.};
   assert(percentile(sorted, 4, 500) == 2.);
   assert(percentile(sorted, 4, 999) == 4.);

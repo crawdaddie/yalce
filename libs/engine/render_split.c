@@ -2,7 +2,15 @@
 #include <stdlib.h>
 
 static bool add_worker_edge(AudioRenderPlan *plan, int source, int target) {
+  // Targets are visited in order. Repeated inputs share one dependency.
+  size_t head = plan->ops[source].worker_edge;
+  if (head != SIZE_MAX && plan->worker_edges[head].target == target) {
+    return true;
+  }
   if (plan->worker_edge_count == plan->worker_edge_capacity) {
+    if (plan->fixed) {
+      return false;
+    }
     size_t capacity = plan->worker_edge_capacity ? plan->worker_edge_capacity * 2 : 16;
     if (capacity > SIZE_MAX / sizeof(*plan->worker_edges)) {
       return false;
@@ -57,6 +65,51 @@ static bool region_needs_queue(const AudioRenderPlan *plan, int begin, int count
   return false;
 }
 
+// Each root and each extra fork output can supply one runnable lane.
+static void plan_region(AudioRenderPlan *plan, int begin, int count) {
+  AudioRenderOp *ops = plan->ops + begin;
+  int roots = 0, forks = 0;
+  int join = count;
+  for (int i = 0; i < count; i++) {
+    if (!ops[i].worker_deps) {
+      ops[roots++].worker_ready = i;
+    } else if (ops[i].worker_deps > 1 && join == count) {
+      join = i;
+    }
+    size_t edge = ops[i].worker_edge;
+    while (edge != SIZE_MAX && plan->worker_edges[edge].next != SIZE_MAX) {
+      forks++;
+      edge = plan->worker_edges[edge].next;
+    }
+  }
+
+  if (roots == count) {
+    // Global stages can differ because of producers outside the region.
+    ops->worker_span = count;
+    ops->worker_region = 0;
+    return;
+  }
+  ops->worker_lanes = roots + forks;
+  if (forks || roots < 2) {
+    return;
+  }
+
+  // All roots converge at one mixer. Leave it and its effects on the callback.
+  if (join < count) {
+    if (ops[join].worker_deps != roots) {
+      return;
+    }
+    for (int i = join + 1; i < count; i++) {
+      size_t edge = ops[i - 1].worker_edge;
+      if (edge == SIZE_MAX || plan->worker_edges[edge].target != begin + i) {
+        return;
+      }
+    }
+    ops->worker_region = join;
+  }
+  ops->worker_chains = roots;
+}
+
 void render_split_build(AudioRenderPlan *plan, RenderSplitMode mode) {
   plan->stage_count = 0;
   plan->worker_edge_count = 0;
@@ -73,6 +126,8 @@ void render_split_build(AudioRenderPlan *plan, RenderSplitMode mode) {
     op->worker_edge = SIZE_MAX;
     op->worker_deps = 0;
     op->worker_region = 0;
+    op->worker_chains = 0;
+    op->worker_lanes = 0;
     op->worker_span = 0;
 
     // Keep unmarked kernels and direct bus writes in serial plan order.
@@ -121,12 +176,19 @@ void render_split_build(AudioRenderPlan *plan, RenderSplitMode mode) {
     int count = op->worker_region;
     if (!edges_ok || count < 2 || !region_needs_queue(plan, i, count)) {
       op->worker_region = 0;
+    } else {
+      plan_region(plan, i, count);
     }
     i += count > 0 ? count : 1;
   }
 }
 
 void render_plan_free(AudioRenderPlan *plan) {
+  if (plan->fixed) {
+    return;
+  }
+  free(plan->path);
+  free(plan->index);
   free(plan->worker_edges);
   free(plan->ops);
   *plan = (AudioRenderPlan){0};

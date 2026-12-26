@@ -11,6 +11,8 @@ enum {
   CODEC_VERSION = 4,
   CODEC_MAX_BYTES = 64 * 1024 * 1024,
   CODEC_MAX_ITEMS = 100000,
+  // Shared subtypes are visited once per path, so bound traversal separately.
+  CODEC_MAX_TYPE_STEPS = 1000000,
   CODEC_MAX_DEPTH = 1024,
   CODEC_INITIAL_CAP = 256,
 };
@@ -528,7 +530,7 @@ static bool type_shape(Codec *c, const Type *t, const Type **path,
   if (!t) {
     return true;
   }
-  if (depth >= CODEC_MAX_DEPTH || ++c->type_steps > CODEC_MAX_ITEMS) {
+  if (depth >= CODEC_MAX_DEPTH || ++c->type_steps > CODEC_MAX_TYPE_STEPS) {
     return false;
   }
   for (size_t i = 0; i < depth; i++) {

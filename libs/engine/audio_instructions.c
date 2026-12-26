@@ -267,7 +267,7 @@ static void process_msg_pre(int frame_offset, audio_instruction msg) {
     struct NODE_SET_INPUT payload = msg.payload.NODE_SET_INPUT;
     Node *node = payload.target;
     Node *buf = payload.value;
-    if (node_pending_free(node) || node_pending_free(buf)) {
+    if (node_pending_free(node) || (buf && buf->trig_end)) {
       break;
     }
 
@@ -297,14 +297,37 @@ static void process_msg_pre(int frame_offset, audio_instruction msg) {
     break;
   }
 
+  case NODE_REPLACE: {
+    struct NODE_REPLACE payload = msg.payload.NODE_REPLACE;
+    if (payload.target && payload.source) {
+      node_swap_dsp(payload.target, payload.source);
+      audio_ctx_mark_dirty();
+    }
+    break;
+  }
+
   case NODE_MIX_INPUT: {
     struct NODE_MIX_INPUT payload = msg.payload.NODE_MIX_INPUT;
     Node *mixer = payload.mixer;
     Node *source = payload.source;
-    if (node_pending_free(mixer) || node_pending_free(source)) {
+    if (node_pending_free(payload.target) || node_pending_free(mixer) ||
+        node_pending_free(source) || source == payload.target ||
+        payload.input < 0 || payload.input >= MAX_INPUTS) {
       break;
     }
 
+    // A reconnected bus starts empty after an intervening input change.
+    if (jit_inlet_node(payload.target, payload.input) != mixer) {
+      mixer->mix_head = NULL;
+      node_connect_input(payload.input, payload.target, mixer);
+    }
+
+    // A second insertion would make the intrusive source list cyclic.
+    for (Node *it = mixer->mix_head; it; it = it->mix_next) {
+      if (it == source) {
+        return;
+      }
+    }
     source->frame_offset = frame_offset;
     source->write_to_output = false;
     source->mix_next = mixer->mix_head;
@@ -559,6 +582,10 @@ void print_msg(audio_instruction *msg) {
            msg->payload.NODE_MIX_INPUT.source);
     break;
   }
+  case NODE_REPLACE:
+    printf(" node_replace %p <- %p", msg->payload.NODE_REPLACE.target,
+           msg->payload.NODE_REPLACE.source);
+    break;
   case NODE_REMOVE: {
     printf(" node_remove %p\n", msg->payload.NODE_REMOVE.target);
     break;

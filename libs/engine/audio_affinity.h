@@ -1,11 +1,9 @@
 #ifndef _ENGINE_AUDIO_AFFINITY_H
 #define _ENGINE_AUDIO_AFFINITY_H
 
-#include <pthread.h>
+void audio_affinity_init(void);
 
-void audio_affinity_init(int workers);
-void audio_affinity_pin_worker(pthread_t thread, int worker);
-void audio_affinity_capture(void);
-void audio_affinity_pin_callback(void);
+/* Allowed CPUs after init, or -1 when unknown. */
+int audio_affinity_cpu_count(void);
 
 #endif

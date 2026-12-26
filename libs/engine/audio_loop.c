@@ -1,5 +1,4 @@
 #include "audio_loop.h"
-#include "audio_affinity.h"
 #include "audio_clock.h"
 #include "audio_profile.h"
 #include "../../lang/config.h"
@@ -293,7 +292,6 @@ static void read_inputs(int frames) {
 
 static void write_callback(struct SoundIoOutStream *outstream,
                            int frame_count_min, int frame_count_max) {
-  audio_affinity_capture();
   AudioProfileSample profile;
   audio_profile_begin(&profile);
 
@@ -710,7 +708,6 @@ int init_audio() {
   if (start_audio() != 0 || audio_clock_wait() < 0) {
     panic("Audio presentation clock unavailable");
   }
-  audio_affinity_pin_callback();
 
   scheduler_event_loop();
 

@@ -9,11 +9,11 @@ let probe = @Audio fn freq duration ->
   sin_osc freq * amp
 ;;
 
-let voice = fn freq duration -> probe freq duration |> audio_worker_safe;;
+let voice = fn freq duration -> probe freq duration;;
 
 let demo = fn () ->
-  let left = dry 0. |> audio_worker_safe |> play_node;
-  let right = filtered 0. |> audio_worker_safe |> play_node;
+  let left = dry 0. |> play_node;
+  let right = filtered 0. |> play_node;
   yield 0.25;
 
   print "render-plan demo: seed both buses\n";

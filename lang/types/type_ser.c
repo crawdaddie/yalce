@@ -35,7 +35,8 @@ void print_tc_list_to_stream(Type *t, FILE *stream) {
 
   fprintf(stream, " with ");
   for (TypeClass *i = t->implements; i; i = i->next) {
-    if (i->module) {
+    // From methods return the implementing type, so expanding them recurses.
+    if (i->module && strcmp(i->name, TYPE_NAME_TYPECLASS_FROM) != 0) {
       print_type_to_stream(i->module, stream);
     } else {
       fprintf(stream, "%s ", i->name);

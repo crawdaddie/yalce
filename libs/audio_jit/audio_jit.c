@@ -135,6 +135,14 @@ double ylc_read_inlet_node_i32(void *node_raw, int frame) {
   return ylc_read_inlet_node(node_raw, (int64_t)frame);
 }
 
+/* Older compiled constructors still reference this symbol. */
+void ylc_audio_node_set_worker_safe(void *node_raw, int safe) {
+  Node *node = node_raw;
+  if (node) {
+    node->worker_safe = safe != 0;
+  }
+}
+
 Node *ylc_create_audio_frame_node(frame_perform_func_t frame_perform,
                                   int num_inputs, int output_layout,
                                   int state_bytes, const char *meta_name) {
@@ -154,6 +162,8 @@ Node *ylc_create_audio_frame_node(frame_perform_func_t frame_perform,
     return NULL;
   }
 
+  // @Audio helpers and callbacks may mutate only instance-owned state.
+  node->worker_safe = true;
   node->frame_perform = frame_perform;
   node->block_perform = NULL;
   node->num_inputs = num_inputs;
@@ -172,7 +182,6 @@ Node *ylc_create_audio_frame_node(frame_perform_func_t frame_perform,
   return node;
 }
 
-#ifndef YLC_AUDIO_RUNTIME_ONLY
 #define PMAP_SEPARATOR '\x1f'
 
 /* Name -> ctor-input-index lookup over a separator-delimited name table. */
@@ -197,9 +206,16 @@ int ylc_pmap_lookup(const char *joined_names, int count, _String name) {
   return -1;
 }
 
+int ylc_input_index(Node *node, _String name) {
+  const char *map = node && node->meta ? strchr(node->meta, PMAP_SEPARATOR) : NULL;
+  return map ? ylc_pmap_lookup(map + 1, node->num_inputs, name) : -1;
+}
+
+#ifndef YLC_AUDIO_RUNTIME_ONLY
 #define MIR_AUDIO_CONTEXT_KIND "Audio"
 
 static const char SF_PLAY2[] = "sf_play2";
+static const char SF_PLAY_LOOP_XFADE2[] = "sf_play_loop_xfade2";
 static const char SF_PLAY_LOOP2[] = "sf_play_loop2";
 static const char SF_PLAY_LOOP[] = "sf_play_loop";
 
@@ -3466,6 +3482,9 @@ static AudioValue audio_builtin_emit_tabread_samp(const AudioBuiltin *builtin,
                                                   AudioCompileCtx *audio,
                                                   Ast *origin, AudioValue *args,
                                                   size_t argc);
+static AudioValue emit_resonator_bank(const AudioBuiltin *builtin,
+                                     AudioCompileCtx *audio, Ast *origin,
+                                     AudioValue *args, size_t argc);
 static AudioValue emit_sf_play(const AudioBuiltin *builtin,
                                AudioCompileCtx *audio, Ast *origin,
                                AudioValue *args, size_t argc);
@@ -3719,6 +3738,17 @@ static const AudioBuiltin audio_builtins[] = {
      .arg_order = NULL,
      .kernel_argc = 0},
 
+    {.name = "rrand",
+     .source_argc = 2,
+     .kernel_symbol = "ylc_audio_rand_range_kernel",
+     .emit = audio_builtin_emit_num_state,
+     .state_size = sizeof(RandRangeState),
+     .state_align = __alignof__(RandRangeState),
+     .state_name = "rrand.state",
+     .lane_expand_mask = 0,
+     .arg_order = NULL,
+     .kernel_argc = 0},
+
     {.name = "fold2",
      .source_argc = 2,
      .kernel_symbol = "ylc_audio_fold2_kernel",
@@ -3940,6 +3970,12 @@ static const AudioBuiltin audio_builtins[] = {
      .arg_order = NULL,
      .kernel_argc = 0},
 
+    {.name = "resonator_bank",
+     .source_argc = 3,
+     .kernel_symbol = "ylc_audio_resonator_bank_kernel",
+     .emit = emit_resonator_bank,
+     .state_name = "resonator_bank.state"},
+
     {.name = "feedback_net",
      .source_argc = 5,
      .kernel_symbol = NULL,
@@ -4139,6 +4175,24 @@ static const AudioBuiltin audio_builtins[] = {
      .lane_expand_mask = AUDIO_ARG_MASK(1) | AUDIO_ARG_MASK(2) |
                          AUDIO_ARG_MASK(3) | AUDIO_ARG_MASK(4) |
                          AUDIO_ARG_MASK(5)},
+
+    {.name = "sf_play_loop_xfade",
+     .source_argc = 7,
+     .kernel_symbol = "sf_play_loop_xfade_kernel",
+     .emit = emit_sf_play,
+     .state_size = sizeof(BufplayState),
+     .state_align = __alignof__(BufplayState),
+     .state_name = "sf.play_loop_xfade",
+     .lane_expand_mask = AUDIO_ARG_MASK_ALL(7) & ~AUDIO_ARG_MASK(0)},
+
+    {.name = SF_PLAY_LOOP_XFADE2,
+     .source_argc = 7,
+     .kernel_symbol = "sf_play_loop_xfade_kernel",
+     .emit = emit_sf_play,
+     .state_size = sizeof(BufplayState),
+     .state_align = __alignof__(BufplayState),
+     .state_name = "sf.play_loop_xfade2",
+     .lane_expand_mask = AUDIO_ARG_MASK_ALL(7) & ~AUDIO_ARG_MASK(0)},
 
     {.name = "bufplay",
      .source_argc = 4,
@@ -5028,6 +5082,92 @@ static bool audio_mir_extract_array_parts(AudioCompileCtx *audio, Ast *origin,
   return true;
 }
 
+static int fixed_array_len(AudioCompileCtx *audio, AudioValue array) {
+  MirInstr *instr =
+      mir_function_find_def_instr(audio->kernel_builder->fn, array.value);
+  int size;
+  if (instr && instr->kind == MIR_CONSTRUCT &&
+      instr->data.construct.kind == MIR_CONSTRUCT_TUPLE &&
+      instr->data.construct.items.len == 3 &&
+      audio_mir_value_const_int(audio, instr->data.construct.items.items[0],
+                                &size)) {
+    return size;
+  }
+  return -1;
+}
+
+static AudioValue emit_resonator_bank(const AudioBuiltin *builtin,
+                                     AudioCompileCtx *audio, Ast *origin,
+                                     AudioValue *args, size_t argc) {
+  (void)argc;
+  AudioMirArrayParts freqs, rings;
+  if (!audio_mir_extract_array_parts(audio, origin, args[0], &freqs) ||
+      !audio_mir_extract_array_parts(audio, origin, args[1], &rings)) {
+    return AUDIO_VALUE_NULL;
+  }
+
+  // The shorter known array bounds the state needed by the render kernel.
+  int capacity = fixed_array_len(audio, args[0]);
+  int ring_count = fixed_array_len(audio, args[1]);
+  if (capacity < 0 || (ring_count >= 0 && ring_count < capacity)) {
+    capacity = ring_count;
+  }
+  if (capacity < 0) {
+    fprintf(stderr, "audio_jit: resonator_bank needs a fixed array length\n");
+    return AUDIO_VALUE_NULL;
+  }
+
+  AudioMirKernelArgLanes input[1];
+  int lanes;
+  if (!audio_mir_normalize_num_kernel_args(audio, origin, args + 2, input, 1,
+                                           &lanes)) {
+    return AUDIO_VALUE_NULL;
+  }
+
+  size_t modes = capacity ? (size_t)capacity : 1;
+  size_t state_start = audio_mir_align_up(audio->state_cursor,
+                                          __alignof__(ResonatorState));
+  if (state_start > INT_MAX ||
+      modes > (INT_MAX - state_start) / (size_t)lanes / sizeof(ResonatorState)) {
+    fprintf(stderr, "audio_jit: resonator_bank state is too large\n");
+    return AUDIO_VALUE_NULL;
+  }
+
+  MirBuilder *b = audio->kernel_builder;
+  Type *params[] = {audio->ptr_char_type, &t_num,
+                     &t_int, &t_int, audio->ptr_double_type,
+                     &t_int, &t_int, audio->ptr_double_type, &t_num};
+  Type *type = audio_mir_fn_type(audio->arena, params,
+                                 sizeof(params) / sizeof(params[0]), &t_num);
+  MirValueId kernel =
+      audio_mir_extern_ref(b, builtin->kernel_symbol, type, origin);
+  MirValueId *samples = audio_mir_alloc_lane_values(audio, lanes);
+  if (kernel == MIR_NO_VALUE || !samples) {
+    return AUDIO_VALUE_NULL;
+  }
+
+  for (int lane = 0; lane < lanes; lane++) {
+    AudioStateSlot *slot = audio_mir_reserve_state_block(
+        audio, modes * sizeof(ResonatorState), __alignof__(ResonatorState),
+        builtin->state_name);
+    if (!slot) {
+      return AUDIO_VALUE_NULL;
+    }
+    MirValueId state = audio_mir_state_slot_ptr(
+        audio, b, origin, audio->state_param, slot->offset, &t_char);
+    MirValueId call_args[] = {state, audio->spf_param,
+                              freqs.size, freqs.offset, freqs.data,
+                              rings.size, rings.offset, rings.data,
+                              input[0].values[lane]};
+    samples[lane] = mir_call_value(b, &t_num, origin, kernel, type, call_args,
+                                   sizeof(call_args) / sizeof(call_args[0]));
+    if (samples[lane] == MIR_NO_VALUE) {
+      return AUDIO_VALUE_NULL;
+    }
+  }
+  return audio_mir_multi_value(audio, origin, origin->type, samples, lanes);
+}
+
 static AudioValue audio_mir_emit_array_trigger_values(
     AudioCompileCtx *audio, Ast *origin, AudioValue array, AudioValue trig,
     const char *kernel_symbol, const char *state_name, size_t state_size,
@@ -5908,9 +6048,11 @@ static AudioValue emit_sf_play(const AudioBuiltin *builtin,
     return AUDIO_VALUE_NULL;
   }
   const bool stereo = strcmp(builtin->name, SF_PLAY2) == 0 ||
-                      strcmp(builtin->name, SF_PLAY_LOOP2) == 0;
+                      strcmp(builtin->name, SF_PLAY_LOOP2) == 0 ||
+                      strcmp(builtin->name, SF_PLAY_LOOP_XFADE2) == 0;
   const int output_channels = stereo ? SF_PLAY_CHANNELS : 0;
-  AudioMirKernelArgLanes controls[5];
+  enum { max_controls = 6, max_args = max_controls + 4 };
+  AudioMirKernelArgLanes controls[max_controls];
   int lanes = 0;
   if (!audio_mir_normalize_num_kernel_args_masked(
           audio, origin, args + 1, controls, control_count,
@@ -5919,7 +6061,7 @@ static AudioValue emit_sf_play(const AudioBuiltin *builtin,
   }
 
   MirBuilder *b = audio->kernel_builder;
-  Type *params[9] = {audio->ptr_double_type, &t_num, args[0].type};
+  Type *params[max_args] = {audio->ptr_double_type, &t_num, args[0].type};
   for (int control = 0; control < control_count; control++) {
     params[3 + control] = &t_num;
   }
@@ -5938,7 +6080,7 @@ static AudioValue emit_sf_play(const AudioBuiltin *builtin,
     }
     MirValueId state = audio_mir_state_slot_ptr(
         audio, b, origin, audio->state_param, slot->offset, &t_num);
-    MirValueId call_args[9] = {state, audio->spf_param, args[0].value};
+    MirValueId call_args[max_args] = {state, audio->spf_param, args[0].value};
     for (int control = 0; control < control_count; control++) {
       call_args[3 + control] = controls[control].values[lane];
     }
@@ -7921,6 +8063,16 @@ static AudioValue audio_mir_expr(AudioCompileCtx *audio, Ast *ast) {
     const char *callable_name = audio_mir_application_callable_name(ast);
     const char *builtin_name = name ? name : callable_name;
 
+    /* Math.rrand inside @Audio still lowers to the stateful rrand kernel,
+       but the scalar spelling is deprecated in audio callback code. */
+    if (builtin_name && strcmp(builtin_name, "rrand") == 0 &&
+        !name && ast->data.AST_APPLICATION.function &&
+        ast->data.AST_APPLICATION.function->tag == AST_RECORD_ACCESS) {
+      fprintf(stderr,
+              "audio_jit: Math.rrand inside @Audio is deprecated; "
+              "use the rrand ugen\n");
+    }
+
     if (audio_mir_hof_spec(callable_name).mode != AUDIO_HOF_NONE) {
       AudioValue hof = audio_mir_emit_audio_hof(audio, ast, callable_name);
       if (audio_mir_value_is_valid(hof)) {
@@ -8362,6 +8514,32 @@ static void audio_mir_emit_bind_buf(MirBuilder *b, Ast *origin, MirValueId node,
                  sizeof(args) / sizeof(args[0]));
 }
 
+// Node metadata prefixes the signal map with the synth name.
+// Constructor maps include resources and have no prefix.
+static MirValueId audio_name_table(MirBuilder *b, Ast *origin, const char *name,
+                                   const char **names, AudioParam *params,
+                                   int count) {
+  size_t len = name ? strlen(name) + 1 : 0;
+  for (int i = 0; i < count; i++) {
+    len += strlen(names[i]) + 1;
+  }
+
+  char table[len + 1];
+  size_t offset = 0;
+  for (int i = name ? -1 : 0; i < count; i++) {
+    if (i >= 0 && params && params[i].kind != AUDIO_PARAM_SIGNAL) {
+      continue;
+    }
+    const char *entry = i < 0 ? name : names[i];
+    size_t size = strlen(entry);
+    memcpy(table + offset, entry, size);
+    offset += size;
+    table[offset++] = PMAP_SEPARATOR;
+  }
+  table[offset] = '\0';
+  return mir_const_string(b, &t_ptr, origin, table, offset);
+}
+
 static void audio_mir_emit_constructor(AudioCompileCtx *audio) {
   MirBuilder *b = audio->cons_builder;
   Type *create_params[] = {audio->frame_fn->type, &t_int, &t_int, &t_int,
@@ -8376,7 +8554,8 @@ static void audio_mir_emit_constructor(AudioCompileCtx *audio) {
   const char *meta =
       audio->bundle && audio->bundle->name ? audio->bundle->name : "audio";
   MirValueId meta_str =
-      mir_const_string(b, &t_ptr, audio->app, meta, strlen(meta));
+      audio_name_table(b, audio->app, meta, audio->bundle->param_names,
+                      audio->bundle->params, audio->bundle->num_inputs);
   MirValueId create_args[] = {
       frame_ref,
       mir_const_int(b, &t_int, audio->app,
@@ -8644,7 +8823,8 @@ audio_mir_call_synth_outside_context(MirBuilder *builder, Ast *app, MirCtx *ctx,
         mir_fn_ref(builder, synth->frame_fn->type, app, synth->frame_fn);
     const char *meta_name = synth->name ? synth->name : "audio";
     MirValueId meta =
-        mir_const_string(builder, &t_ptr, app, meta_name, strlen(meta_name));
+        audio_name_table(builder, app, meta_name, synth->param_names,
+                        synth->params, synth->num_inputs);
     MirValueId input_count_value =
         mir_const_int(builder, &t_int, app, synth->signal_count);
     MirValueId output_lanes = mir_const_int(
@@ -9211,7 +9391,8 @@ audio_mir_build_voice_allocator(MirBuilder *builder, Ast *origin,
       mir_fn_ref(&wrapper, synth->frame_fn->type, origin, synth->frame_fn);
   const char *meta_name = synth->name ? synth->name : "audio";
   MirValueId meta =
-      mir_const_string(&wrapper, &t_ptr, origin, meta_name, strlen(meta_name));
+      audio_name_table(&wrapper, origin, meta_name, synth->param_names,
+                      synth->params, synth->num_inputs);
   MirValueId create_args[] = {
       frame_ref,
       mir_const_int(&wrapper, &t_int, origin, synth->num_inputs),
@@ -9392,22 +9573,6 @@ static MirValueId MirCompilePmapHandler(MirBuilder *builder, Ast *app,
   }
 
   int count = synth->metadata.count;
-  size_t table_len = 0;
-  for (int i = 0; i < count; i++) {
-    table_len += strlen(synth->metadata.param_names[i]) + 1;
-  }
-
-  char table[table_len + 1];
-
-  size_t offset = 0;
-  for (int i = 0; i < count; i++) {
-    size_t len = strlen(synth->metadata.param_names[i]);
-    memcpy(table + offset, synth->metadata.param_names[i], len);
-    offset += len;
-    table[offset++] = PMAP_SEPARATOR;
-  }
-  table[offset] = '\0';
-
   static unsigned pmap_counter = 0;
   const char *fn_name = mir_arena_printf(
       arena, "__ylc_pmap_%s_%u", synth && synth->name ? synth->name : "unknown",
@@ -9454,7 +9619,8 @@ static MirValueId MirCompilePmapHandler(MirBuilder *builder, Ast *app,
     Type *lookup_type = audio_mir_fn_type(arena, lookup_params, 3, &t_int);
     MirValueId lookup =
         audio_mir_extern_ref(&wb, "ylc_pmap_lookup", lookup_type, app);
-    MirValueId table_ref = mir_const_string(&wb, &t_ptr, app, table, table_len);
+    MirValueId table_ref = audio_name_table(
+        &wb, app, NULL, synth->metadata.param_names, NULL, count);
     MirValueId count_ref = mir_const_int(&wb, &t_int, app, count);
     index = mir_call_value(&wb, &t_int, app, lookup, lookup_type,
                            (MirValueId[]){table_ref, count_ref, name}, 3);
@@ -9568,13 +9734,10 @@ static MirValueId MirCompileDefaultHandler(MirBuilder *builder, Ast *app,
     return MIR_NO_VALUE;
   }
 
-  Type **pair_items =
-      mir_arena_alloc(arena, sizeof(Type *) * 2, __alignof__(Type *));
-
-  pair_items[0] = &t_string;
-  pair_items[1] = &t_num;
-  Type *pair_type = create_tuple_type(2, pair_items);
-  Type *plist_type = create_list_type_of_type(pair_type);
+  Type *plist_type = app->type->data.T_FN.from;
+  Type *pair_type = type_of_list(plist_type);
+  Type *ref_type = pair_type->data.T_CONS.args[1];
+  Type *option = create_option_type(&t_num);
   Type *array_type = create_array_type(&t_num);
   Type *callable_params[] = {plist_type};
   Type *callable_type = audio_mir_fn_type(arena, callable_params, 1, &t_ptr);
@@ -9600,6 +9763,8 @@ static MirValueId MirCompileDefaultHandler(MirBuilder *builder, Ast *app,
   MirBuilder wb;
   mir_builder_init(&wb, builder->program, fn);
   mir_builder_position_at_end(&wb, entry);
+  // Process older bindings first so the newest entry wins.
+  plist = mir_emit_op1(&wb, MIR_OP_KIND_LIST_REVERSE, plist_type, app, plist);
   MirValueId initial_values = mir_tuple_get(&wb, array_type, app, env, 0);
   MirValueId defaults[synth->metadata.count ? synth->metadata.count : 1];
   for (int i = 0; i < synth->metadata.count; i++) {
@@ -9637,45 +9802,45 @@ static MirValueId MirCompileDefaultHandler(MirBuilder *builder, Ast *app,
   MirValueId head = mir_list_head(&wb, pair_type, app, current_plist);
   MirValueId tail = mir_list_tail(&wb, plist_type, app, current_plist);
   MirValueId name = mir_tuple_get(&wb, &t_string, app, head, 0);
-  MirValueId value = mir_tuple_get(&wb, &t_num, app, head, 1);
-
-  size_t table_len = 0;
-  for (int i = 0; i < synth->metadata.count; i++) {
-    table_len += strlen(synth->metadata.param_names[i]) + 1;
-  }
-  char table[table_len + 1];
-
-  size_t offset = 0;
-
-  for (int i = 0; i < synth->metadata.count; i++) {
-    size_t len = strlen(synth->metadata.param_names[i]);
-    memcpy(table + offset, synth->metadata.param_names[i], len);
-    offset += len;
-    table[offset++] = PMAP_SEPARATOR;
-  }
-  table[offset] = '\0';
+  MirValueId ref = mir_tuple_get(&wb, ref_type, app, head, 1);
 
   Type *lookup_params[] = {&t_ptr, &t_int, &t_string};
   Type *lookup_type = audio_mir_fn_type(arena, lookup_params, 3, &t_int);
   MirValueId lookup =
       audio_mir_extern_ref(&wb, "ylc_pmap_lookup", lookup_type, app);
+  MirValueId table = audio_name_table(
+      &wb, app, NULL, synth->metadata.param_names, NULL, synth->metadata.count);
   MirValueId index = mir_call_value(
       &wb, &t_int, app, lookup, lookup_type,
-      (MirValueId[]){mir_const_string(&wb, &t_ptr, app, table, table_len),
+      (MirValueId[]){table,
                      mir_const_int(&wb, &t_int, app, synth->metadata.count),
                      name},
       3);
   for (int i = 0; i < synth->metadata.count; i++) {
     MirBlock *previous = wb.block;
+    MirBlock *read = mir_function_add_block(fn, "read");
     MirBlock *set = mir_function_add_block(fn, "set");
     MirBlock *next = mir_function_add_block(fn, "next");
-    if (!set || !next) {
+    if (!read || !set || !next) {
       return MIR_NO_VALUE;
     }
     MirValueId matches =
         mir_ieq(&wb, app, index, mir_const_int(&wb, &t_int, app, i));
-    mir_builder_set_cond(&wb, matches, set->id, next->id);
+    mir_builder_set_cond(&wb, matches, read->id, next->id);
+
+    mir_builder_position_at_end(&wb, read);
+    MirValueId result =
+        mir_emit_op1(&wb, MIR_OP_KIND_FROM_DYNAMIC, option, app, ref);
+    MirValueId tag = mir_variant_tag(&wb, app, result);
+    MirValueId valid = mir_tag_eq(&wb, app, tag, 0, TYPE_NAME_SOME);
+    MirValueId fallback = audio_mir_array_num_at(
+        &wb, app, initial_values, array_type, arena, i);
+    mir_builder_set_cond(&wb, valid, set->id, next->id);
+
     mir_builder_position_at_end(&wb, set);
+    MirValueId payload = mir_variant_payload(
+        &wb, app, result, option->data.T_CONS.args[0], 0, TYPE_NAME_SOME);
+    MirValueId value = mir_tuple_get(&wb, &t_num, app, payload, 0);
     mir_builder_set_br(&wb, next->id);
 
     mir_builder_position_at_end(&wb, next);
@@ -9683,6 +9848,9 @@ static MirValueId MirCompileDefaultHandler(MirBuilder *builder, Ast *app,
     mir_phi_incoming_vec_push(
         arena, &incoming,
         (MirPhiIncoming){.block = previous->id, .value = defaults[i]});
+    mir_phi_incoming_vec_push(
+        arena, &incoming,
+        (MirPhiIncoming){.block = read->id, .value = fallback});
     mir_phi_incoming_vec_push(
         arena, &incoming, (MirPhiIncoming){.block = set->id, .value = value});
     MirValueId selected = mir_phi(&wb, &t_num, app, incoming);
@@ -9733,10 +9901,12 @@ static void audio_jit_init_wavetables(void) {
   initialized = true;
 }
 
+static const char *audio_kernel_path;
+
 static void audio_jit_register_osc_kernel_bitcode(const char *bitcode_path) {
   const char *path = bitcode_path && bitcode_path[0] != '\0'
                          ? bitcode_path
-                         : "libs/audio_jit/build/osc_kernels.bc";
+                         : audio_kernel_path;
 
   // Every independent compilation owns its kernel definitions.
   if (ylc_mir_program && !mir_program_add_llvm_bitcode(ylc_mir_program, path)) {
@@ -10207,6 +10377,27 @@ static bool audio_cache_ready(void) {
   return true;
 }
 
+// Keep the kernel paired with the loaded plugin, even outside the project.
+static const char *find_audio_kernel(const char *plugin) {
+  static const char relative[] = "build/osc_kernels.bc";
+  const char *slash = plugin ? strrchr(plugin, '/') : NULL;
+  char *path = NULL;
+  struct stat info;
+  if (slash && asprintf(&path, "%.*s/%s", (int)(slash - plugin), plugin,
+                        relative) >= 0) {
+    if (stat(path, &info) == 0) {
+      return path;
+    }
+    free(path);
+  }
+
+  const char *base = ylc_config.base_libs_dir;
+  if (base && asprintf(&path, "%s/libs/audio_jit/%s", base, relative) >= 0) {
+    return path;
+  }
+  return "libs/audio_jit/build/osc_kernels.bc";
+}
+
 static void audio_cache_record(void) {
   const void *addresses[] = {(const void *)audio_cache_pack,
                              (const void *)get_audio_ctx};
@@ -10225,15 +10416,13 @@ static void audio_cache_record(void) {
 // code.
 static const char *const *audio_cache_resources(const char *library,
                                                 size_t *count) {
-  static const char *const paths[] = {"libs/audio_jit/libaudio_jit.so",
-                                      "libs/engine/build/libyalce_synth.so",
-                                      "libs/audio_jit/build/osc_kernels.bc"};
-  char *expected = realpath(paths[0], NULL);
-  bool matches = expected && !strcmp(library, expected);
-  free(expected);
-  if (!matches) {
+  static const char *paths[3];
+  if (!audio_cache_images[0].path || strcmp(library, audio_cache_images[0].path)) {
     return NULL;
   }
+  paths[0] = audio_cache_images[0].path;
+  paths[1] = audio_cache_images[1].path;
+  paths[2] = audio_kernel_path;
   *count = sizeof(paths) / sizeof(*paths);
   return paths;
 }
@@ -10249,6 +10438,7 @@ static const MirExtProvider audio_cache_provider = {
 
 __attribute__((constructor)) static void ylc_audio_jit_init(void) {
   audio_cache_record();
+  audio_kernel_path = find_audio_kernel(audio_cache_images[0].path);
   mir_ext_register(&audio_cache_provider);
   ylc_register_mir_program_init(ylc_audio_jit_register_program);
   ylc_audio_jit_register_current_program(NULL);

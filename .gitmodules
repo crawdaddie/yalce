@@ -7,3 +7,6 @@
 [submodule "libs/rubberband"]
 	path = libs/rubberband
 	url = git@github.com:breakfastquay/rubberband.git
+[submodule "ylc-synthesis"]
+	path = ylc-synthesis
+	url = git@github.com:crawdaddie/ylc-synthesis.git

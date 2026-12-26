@@ -52,7 +52,7 @@ let cloud = fn buffer left right burst ->
     let low = 80. + 13. * Double (index % 11);
     let pos = Double i / Double (burstSize - 1);
     let bus = if i < burstSize / 4 then left else right;
-    (grain buffer duration start rate low 1.2 pos |> audio_worker_safe) ~> bus;
+    (grain buffer duration start rate low 1.2 pos) ~> bus;
     ()
   );
   yield gap;
@@ -60,13 +60,13 @@ let cloud = fn buffer left right burst ->
 ;;
 
 let demo = fn buffer branched ->
-  let right = output 0. |> audio_worker_safe |> play_node;
+  let right = output 0. |> play_node;
   let left = if branched then (
-    let sink = output 0. |> audio_worker_safe |> play_node;
-    let middle = branchFilter 0. |> audio_worker_safe;
-    let inlet = branchFilter 0. |> audio_worker_safe;
-    middle ~> sink;
-    inlet ~> middle;
+    let sink = output 0. |> play_node;
+    # play_into returns its source node, so the chain keeps node identity:
+    # inlet -> middle -> sink.
+    let middle = play_into sink (branchFilter 0.);
+    let inlet = play_into middle (branchFilter 0.);
     inlet
   ) else right;
   yield 0.25;

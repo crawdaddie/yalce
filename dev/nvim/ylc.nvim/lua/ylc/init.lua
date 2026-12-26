@@ -1379,9 +1379,8 @@ function M.setup(opts)
 		callback = semantic_colors,
 	})
 
-	vim.api.nvim_create_autocmd({ "FileType" }, {
+	vim.api.nvim_create_autocmd({ "FileType", "BufEnter" }, {
 		group = autocmd_group,
-		pattern = "ylc",
 		callback = function(args)
 			ensure_lsp(args.buf)
 		end,

@@ -2,12 +2,34 @@
 #include "./node.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 Ctx ctx = {};
 static double scope_ring[CTX_SCOPE_RING_SIZE * CTX_SCOPE_CHANNELS];
 static _Atomic uint32_t scope_write;
 
 void init_ctx() {
+  // Each op can consume MAX_INPUTS and belong to one intrusive mix list.
+  static RenderVisit path[LIVE_RENDER_OPS];
+  static AudioRenderOp ops[LIVE_RENDER_OPS];
+  static int index[LIVE_RENDER_OPS * INDEX_SLOTS_PER_OP];
+  static AudioRenderEdge edges[LIVE_RENDER_OPS * (MAX_INPUTS + 1)];
+  _Static_assert((LIVE_RENDER_OPS & (LIVE_RENDER_OPS - 1)) == 0,
+                 "render index requires a power of two");
+
+  // Fault in the live plan before the first callback.
+  memset(path, 0, sizeof(path));
+  memset(ops, 0, sizeof(ops));
+  memset(index, 0, sizeof(index));
+  memset(edges, 0, sizeof(edges));
+  const char *trace = getenv("YLC_TRACE_RENDER_PLAN");
+  ctx.render_plan = (AudioRenderPlan){
+      .path = path, .path_capacity = LIVE_RENDER_OPS,
+      .ops = ops, .capacity = LIVE_RENDER_OPS, .index = index,
+      .worker_edges = edges, .worker_edge_capacity = sizeof(edges) / sizeof(*edges),
+      .fixed = true, .trace = trace && !strcmp(trace, "1"),
+  };
+
   ctx.output_buf_capacity = BUF_SIZE;
   ctx.output_buf_frames = BUF_SIZE;
   ctx.output_buf =
@@ -17,7 +39,7 @@ void init_ctx() {
 }
 
 void audio_ctx_add(Node *node) {
-  if (!node) {
+  if (!node || node->next || node == get_audio_ctx()->graph.tail) {
     return;
   }
   node->write_to_output = true;
@@ -35,7 +57,7 @@ void audio_ctx_add(Node *node) {
 }
 
 void audio_ctx_add_before(Node *target, Node *node) {
-  if (!node) {
+  if (!node || node->next || node == get_audio_ctx()->graph.tail) {
     return;
   }
   node->write_to_output = true;

@@ -64,13 +64,13 @@ let pitches = [|36., 43., 48., 50., 55., 60., 62., 67.|];
 let cloud = fn bus voices duration i ->
   let freq = midi_freq (pitches[i % array_size pitches]);
   let velocity = 0.25 + 0.5 * Double (i % 7) / 6.;
-  (pad freq duration velocity (4096. * Double (i + 1)) |> audio_worker_safe) ~> bus;
+  (pad freq duration velocity (4096. * Double (i + 1))) ~> bus;
   yield ((0.15 + 0.02 * Double (i % 11)) / Double voices);
   if i + 1 < voices then (yield cloud bus voices duration (i + 1); ()) else ()
 ;;
 
 let demo = fn voices duration ->
-  let bus = output (1. / Math.sqrt (Double voices)) 0. |> play_node;
+  let bus = output 0.01 0. |> play_node;
   yield 0.25;
   yield cloud bus voices duration 0;
   yield duration;
@@ -80,8 +80,9 @@ let demo = fn voices duration ->
 
 let ylc_args = extern fn () -> Array of String;
 let args = ylc_args ();
-let voices = if array_size args == 0 then 48 else int32_parse (args[0]);
-let seconds = if array_size args < 2 then 6 else int32_parse (args[1]);
+let voices = 96;
+let seconds = 60;
+ # /if array_size args < 2 then 6 else int32_parse (args[1]);
 if voices >= 1 && voices <= 256 && seconds >= 3 then (
   demo voices (Double seconds) |> play_pattern 0.; ()
 ) else print "Use 1 to 256 voices and at least 3 seconds.\n"

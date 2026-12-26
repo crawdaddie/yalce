@@ -4,24 +4,24 @@
 #include "node.h"
 #include "sf_buffer.h"
 #include "ylc_datatypes.h"
+#include <float.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 
-// Link node access into each voice so LLVM can inline it in JIT and native code.
-__attribute__((always_inline))
-double ylc_read_inlet_node_lane_i32(void *node, int frame, int lane) {
+// Link node access into each voice so LLVM can inline it in JIT and native
+// code.
+__attribute__((always_inline)) double
+ylc_read_inlet_node_lane_i32(void *node, int frame, int lane) {
   return node_read_lane(node, frame, lane);
 }
 
-__attribute__((always_inline))
-void *ylc_get_output_buf(void *node) {
+__attribute__((always_inline)) void *ylc_get_output_buf(void *node) {
   return ((Node *)node)->output.buf;
 }
 
-__attribute__((always_inline))
-void *ylc_audio_node_inline_state(void *node) {
+__attribute__((always_inline)) void *ylc_audio_node_inline_state(void *node) {
   return node_state(node);
 }
 
@@ -34,10 +34,9 @@ void ylc_audio_set_callbacks(Node *node, node_state_init_func_t init,
 }
 
 // Specialize the loop with the voice's constant frame function before inlining.
-__attribute__((always_inline))
-void ylc_audio_render_block(frame_perform_func_t perform, void *node,
-                            void *state, void *inputs, int begin, int end,
-                            double spf) {
+__attribute__((always_inline)) void
+ylc_audio_render_block(frame_perform_func_t perform, void *node, void *state,
+                       void *inputs, int begin, int end, double spf) {
   for (int frame = begin; frame < end; frame++) {
     perform(node, state, inputs, frame, spf);
   }
@@ -63,8 +62,29 @@ static inline double audio_jit_lerp(double a, double b, double t) {
   return a + ((b - a) * t);
 }
 
-static inline double audio_jit_rand_range(double lo, double hi) {
-  return lo + ((double)rand() / (double)RAND_MAX) * (hi - lo);
+/* Random draws inside kernels use per-instance state (see
+   audio_jit_rng_next); no kernel may edit process globals. */
+
+/* Per-instance RNG: splitmix64 over an instance-owned uint64. Zero state
+   (fresh init) self-seeds from the state address, which is unique per
+   instance even when kernel code is duplicated across JIT modules, so
+   every ugen owns an independent sequence, safe across audio workers. */
+static inline uint64_t audio_jit_rng_next(uint64_t *rng) {
+  if (*rng == 0) {
+    *rng = (uint64_t)(uintptr_t)rng ^ 0x9E3779B97F4A7C15ULL;
+  }
+
+  *rng += 0x9E3779B97F4A7C15ULL;
+  uint64_t z = *rng;
+  z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+  z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+  return z ^ (z >> 31);
+}
+
+/* Uniform double in [lo, hi) from a 53-bit draw. */
+static inline double audio_jit_rng_range(uint64_t *rng, double lo, double hi) {
+  double unit = (double)(audio_jit_rng_next(rng) >> 11) / 9007199254740992.0;
+  return lo + unit * (hi - lo);
 }
 
 static inline int audio_jit_rising_edge(double trig, double prev_trig) {
@@ -227,9 +247,12 @@ static double audio_jit_li2(double x) {
   static const double p[] = {0.9999999999999999502, -2.6883926818565423430,
                              2.6477222699473109692, -1.1538559607887416355,
                              0.2088607795020607837, -0.0108597771341524631};
-  static const double q[] = {1., -2.9383926818565635485,
-                             3.2712093293018635389, -1.7076702173954289421,
-                             0.41596017228400603836, -0.039801343754084482956,
+  static const double q[] = {1.,
+                             -2.9383926818565635485,
+                             3.2712093293018635389,
+                             -1.7076702173954289421,
+                             0.41596017228400603836,
+                             -0.039801343754084482956,
                              0.0008274366897446665903};
   const double pi_squared = M_PI * M_PI;
   double y = 0.;
@@ -270,8 +293,8 @@ static double audio_jit_li2(double x) {
 
   double y2 = y * y;
   double y4 = y2 * y2;
-  double numerator = p[0] + y * p[1] + y2 * (p[2] + y * p[3]) +
-                     y4 * (p[4] + y * p[5]);
+  double numerator =
+      p[0] + y * p[1] + y2 * (p[2] + y * p[3]) + y4 * (p[4] + y * p[5]);
   double denominator = q[0] + y * q[1] + y2 * (q[2] + y * q[3]) +
                        y4 * (q[4] + y * (q[5] + y * q[6]));
   return r + sign * y * numerator / denominator;
@@ -280,9 +303,9 @@ static double audio_jit_li2(double x) {
 static double audio_jit_tanh_ad2(double x) {
   const double pi_squared = M_PI * M_PI;
   const double log_two = 0.69314718055994530942;
-  double li = x >= 0. ? audio_jit_li2(-exp(-2. * x))
-                      : -pi_squared / 6. - 2. * x * x +
-                            -audio_jit_li2(-exp(2. * x));
+  double li =
+      x >= 0. ? audio_jit_li2(-exp(-2. * x))
+              : -pi_squared / 6. - 2. * x * x + -audio_jit_li2(-exp(2. * x));
   return 0.5 * x * x - x * log_two + 0.5 * li + pi_squared / 24.;
 }
 
@@ -345,10 +368,10 @@ double ylc_audio_scream_filter_kernel(ScreamState *state, double spf,
   const double envelope_time_constant = -0.9996723408132061;
   const double min_cutoff = 5.;
   const double max_cutoff = fmin(20000., 0.49 / spf);
-  double lp_midi = audio_jit_lerp(midi_20_hz, midi_20_khz,
-                                  audio_jit_clamp(cutoff, 0., 1.));
-  double hp_midi = audio_jit_lerp(midi_hp_min, midi_20_khz,
-                                  audio_jit_clamp(scream, 0., 1.));
+  double lp_midi =
+      audio_jit_lerp(midi_20_hz, midi_20_khz, audio_jit_clamp(cutoff, 0., 1.));
+  double hp_midi =
+      audio_jit_lerp(midi_hp_min, midi_20_khz, audio_jit_clamp(scream, 0., 1.));
   hp_midi -= midi_20_khz - lp_midi;
 
   double lp_hz = audio_jit_clamp(440. * pow(2., (lp_midi - 69.) / 12.),
@@ -359,8 +382,8 @@ double ylc_audio_scream_filter_kernel(ScreamState *state, double spf,
   double hp_q = audio_jit_lerp(lp_q, 1.4142135623730951, amount);
   double feedback_gain = pow(10., audio_jit_lerp(-12., 12., amount) / 20.);
   double input_gain_linear =
-      pow(10., audio_jit_lerp(-72., 24., audio_jit_clamp(input_gain, 0., 1.)) /
-                    20.);
+      pow(10.,
+          audio_jit_lerp(-72., 24., audio_jit_clamp(input_gain, 0., 1.)) / 20.);
   ScreamCoeffs lp = scream_coeffs(lp_hz, lp_q, spf, 0);
   ScreamCoeffs hp = scream_coeffs(hp_hz, hp_q, spf, 1);
   double x = isfinite(input) ? input * input_gain_linear : 0.;
@@ -375,15 +398,13 @@ double ylc_audio_scream_filter_kernel(ScreamState *state, double spf,
   feed = tanh(feed);
 
   double peak = fabs(x);
-  state->peak = peak > state->peak
-                    ? feedback_attack * state->peak +
-                          (1. - feedback_attack) * peak
-                    : feedback_release * state->peak;
+  state->peak = peak > state->peak ? feedback_attack * state->peak +
+                                         (1. - feedback_attack) * peak
+                                   : feedback_release * state->peak;
   double peak_db = 20. * log10(state->peak > 1e-12 ? state->peak : 1e-12);
   double reduction_db = peak_db < -120. ? peak_db + 120. : 0.;
-  double reduction_gain = reduction_db < -140.
-                              ? 0.
-                              : pow(10., reduction_db / 20.);
+  double reduction_gain =
+      reduction_db < -140. ? 0. : pow(10., reduction_db / 20.);
   state->feedback = feed * reduction_gain;
   return y;
 }
@@ -774,12 +795,20 @@ __attribute__((always_inline)) double
 ylc_audio_rand_trig_kernel(RandTrigState *state, double spf, double lo,
                            double hi, double trig) {
   if (!state->initialized || audio_jit_rising_edge(trig, state->prev_trig)) {
-    state->value = audio_jit_rand_range(lo, hi);
+    state->value = audio_jit_rng_range(&state->rng, lo, hi);
     state->initialized = 1;
   }
 
   state->prev_trig = trig;
   return state->value;
+}
+
+/* The stateful `rrand` audio ugen: one independent RNG per call site. */
+__attribute__((always_inline)) double
+ylc_audio_rand_range_kernel(RandRangeState *state, double spf, double lo,
+                            double hi) {
+  (void)spf;
+  return audio_jit_rng_range(&state->rng, lo, hi);
 }
 
 __attribute__((always_inline)) double
@@ -902,6 +931,47 @@ static inline double audio_jit_tabread_core(int32_t size, int32_t offset,
 }
 
 __attribute__((always_inline)) double
+ylc_audio_resonator_bank_kernel(ResonatorState *state, double spf,
+                                int32_t freq_count, int32_t freq_offset,
+                                double *freqs, int32_t ring_count,
+                                int32_t ring_offset, double *rings,
+                                double input) {
+  freqs = audio_jit_array_data(freq_offset, freqs);
+  rings = audio_jit_array_data(ring_offset, rings);
+  if (!freqs || !rings) {
+    return 0.;
+  }
+
+  int32_t count = freq_count < ring_count ? freq_count : ring_count;
+  double sum = 0.;
+  for (int32_t i = 0; i < count; i++) {
+    ResonatorState *mode = state + i;
+    double freq = freqs[i], ring = rings[i];
+    if (!(freq > 0. && freq * spf < 0.5 && ring > 0. && isfinite(ring))) {
+      mode->z1 = mode->z2 = 0.;
+      continue;
+    }
+
+    if (freq != mode->freq || ring != mode->ring || spf != mode->spf) {
+      const double decay_60_db = 0.001;
+      double radius = fmin(pow(decay_60_db, spf / ring), 1. - DBL_EPSILON);
+      mode->feedback = 2. * radius * cos(2. * M_PI * freq * spf);
+      mode->radius_sq = radius * radius;
+      mode->freq = freq;
+      mode->ring = ring;
+      mode->spf = spf;
+    }
+
+    // Zeros at DC and Nyquist give each mode the same input scaling.
+    double y = input + mode->feedback * mode->z1 - mode->radius_sq * mode->z2;
+    sum += 0.5 * (y - mode->z2);
+    mode->z2 = mode->z1;
+    mode->z1 = y;
+  }
+  return sum;
+}
+
+__attribute__((always_inline)) double
 ylc_audio_tabread_kernel(void *state, double spf, int32_t size, int32_t offset,
                          double *data, double phase) {
   (void)state;
@@ -971,17 +1041,46 @@ sf_play_kernel(BufplayState *state, double spf, void *buffer, double rate,
   return sample / channel_count;
 }
 
+static inline double sf_loop_read(const SfBufferView *view, double phase,
+                                  double first_phase, double end_phase,
+                                  double fade, int32_t output_channel) {
+  double position = audio_jit_wrap_index(phase * view->frames, view->frames);
+  int first = (int)position;
+  int second = first + 1 == view->frames ? 0 : first + 1;
+  double second_phase = (first + 1.) / view->frames;
+  if (phase >= first_phase &&
+      ((phase < end_phase && second_phase >= end_phase) ||
+       second_phase >= 1.)) {
+    second = fade > 0. && phase < end_phase
+                 ? first
+                 : (int)floor(first_phase * view->frames) % view->frames;
+  }
+
+  double sample = 0.;
+  int first_channel =
+      output_channel == SF_PLAY_MIX ? 0 : output_channel % view->channels;
+  int channel_count = output_channel == SF_PLAY_MIX ? view->channels : 1;
+  for (int channel = first_channel; channel < first_channel + channel_count;
+       channel++) {
+    sample += audio_jit_lerp(view->data[first * view->channels + channel],
+                             view->data[second * view->channels + channel],
+                             position - first);
+  }
+
+  return sample / channel_count;
+}
+
 /* Loop start is normalized; duration selects source-audio seconds. */
-__attribute__((always_inline)) double sf_play_loop_kernel(
-    BufplayState *state, double spf, void *buffer, double rate, double start,
-    double loop_start, double loop_duration, double trigger,
-    int32_t output_channel) {
+__attribute__((always_inline)) double
+sf_play_loop_xfade_kernel(BufplayState *state, double spf, void *buffer,
+                          double rate, double start, double loop_start,
+                          double loop_duration, double crossfade,
+                          double trigger, int32_t output_channel) {
   const SfBufferView *view = sf_buffer_view(buffer);
   if (!state || !view || view->frames <= 0 || view->channels < 1 ||
       view->channels > SF_PLAY_CHANNELS || view->samplerate <= 0 ||
-      !isfinite(rate) ||
-      !isfinite(start) || !isfinite(loop_start) ||
-      !isfinite(loop_duration)) {
+      !isfinite(rate) || !isfinite(start) || !isfinite(loop_start) ||
+      !isfinite(loop_duration) || !isfinite(crossfade)) {
     return 0.0;
   }
 
@@ -1001,37 +1100,42 @@ __attribute__((always_inline)) double sf_play_loop_kernel(
     phase = fmax(first_phase, end_phase - 1. / view->frames);
   }
 
-  double position = audio_jit_wrap_index(phase * view->frames, view->frames);
-  int first = (int)position;
-  int second = first + 1 == view->frames ? 0 : first + 1;
-  double second_phase = (first + 1.) / view->frames;
-  if (phase >= first_phase &&
-      ((phase < end_phase && second_phase >= end_phase) || second_phase >= 1.)) {
-    second = (int)floor(first_phase * view->frames) % view->frames;
+  // Overlap the tail and head, then skip the part already played.
+  double fade = audio_jit_clamp(crossfade * view->samplerate / view->frames, 0.,
+                                loop_size / 2.);
+  double period = loop_size - fade;
+  double sample =
+      sf_loop_read(view, phase, first_phase, end_phase, fade, output_channel);
+  if (fade > 0. && phase >= first_phase && phase < end_phase) {
+    double distance = rate < 0. ? phase - first_phase : end_phase - phase;
+    if (distance < fade) {
+      double other = rate < 0. ? phase + period : phase - period;
+      double incoming = sf_loop_read(view, other, first_phase, end_phase, fade,
+                                     output_channel);
+      sample = audio_jit_lerp(sample, incoming, 1. - distance / fade);
+    }
   }
 
-  double sample = 0.;
-  int first_channel =
-      output_channel == SF_PLAY_MIX ? 0 : output_channel % view->channels;
-  int channel_count = output_channel == SF_PLAY_MIX ? view->channels : 1;
-  for (int channel = first_channel; channel < first_channel + channel_count;
-       channel++) {
-    sample += audio_jit_lerp(view->data[first * view->channels + channel],
-                             view->data[second * view->channels + channel],
-                             position - first);
-  }
-
-  // Starts past the loop audition the tail before entering the range.
+  // Tail auditions enter the loop without skipping its head.
   double wrap_end = phase >= end_phase ? 1. : end_phase;
   double next = phase + view->samplerate * spf * rate / view->frames;
-  if ((rate >= 0. && next >= wrap_end) ||
-      (rate < 0. && next < first_phase)) {
-    next = first_phase + audio_jit_wrap_index(
-        next - (rate >= 0. ? wrap_end : first_phase), loop_size);
+  if (rate >= 0. && next >= wrap_end) {
+    next = first_phase + (phase >= end_phase ? 0. : fade) +
+           audio_jit_wrap_index(next - wrap_end, period);
+  } else if (rate < 0. && next < first_phase) {
+    next = first_phase + audio_jit_wrap_index(next - first_phase, period);
   }
   state->phase = next;
   state->prev_trig = trigger;
-  return sample / channel_count;
+  return sample;
+}
+
+__attribute__((always_inline)) double
+sf_play_loop_kernel(BufplayState *state, double spf, void *buffer, double rate,
+                    double start, double loop_start, double loop_duration,
+                    double trigger, int32_t output_channel) {
+  return sf_play_loop_xfade_kernel(state, spf, buffer, rate, start, loop_start,
+                                   loop_duration, 0., trigger, output_channel);
 }
 
 __attribute__((always_inline)) double
@@ -1226,7 +1330,8 @@ ylc_audio_pitchshift_kernel(PitchShiftState *state, double spf,
   if (state->counter <= 0) {
     double dispersed_ratio = isfinite(ratio) ? ratio : 1.0;
     if (isfinite(pitch_dispersion)) {
-      dispersed_ratio += pitch_dispersion * audio_jit_rand_range(-1.0, 1.0);
+      dispersed_ratio +=
+          pitch_dispersion * audio_jit_rng_range(&state->rng, -1.0, 1.0);
     }
     dispersed_ratio = audio_jit_clamp(dispersed_ratio, 0.0, 4.0);
     double ratio_delta = dispersed_ratio - 1.0;
@@ -1236,7 +1341,7 @@ ylc_audio_pitchshift_kernel(PitchShiftState *state, double spf,
         isfinite(time_dispersion)
             ? audio_jit_clamp(time_dispersion, 0.0, window) / spf
             : 0.0;
-    start += dispersion * audio_jit_rand_range(0.0, 1.0);
+    start += dispersion * audio_jit_rng_range(&state->rng, 0.0, 1.0);
 
     state->counter = framesize >> 2;
     state->stage = (state->stage + 1) & 3;
@@ -1380,8 +1485,9 @@ __attribute__((always_inline)) double ylc_audio_lag_kernel(LagState *state,
   return y1;
 }
 
-static inline int32_t audio_jit_array_random_index(int32_t size) {
-  return size > 0 ? rand() % size : 0;
+static inline int32_t audio_jit_array_random_index(uint64_t *rng,
+                                                    int32_t size) {
+  return size > 0 ? (int32_t)(audio_jit_rng_next(rng) % (uint64_t)size) : 0;
 }
 
 __attribute__((always_inline)) double
@@ -1395,13 +1501,13 @@ ylc_audio_arr_choose_kernel(ArrayChooseState *state, double spf, int32_t size,
 
   if (state->initialized == 0.0) {
     state->initialized = 1;
-    state->value = data[audio_jit_array_random_index(size)];
+    state->value = data[audio_jit_array_random_index(&state->rng, size)];
     state->prev_trig = trig;
     return state->value;
   }
 
   if (audio_jit_rising_edge(trig, state->prev_trig)) {
-    state->value = data[audio_jit_array_random_index(size)];
+    state->value = data[audio_jit_array_random_index(&state->rng, size)];
   }
   state->prev_trig = trig;
   return state->value;
@@ -1670,7 +1776,14 @@ __attribute__((always_inline)) double ylc_audio_grains_env_kernel(
 }
 
 typedef enum {
-  LPF, HPF, BPF, NOTCH, LOWSHELF, HIGHSHELF, PEAK, ALLPASS2
+  LPF,
+  HPF,
+  BPF,
+  NOTCH,
+  LOWSHELF,
+  HIGHSHELF,
+  PEAK,
+  ALLPASS2
 } BiquadKind;
 
 // The wrapper fixes the filter kind so LLVM can discard unrelated formulas.
@@ -1749,14 +1862,14 @@ biquad_update(BiquadState *s, BiquadKind kind, double spf, double freq,
 
 // Reuse coefficients across blocks while tracking audio-rate modulation.
 static inline __attribute__((always_inline)) double
-biquad_tick(BiquadState *s, BiquadKind kind, double spf, double freq,
-            double q, double gain_db, double x) {
+biquad_tick(BiquadState *s, BiquadKind kind, double spf, double freq, double q,
+            double gain_db, double x) {
   if (freq != s->freq || q != s->q || spf != s->spf || gain_db != s->gain_db) {
     biquad_update(s, kind, spf, freq, q, gain_db);
   }
 
-  double y = s->b0 * x + s->b1 * s->x1 + s->b2 * s->x2 -
-             s->a1 * s->y1 - s->a2 * s->y2;
+  double y =
+      s->b0 * x + s->b1 * s->x1 + s->b2 * s->x2 - s->a1 * s->y1 - s->a2 * s->y2;
   s->x2 = s->x1;
   s->x1 = x;
   s->y2 = s->y1;
@@ -1764,51 +1877,54 @@ biquad_tick(BiquadState *s, BiquadKind kind, double spf, double freq,
   return y;
 }
 
-__attribute__((always_inline)) double
-ylc_audio_lpf_kernel(BiquadState *s, double spf, double freq, double q,
-                     double x) {
+__attribute__((always_inline)) double ylc_audio_lpf_kernel(BiquadState *s,
+                                                           double spf,
+                                                           double freq,
+                                                           double q, double x) {
   return biquad_tick(s, LPF, spf, freq, q, 0., x);
 }
 
-__attribute__((always_inline)) double
-ylc_audio_hpf_kernel(BiquadState *s, double spf, double freq, double q,
-                     double x) {
+__attribute__((always_inline)) double ylc_audio_hpf_kernel(BiquadState *s,
+                                                           double spf,
+                                                           double freq,
+                                                           double q, double x) {
   return biquad_tick(s, HPF, spf, freq, q, 0., x);
 }
 
-__attribute__((always_inline)) double
-ylc_audio_bpf_kernel(BiquadState *s, double spf, double freq, double q,
-                     double x) {
+__attribute__((always_inline)) double ylc_audio_bpf_kernel(BiquadState *s,
+                                                           double spf,
+                                                           double freq,
+                                                           double q, double x) {
   return biquad_tick(s, BPF, spf, freq, q, 0., x);
 }
 
 __attribute__((always_inline)) double
 ylc_audio_notch_kernel(BiquadState *s, double spf, double freq, double q,
-                     double x) {
+                       double x) {
   return biquad_tick(s, NOTCH, spf, freq, q, 0., x);
 }
 
 __attribute__((always_inline)) double
 ylc_audio_lowshelf_kernel(BiquadState *s, double spf, double freq, double q,
-                     double gain_db, double x) {
+                          double gain_db, double x) {
   return biquad_tick(s, LOWSHELF, spf, freq, q, gain_db, x);
 }
 
 __attribute__((always_inline)) double
 ylc_audio_highshelf_kernel(BiquadState *s, double spf, double freq, double q,
-                     double gain_db, double x) {
+                           double gain_db, double x) {
   return biquad_tick(s, HIGHSHELF, spf, freq, q, gain_db, x);
 }
 
 __attribute__((always_inline)) double
 ylc_audio_peak_kernel(BiquadState *s, double spf, double freq, double q,
-                     double gain_db, double x) {
+                      double gain_db, double x) {
   return biquad_tick(s, PEAK, spf, freq, q, gain_db, x);
 }
 
 __attribute__((always_inline)) double
 ylc_audio_allpass2_kernel(BiquadState *s, double spf, double freq, double q,
-                     double x) {
+                          double x) {
   return biquad_tick(s, ALLPASS2, spf, freq, q, 0., x);
 }
 
@@ -1883,14 +1999,14 @@ ylc_audio_lfnoise_kernel(LfNoiseState *state, double spf, double freq,
   double trig = ylc_audio_trig_kernel(&state->trig, spf, freq);
 
   if (!state->initialized) {
-    state->value = audio_jit_rand_range(lo, hi);
+    state->value = audio_jit_rng_range(&state->rng, lo, hi);
     state->slope = 0.0;
     state->initialized = 1;
     return state->value;
   }
 
   if (trig >= 0.5) {
-    double target = audio_jit_rand_range(lo, hi);
+    double target = audio_jit_rng_range(&state->rng, lo, hi);
     state->slope = (target - state->value) * freq * spf;
   }
 
@@ -1904,7 +2020,7 @@ ylc_audio_lfnoise0_kernel(LfNoise0State *state, double spf, double freq,
                           double lo, double hi) {
   double trig = ylc_audio_trig_kernel(&state->trig, spf, freq);
   if (!state->initialized || trig >= 0.5) {
-    state->value = audio_jit_rand_range(lo, hi);
+    state->value = audio_jit_rng_range(&state->rng, lo, hi);
     state->initialized = 1;
   }
   return state->value;
@@ -2154,7 +2270,7 @@ ylc_audio_array_env_kernel(ArrayEnvState *state, double spf, int32_t size,
 }
 
 static inline int audio_jit_list_env_next(ListEnvState *state,
-                                           ArrayEnvState *env) {
+                                          ArrayEnvState *env) {
   const ListEnvNode *node = state->next;
   if (!node) {
     return 0;
@@ -2198,7 +2314,7 @@ ylc_audio_list_env_kernel(ListEnvState *state, double spf,
     double duration = state->env.time > 0.0 ? state->env.time : 0.0;
     double norm_phase = duration > 0.0 ? state->env.phase / duration : 1.0;
     out = audio_jit_curve_interp(norm_phase, state->env.start,
-                                  state->env.target, state->env.curve);
+                                 state->env.target, state->env.curve);
 
     double scale = time_scale > 0.0 ? time_scale : 1.0;
     state->env.phase += spf / scale;

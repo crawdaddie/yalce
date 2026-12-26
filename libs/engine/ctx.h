@@ -17,6 +17,13 @@ typedef struct {
 } node_group_state;
 
 typedef struct {
+  int frames;
+  int trials;
+  double serial;
+  double parallel;
+} DispatchCost;
+
+typedef struct {
   Node *node;
   void *state;
   Node *inputs[MAX_INPUTS];
@@ -24,10 +31,13 @@ typedef struct {
   int worker_span;
   int render_offset;
   int worker_region;
+  int worker_chains;
+  int worker_lanes;
   int worker_deps;
   size_t worker_edge;
   int worker_pending;
   int worker_ready;
+  DispatchCost cost;
 } AudioRenderOp;
 
 typedef struct {
@@ -35,13 +45,27 @@ typedef struct {
   size_t next;
 } AudioRenderEdge;
 
+enum { LIVE_RENDER_OPS = 4096, INDEX_SLOTS_PER_OP = 2 };
+
 typedef struct {
+  Node *node;
+  Node **mix_link;
+  int input;
+  int previous;
+} RenderVisit;
+
+typedef struct {
+  RenderVisit *path;
+  int path_capacity;
   AudioRenderOp *ops;
   Node *record_source;
   int len;
   int capacity;
+  int *index;
   unsigned built_generation;
   int stage_count;
+  bool fixed;
+  bool trace;
   AudioRenderEdge *worker_edges;
   size_t worker_edge_count;
   size_t worker_edge_capacity;

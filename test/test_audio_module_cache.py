@@ -57,9 +57,9 @@ int cache_audio_interactive(void) {
 }
 '''
 
-def run(source, env, *flags, stdin=None, base=ROOT):
+def run(source, env, *flags, stdin=None, base=ROOT, cwd=None):
     result = subprocess.run([ROOT / 'build/ylc', '--debug-cache', '--base', base,
-                             *flags, source], cwd=base, env=env, input=stdin,
+                             *flags, source], cwd=cwd or base, env=env, input=stdin,
                             text=True, capture_output=True, timeout=90)
     assert result.returncode == 0, result.stdout + result.stderr
     assert 'Error' not in result.stderr and 'Symbols not found' not in result.stderr, result.stderr
@@ -116,7 +116,7 @@ let defaults = synth_default [| 3. |] mono;
 cache_audio_check (defaults []) 6. 6.;
 print "render-ok";
 ''')
-        result = run(caller, env)
+        result = run(caller, env, cwd=tmp if index else ROOT)
         assert 'render-ok' in result.stdout, result.stdout
         if index:
             hit(result, module)
@@ -156,6 +156,7 @@ cache_audio_interactive ();
     # Interpose only device startup, so the real DSP and Timezone sources are cached.
     heavy = tmp / 'heavy.ylc'
     heavy.write_text('open libs/audio_jit/Timezone;\n'
+                     'open examples/Sophie/DissonantWitchcraft;\n'
                      'let cache_audio_check = extern fn Ptr -> Double -> Double -> Int;\n'
                      'let cache_audio_inits = extern fn Int -> Int;\n'
                      'cache_audio_check (Timezone.cosmic 8. 0.5 0.6 0.3 0. 0.) 0. 0.;\n'
@@ -164,7 +165,8 @@ cache_audio_interactive ();
     heavy_warm = run(heavy, env)
     for imported in ('std/Math.ylc', 'libs/audio_jit/DSP_common.ylc',
                      'libs/audio_jit/Task.ylc', 'libs/audio_jit/DSP.ylc',
-                     'libs/audio_jit/Timezone.ylc'):
+                     'libs/audio_jit/Timezone.ylc',
+                     'examples/Sophie/DissonantWitchcraft.ylc'):
         hit(heavy_warm, ROOT / imported)
     # Checksum-valid malformed descriptors must rebuild before initialization.
     storage = tmp / 'cache/ylc/modules'
@@ -205,6 +207,7 @@ cache_audio_interactive ();
     # Change only a copied kernel resource; never touch a developer's live plugin.
     sandbox = tmp / 'sandbox'
     resources = ['libs/audio_jit/libaudio_jit.so', 'libs/engine/build/libyalce_synth.so',
+                 'std/Dynamics.ylc', 'std/Maps.ylc', 'std/Hash.ylc',
                  'libs/audio_jit/build/osc_kernels.bc', 'libs/audio_jit/DSP_common.ylc',
                  'libs/audio_jit/Task.ylc', 'test/fixtures/audio_jit/DSP_noinit.ylc',
                  'std/Math.ylc']

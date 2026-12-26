@@ -95,6 +95,8 @@ $(BUILD_DIR)/%.o: %.c $(LOCAL_HEADERS) $(ENGINE_HEADERS) $(LANG_HEADERS) $(ENGIN
 $(BUILD_DIR)/%.o: %.cpp $(LOCAL_HEADERS) $(ENGINE_HEADERS) $(LANG_HEADERS) $(ENGINE_LIB) | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
+$(KERNEL_BITCODE): saw_table.csv
+
 $(BUILD_DIR)/%.bc: %.c $(LOCAL_HEADERS) $(ENGINE_HEADERS) | $(BUILD_DIR)
 	$(CLANG) $(BITCODE_CFLAGS) -O3 -emit-llvm -c $< -o $@
 

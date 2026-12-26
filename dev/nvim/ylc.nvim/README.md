@@ -9,6 +9,7 @@ Neovim plugin for running `ylc <current-file> -i` in a side terminal and sending
 - `:YlcOpenKitty` starts YLC in an external Kitty window and sends snippets via Kitty remote control
 - `:YlcOpenDebug` starts `ylc` under `lldb`, runs it automatically, and uses the same input send path as normal mode
 - `:YlcReload` restarts the plugin-managed YLC job if one is open, otherwise starts one
+- `:YlcKill` runs `pkill -x ylc` across all sessions, leaving `ylc_lsp_server` running
 - `:YlcRecordStart` records the main output through `Record.main ()`
 - `:YlcRecordStop` calls `Record.stop ()`; the worker finishes the file asynchronously
 - `:YlcSaveBlob` calls `save_blob ()` in the running YLC session

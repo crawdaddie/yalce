@@ -1759,6 +1759,12 @@ static bool resolve_match_definition(definition_search *search,
     Ast *body = node->data.AST_MATCH.branches + (i * 2) + 1;
     definition_binding *branch_env;
 
+    // The constructor refers to the outer scope before the arm binds its payload.
+    if (pattern->tag == AST_APPLICATION &&
+        resolve_expr_definition(search, env, pattern->data.AST_APPLICATION.function)) {
+      return true;
+    }
+
     if (definition_target_in_pattern(search, pattern)) {
       return true;
     }
@@ -1887,6 +1893,26 @@ definition_push_stmt_binding(definition_search *search, definition_binding *env,
 
   if (stmt->tag == AST_IMPORT && stmt->data.AST_IMPORT.import_all) {
     return definition_push_module_exports(search, env, import_module_ast(stmt));
+  }
+
+  // Union constructors share the type's scope, including module exports.
+  if (stmt->tag == AST_TYPE_DECL) {
+    Ast *type = stmt->data.AST_LET.expr;
+    if (type && type->tag == AST_LAMBDA) {
+      type = type->data.AST_LAMBDA.body;
+    }
+
+    if (type && type->tag == AST_LIST) {
+      for (size_t i = 0; i < type->data.AST_LIST.len; i++) {
+        Ast *ctor = type->data.AST_LIST.items + i;
+        if (ctor->tag == AST_BINOP && ctor->data.AST_BINOP.op == TOKEN_OF) {
+          ctor = ctor->data.AST_BINOP.left;
+        } else if (ctor->tag == AST_LET) {
+          ctor = ctor->data.AST_LET.binding;
+        }
+        env = definition_push_binding(search, env, identifier_name(ctor), ctor, NULL);
+      }
+    }
   }
 
   name = stmt_binding_name(stmt);

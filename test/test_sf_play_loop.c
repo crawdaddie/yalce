@@ -91,7 +91,27 @@ static void test_start_outside_loop(void) {
   assert_sample(play(&state, &view, 0.5, 0.875, 0.25, 0.5, 0.), 2.);
 }
 
+static void test_crossfade(void) {
+  const double samples[] = {0., 1., 2., 3., 4., 7., 6., 7.};
+  SfBufferView view = {samples, 8, 1, 8};
+
+  // Both directions blend frames 5 and 3, then reach frame 4.
+  const double rates[] = {1., -1.};
+  const double starts[] = {0.625, 0.375};
+  for (int i = 0; i < 2; i++) {
+    BufplayState state = {0};
+    const double expected[] = {5., 4., 5., 4.};
+    for (int frame = 0; frame < 4; frame++) {
+      double sample = sf_play_loop_xfade_kernel(
+          &state, 1. / 8., &view, rates[i], starts[i], 0.25, 0.5, 0.25,
+          frame == 0, SF_PLAY_MIX);
+      assert_sample(sample, expected[frame]);
+    }
+  }
+}
+
 int main(void) {
+  test_crossfade();
   test_start_outside_loop();
   test_fractional_wrap();
   test_forward_loop();

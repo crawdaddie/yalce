@@ -96,6 +96,13 @@ DEC_INT         0|[1-9](_?[0-9])*
 "for"                   return FOR;
 "to"                    return *yytext;
 [a-zA-Z_][a-zA-Z0-9_]*  {
+                          if (strcmp(yytext, "__DIR__") == 0) {
+                            const char *dir = pctx.import_current_dir;
+                            yylval.vstr.chars = strdup(dir ? dir : ".");
+                            yylval.vstr.length = strlen(yylval.vstr.chars);
+                            yylval.vstr.hash = hash_string(yylval.vstr.chars, yylval.vstr.length);
+                            return TOK_STRING;
+                          }
 
                           int len = yyleng;
                           yylval.vident.chars = strdup(yytext); 
