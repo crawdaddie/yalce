@@ -10,6 +10,7 @@ let set_audio_offset = extern fn Int -> Int;
 let play_node = extern fn Ptr -> Ptr;
 # Mark before playback. DSP must use node-local mutable state and no shared side effects.
 let audio_worker_safe = extern fn Ptr -> Ptr;
+let audio_profile_report = extern fn () -> ();
 let play_into = extern fn Ptr -> Ptr -> Ptr;
 let (~>) = fn n t -> play_into t n;;
 let set_input_scalar = extern fn Ptr -> Int -> Double -> Ptr;

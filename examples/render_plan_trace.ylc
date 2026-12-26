@@ -35,6 +35,7 @@ let demo = fn () ->
   print "render-plan demo: rebuild after the long voice expires\n";
   voice 280. 0.3 ~> right;
   yield 0.5;
+  audio_profile_report ();
   print "render-plan demo: done\n"
 ;;
 

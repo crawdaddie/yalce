@@ -9,7 +9,7 @@ OBJS += $(CONFIG_OBJ)
 COMPILER_OPTIONS := -O3 -g -fPIC
 COMPILER_OPTIONS += -MMD -MP
 DEPS := $(OBJS:.o=.d)
-RENDER_SRCS := render_split.c render_workers.c
+RENDER_SRCS := render_split.c render_workers.c audio_profile.c audio_clock.c
 
 ifeq ($(ASAN),1)
     COMPILER_OPTIONS += -fsanitize=address -fno-omit-frame-pointer \
@@ -76,6 +76,8 @@ ifeq ($(shell uname -s),Darwin)
 endif
 
 test: | $(BUILD_DIR)
+	$(CC) -g -I. -o $(BUILD_DIR)/test_audio_profile test/test_audio_profile.c
+	$(BUILD_DIR)/test_audio_profile
 	$(CC) -g -I. -o $(BUILD_DIR)/test_audio_clock test/test_audio_clock.c -lpthread -lm
 	$(BUILD_DIR)/test_audio_clock
 	$(CC) -g -I. -I../../lang/ -o $(BUILD_DIR)/test_scheduling test/test_scheduling.c -lm -lpthread

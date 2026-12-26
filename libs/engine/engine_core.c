@@ -1,6 +1,7 @@
 #include "./engine_core.h"
 #include "../../lang/runtime/ylc_stdlib.h"
 #include "./audio_loop.h"
+#include "audio_profile.h"
 #include "./scheduling.h"
 #include "sf_buffer.h"
 #include "record_history.h"
@@ -846,6 +847,7 @@ void audio_engine_render(Ctx *ctx, int frame_count, double spf) {
     return;
   }
 
+  double render_start = audio_profile_now();
   zero_output(ctx->output_buf, frame_count, LAYOUT);
 
   Node *recorded = ctx == get_audio_ctx() ? record_source(frame_count) : NULL;
@@ -856,13 +858,16 @@ void audio_engine_render(Ctx *ctx, int frame_count, double spf) {
     uint64_t start = atomic_load(&recorder.start_tick);
     uint64_t tick = get_current_sample();
     int offset = recorded && start > tick ? (int)(start - tick) : 0;
+    double rebuild_start = audio_profile_now();
     render_plan_build(ctx, recorded, offset);
+    audio_profile_add(PROFILE_REBUILD, rebuild_start);
   }
 
   render_plan_execute(ctx, frame_count, spf);
   if (recorded) {
     record_node_write(recorded, frame_count, record_state);
   }
+  audio_profile_add(PROFILE_RENDER, render_start);
 }
 
 void user_ctx_callback(Ctx *ctx, uint64_t current_tick, int frame_count,

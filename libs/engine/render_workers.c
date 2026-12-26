@@ -1,4 +1,5 @@
 #include "render_workers.h"
+#include "audio_profile.h"
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdint.h>
@@ -126,6 +127,7 @@ bool render_workers_run(int jobs, void (*perform)(void *, int), void *data) {
   run_chunk(0);
 
   // shortcut: blocking barrier for the prototype, measure before live use.
+  double wait_start = audio_profile_now();
   pthread_mutex_lock(&lock);
   while (pending) {
     pthread_cond_wait(&done, &lock);
@@ -133,5 +135,6 @@ bool render_workers_run(int jobs, void (*perform)(void *, int), void *data) {
   participants = 0;
   pthread_cond_broadcast(&done);
   pthread_mutex_unlock(&lock);
+  audio_profile_add(PROFILE_WORKER_WAIT, wait_start);
   return true;
 }

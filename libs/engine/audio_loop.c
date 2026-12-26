@@ -1,5 +1,6 @@
 #include "audio_loop.h"
 #include "audio_clock.h"
+#include "audio_profile.h"
 #include "../../lang/config.h"
 #include "../../lang/ylc_datatypes.h"
 #include "audio_loop_utils.h"
@@ -291,6 +292,8 @@ static void read_inputs(int frames) {
 
 static void write_callback(struct SoundIoOutStream *outstream,
                            int frame_count_min, int frame_count_max) {
+  AudioProfileSample profile;
+  audio_profile_begin(&profile);
 
   struct SoundIoChannelArea *areas;
   Ctx *ctx = outstream->userdata;
@@ -354,6 +357,9 @@ static void write_callback(struct SoundIoOutStream *outstream,
 
     if ((err = soundio_outstream_end_write(outstream))) {
       if (err == SoundIoErrorUnderflow) {
+        audio_profile_underrun(PROFILE_UNDERFLOW_WRITE);
+        audio_profile_end(frame_count_max - frames_left + frame_count,
+                          seconds_per_frame);
         audio_clock_invalidate();
         return;
       }
@@ -391,10 +397,14 @@ static void write_callback(struct SoundIoOutStream *outstream,
     if (frames_left <= 0)
       break;
   }
+  audio_profile_end(frame_count_max - frames_left, seconds_per_frame);
 }
 
 static void underflow_callback(struct SoundIoOutStream *outstream) {
   audio_clock_invalidate();
+  if (audio_profile_underrun(PROFILE_UNDERFLOW_NOTICE)) {
+    return;
+  }
   static int count = 0;
   fprintf(stderr, "underflow %d\n", ++count);
 }
@@ -693,6 +703,7 @@ int init_audio() {
 
   ylc_config.interactive_mode = true;
   render_workers_init();
+  audio_profile_init();
 
   if (start_audio() != 0 || audio_clock_wait() < 0) {
     panic("Audio presentation clock unavailable");
