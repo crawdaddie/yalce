@@ -1,11 +1,10 @@
 # Pad DSP adapted from Nathan Ho's ylc-synthesis/drones.ylc.
-# Pass a voice count after -- to scale the sustained load.
+# Pass voice count and duration in seconds after --.
 open libs/audio_jit/DSP;
 import std/Math;
 
 let tau = 2. * Math.PI;
 let q = 0.70710678;
-let duration = 6.;
 
 let envelope = @Audio fn dur time ->
   let phase = Math.min 1. (time / 2.) + Math.clamp 0. 1. (time - dur + 1.);
@@ -62,18 +61,18 @@ let pad = @Audio fn freq dur velocity seed ->
 let output = @Audio fn gain input -> Math.tanh (input * gain * ~[1.,1.]) * 0.15;;
 let pitches = [|36., 43., 48., 50., 55., 60., 62., 67.|];
 
-let cloud = fn bus voices i ->
+let cloud = fn bus voices duration i ->
   let freq = midi_freq (pitches[i % array_size pitches]);
   let velocity = 0.25 + 0.5 * Double (i % 7) / 6.;
   (pad freq duration velocity (4096. * Double (i + 1)) |> audio_worker_safe) ~> bus;
   yield ((0.15 + 0.02 * Double (i % 11)) / Double voices);
-  if i + 1 < voices then (yield cloud bus voices (i + 1); ()) else ()
+  if i + 1 < voices then (yield cloud bus voices duration (i + 1); ()) else ()
 ;;
 
-let demo = fn voices ->
+let demo = fn voices duration ->
   let bus = output (1. / Math.sqrt (Double voices)) 0. |> play_node;
   yield 0.25;
-  yield cloud bus voices 0;
+  yield cloud bus voices duration 0;
   yield duration;
   audio_profile_report ();
   print "drones profile: done\n"
@@ -82,5 +81,7 @@ let demo = fn voices ->
 let ylc_args = extern fn () -> Array of String;
 let args = ylc_args ();
 let voices = if array_size args == 0 then 48 else int32_parse (args[0]);
-if voices >= 1 && voices <= 256 then (demo voices |> play_pattern 0.; ())
-else print "Voice count must be between 1 and 256.\n"
+let seconds = if array_size args < 2 then 6 else int32_parse (args[1]);
+if voices >= 1 && voices <= 256 && seconds >= 3 then (
+  demo voices (Double seconds) |> play_pattern 0.; ()
+) else print "Use 1 to 256 voices and at least 3 seconds.\n"
