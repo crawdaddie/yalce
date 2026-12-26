@@ -145,3 +145,88 @@ bool render_workers_run(int jobs, void (*perform)(void *, int), void *data) {
   audio_profile_add(PROFILE_WORKER_WAIT, wait_start);
   return true;
 }
+
+typedef struct {
+  AudioRenderPlan *plan;
+  int first;
+  int head;
+  int tail;
+  int remaining;
+  int queued;
+  int sleeping;
+  void (*perform)(void *, int);
+  void *data;
+} ReadyGraph;
+
+static pthread_mutex_t graph_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t graph_ready = PTHREAD_COND_INITIALIZER;
+
+static void enqueue_ready(ReadyGraph *graph, int index) {
+  AudioRenderOp *ops = graph->plan->ops;
+  ops[index].worker_ready = -1;
+  if (graph->head < 0) {
+    graph->head = index;
+  } else {
+    ops[graph->tail].worker_ready = index;
+  }
+  graph->tail = index;
+  graph->queued++;
+}
+
+static void run_ready_graph(void *raw, int lane) {
+  (void)lane;
+  ReadyGraph *graph = raw;
+  AudioRenderOp *ops = graph->plan->ops;
+  const AudioRenderEdge *edges = graph->plan->worker_edges;
+
+  pthread_mutex_lock(&graph_lock);
+  while (graph->remaining) {
+    if (graph->head < 0) {
+      double wait_start = audio_profile_now();
+      graph->sleeping++;
+      pthread_cond_wait(&graph_ready, &graph_lock);
+      graph->sleeping--;
+      audio_profile_add(PROFILE_READY_WAIT, wait_start);
+      continue;
+    }
+
+    int index = graph->head;
+    graph->head = ops[index].worker_ready;
+    graph->queued--;
+    pthread_mutex_unlock(&graph_lock);
+    graph->perform(graph->data, index - graph->first);
+    pthread_mutex_lock(&graph_lock);
+
+    // Publishing the last input makes the consumer's buffers safe to read.
+    for (size_t edge = ops[index].worker_edge; edge != SIZE_MAX; edge = edges[edge].next) {
+      int target = edges[edge].target;
+      if (--ops[target].worker_pending == 0) {
+        enqueue_ready(graph, target);
+      }
+    }
+    if (--graph->remaining == 0) {
+      pthread_cond_broadcast(&graph_ready);
+    } else {
+      // This thread takes the first ready job. Wake helpers only for surplus work.
+      for (int i = 1; i < graph->queued && i <= graph->sleeping; i++) {
+        pthread_cond_signal(&graph_ready);
+      }
+    }
+  }
+  pthread_mutex_unlock(&graph_lock);
+}
+
+bool render_workers_graph(AudioRenderPlan *plan, int begin, int count,
+                          void (*perform)(void *, int), void *data) {
+  ReadyGraph graph = {.plan = plan, .first = begin, .head = -1, .tail = -1,
+                      .remaining = count, .perform = perform, .data = data};
+  for (int i = begin; i < begin + count; i++) {
+    AudioRenderOp *op = &plan->ops[i];
+    op->worker_pending = op->worker_deps;
+    if (!op->worker_pending) {
+      enqueue_ready(&graph, i);
+    }
+  }
+  int lanes = atomic_load(&thread_count) + 1;
+  return render_workers_run(lanes < count ? lanes : count, run_ready_graph, &graph);
+}

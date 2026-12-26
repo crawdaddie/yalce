@@ -14,6 +14,9 @@ static inline int render_plan_index(const AudioRenderPlan *plan,
   return -1;
 }
 
-void render_split_build(AudioRenderPlan *plan);
+typedef enum { RENDER_STAGES, RENDER_DEPENDENCIES } RenderSplitMode;
+
+void render_split_build(AudioRenderPlan *plan, RenderSplitMode mode);
+void render_plan_free(AudioRenderPlan *plan);
 
 #endif

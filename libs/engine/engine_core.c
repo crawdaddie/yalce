@@ -680,6 +680,9 @@ static void trace_render_plan(FILE *out, const AudioRenderPlan *plan,
     if (op->worker_span > 1) {
       fprintf(out, " worker-batch=%d", op->worker_span);
     }
+    if (op->worker_region > 1) {
+      fprintf(out, " worker-region=%d", op->worker_region);
+    }
     fputc('\n', out);
   }
 }
@@ -704,7 +707,9 @@ static void render_plan_build(Ctx *ctx, Node *recorded, int record_offset) {
       }
     }
   }
-  render_split_build(plan);
+  RenderSplitMode split = ctx == get_audio_ctx() && render_workers_active()
+                              ? RENDER_DEPENDENCIES : RENDER_STAGES;
+  render_split_build(plan, split);
   const char *trace = getenv("YLC_TRACE_RENDER_PLAN");
   if (trace && strcmp(trace, "1") == 0) {
     trace_render_plan(stderr, plan, ctx->graph.generation, recorded);
@@ -783,6 +788,15 @@ static void render_plan_execute(Ctx *ctx, int frame_count, double spf) {
     AudioRenderOp *op = &plan->ops[i];
     int span = op->worker_span;
     RenderBatch batch = {op, frame_count, spf};
+    int region = op->worker_region;
+    if (use_workers && region > 1 &&
+        render_workers_graph(plan, i, region, render_batch_op, &batch)) {
+      for (int j = 0; j < region; j++) {
+        render_op_mix(ctx, &op[j], frame_count);
+      }
+      i += region;
+      continue;
+    }
     if (use_workers && span > 1 && render_workers_run(span, render_batch_op, &batch)) {
       for (int j = 0; j < span; j++) {
         render_op_mix(ctx, &op[j], frame_count);
@@ -1260,7 +1274,7 @@ NodeRef render_to_buf(int frames, NodeRef node) {
                  node->output.layout, node->output.buf, 0, nframes);
     rendered += nframes;
   }
-  free(render_ctx.render_plan.ops);
+  render_plan_free(&render_ctx.render_plan);
   node->write_to_output = old_write;
   return out;
 }

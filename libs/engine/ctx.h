@@ -4,6 +4,7 @@
 #include "common.h"
 #include "node.h"
 #include <stdint.h>
+#include <stddef.h>
 #include <stdatomic.h>
 
 #define CTX_SCOPE_RING_SIZE 8192
@@ -22,7 +23,17 @@ typedef struct {
   int dsp_stage;
   int worker_span;
   int render_offset;
+  int worker_region;
+  int worker_deps;
+  size_t worker_edge;
+  int worker_pending;
+  int worker_ready;
 } AudioRenderOp;
+
+typedef struct {
+  int target;
+  size_t next;
+} AudioRenderEdge;
 
 typedef struct {
   AudioRenderOp *ops;
@@ -31,6 +42,9 @@ typedef struct {
   int capacity;
   unsigned built_generation;
   int stage_count;
+  AudioRenderEdge *worker_edges;
+  size_t worker_edge_count;
+  size_t worker_edge_capacity;
 } AudioRenderPlan;
 
 typedef struct {

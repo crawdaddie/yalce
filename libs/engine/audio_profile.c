@@ -135,7 +135,8 @@ void audio_profile_report(void) {
   }
   report_times("budget_pct", values, count);
 
-  const char *const labels[] = {"callback_us", "render_us", "rebuild_us", "worker_wait_us"};
+  const char *const labels[] = {"callback_us", "render_us", "rebuild_us", "worker_wait_us",
+                                "ready_wait_us"};
   for (int metric = 0; metric < PROFILE_METRIC_COUNT; metric++) {
     for (unsigned i = 0; i < count; i++) {
       values[i] = samples[i].elapsed[metric] * US_PER_SECOND;

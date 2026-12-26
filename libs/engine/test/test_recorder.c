@@ -122,7 +122,7 @@ static void test_render_plan_trace(void) {
   assert(graph.render_plan.ops[4].worker_span == 0);
   assert(graph.render_plan.ops[5].node == &following);
   assert(graph.render_plan.ops[5].dsp_stage == 4);
-  free(graph.render_plan.ops);
+  render_plan_free(&graph.render_plan);
 }
 
 static void worker_probe(void *raw, void *state, void *inputs, int begin,
@@ -160,6 +160,57 @@ static void check_claim(void *raw, int index) {
   pthread_mutex_unlock(&probe->lock);
 }
 
+static void check_branch(void *raw, int index) {
+  ClaimProbe *probe = raw;
+  struct timespec deadline;
+  assert(clock_gettime(CLOCK_REALTIME, &deadline) == 0);
+  deadline.tv_sec += 2;
+
+  pthread_mutex_lock(&probe->lock);
+  if (index == 0) {
+    while (!probe->seen[2]) {
+      assert(pthread_cond_timedwait(&probe->ready, &probe->lock, &deadline) == 0);
+    }
+  }
+  probe->seen[index]++;
+  if (index == 1) {
+    assert(probe->seen[0] == 1 && probe->seen[2] == 1 && probe->seen[3] == 0);
+  }
+  pthread_cond_broadcast(&probe->ready);
+  if (index == 2) {
+    while (!probe->seen[1]) {
+      assert(pthread_cond_timedwait(&probe->ready, &probe->lock, &deadline) == 0);
+    }
+  }
+  pthread_mutex_unlock(&probe->lock);
+}
+
+static void test_ready_branches(void) {
+  enum { OPS = 4 };
+  Node nodes[OPS];
+  for (int i = 0; i < OPS; i++) {
+    nodes[i] = (Node){.frame_perform = tone_frame, .worker_safe = true};
+  }
+  node_connect_input(0, &nodes[1], &nodes[0]);
+  node_connect_input(1, &nodes[1], &nodes[0]);
+  node_connect_input(0, &nodes[3], &nodes[2]);
+  nodes[1].next = &nodes[3];
+  Ctx graph = {.graph = {.head = &nodes[1], .tail = &nodes[3], .generation = 1}};
+  render_plan_build(&graph, NULL, 0);
+  render_split_build(&graph.render_plan, RENDER_DEPENDENCIES);
+  assert(graph.render_plan.ops[0].worker_region == OPS);
+
+  ClaimProbe claims = {.lock = PTHREAD_MUTEX_INITIALIZER,
+                       .ready = PTHREAD_COND_INITIALIZER};
+  assert(render_workers_graph(&graph.render_plan, 0, OPS, check_branch, &claims));
+  for (int i = 0; i < OPS; i++) {
+    assert(claims.seen[i] == 1);
+  }
+  pthread_cond_destroy(&claims.ready);
+  pthread_mutex_destroy(&claims.lock);
+  render_plan_free(&graph.render_plan);
+}
+
 static void test_worker_render(void) {
   enum { VOICES = 3, FRAMES = 4 };
   double values[VOICES] = {1e20, -1e20, 1.};
@@ -181,13 +232,14 @@ static void test_worker_render(void) {
   Ctx offline = {.output_buf = expected, .graph = graph};
   voices[VOICES - 1].frame_offset = 2;
   audio_engine_render(&offline, FRAMES, ctx.spf);
-  free(offline.render_plan.ops);
+  render_plan_free(&offline.render_plan);
   assert(expected[0] == 0. && expected[2 * LAYOUT] == 1.);
 
   // Repeat on the live render entry point, including cached-plan reuse.
   assert(setenv("YLC_AUDIO_WORKERS", "2", 1) == 0);
   render_workers_init();
   assert(render_workers_active());
+  test_ready_branches();
   ClaimProbe claims = {.lock = PTHREAD_MUTEX_INITIALIZER,
                        .ready = PTHREAD_COND_INITIALIZER};
   assert(render_workers_run(CLAIM_JOBS, check_claim, &claims));
@@ -202,10 +254,10 @@ static void test_worker_render(void) {
     voices[VOICES - 1].frame_offset = 2;
     audio_engine_render(&ctx, FRAMES, ctx.spf);
     assert(ctx.render_plan.ops[0].worker_span == VOICES);
+    assert(ctx.render_plan.ops[0].worker_region == 0);
     assert(memcmp(expected, ctx.output_buf, sizeof(expected)) == 0);
   }
-  free(ctx.render_plan.ops);
-  ctx.render_plan = (AudioRenderPlan){0};
+  render_plan_free(&ctx.render_plan);
   ctx.graph = (node_group_state){0};
 }
 
@@ -264,7 +316,7 @@ int main(void) {
   Ctx offline = {.output_buf = offline_samples};
   audio_engine_render(&offline, 2, ctx.spf);
   assert(rendered == 2);
-  free(offline.render_plan.ops);
+  render_plan_free(&offline.render_plan);
   audio_engine_render(&ctx, 2, ctx.spf);
   assert(rendered == 4);
   assert(record_finish());
