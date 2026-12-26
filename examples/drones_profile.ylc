@@ -1,0 +1,86 @@
+# Pad DSP adapted from Nathan Ho's ylc-synthesis/drones.ylc.
+# Pass a voice count after -- to scale the sustained load.
+open libs/audio_jit/DSP;
+import std/Math;
+
+let tau = 2. * Math.PI;
+let q = 0.70710678;
+let duration = 6.;
+
+let envelope = @Audio fn dur time ->
+  let phase = Math.min 1. (time / 2.) + Math.clamp 0. 1. (time - dur + 1.);
+  0.5 - 0.5 * Math.cos (Math.PI * phase)
+;;
+
+let pick = @Audio fn delta -> Math.max 0. (1. - delta * delta);;
+
+let waves = @Audio fn p x ->
+  let a = tau * p;
+  let s = Math.sin a;
+  let pair = s + Math.sin (2. * a);
+  let even = 2. * Math.floor ((x + 1.) * 0.5);
+  let odd = 2. * Math.floor (x * 0.5) + 1.;
+  let u = pick even * s
+    + pick (even - 2.) * pair
+    + pick (even - 4.) * (Math.max s (0. - s) - 0.5)
+    + pick (even - 6.) * Math.sin (16. * a * p * p * p)
+    + pick (even - 8.) * (2. * p - 1.)
+    + pick (even - 10.) * (2. * Math.floor (p + 0.5) - 1.);
+  let v = pick (odd - 1.) * fold2 (4. * p) 1.
+    + pick (odd - 3.) * (1. - 2. * Math.floor (p + 0.9))
+    + pick (odd - 5.) * (pair + Math.sin (3. * a))
+    + pick (odd - 7.) * (s + Math.sin (4. * a))
+    + pick (odd - 9.) * Math.sin (8. * a * p * p);
+  u * Math.cos (0.5 * Math.PI * (x - even)) + v * Math.cos (0.5 * Math.PI * (x - odd))
+;;
+
+# Hash time and voice ID so jitter is repeatable without shared RNG state.
+let drift = @Audio fn seed phase ->
+  let step = Math.floor phase;
+  let a = hasher (seed + step);
+  let b = hasher (seed + step + 1.);
+  1. + 2. * (a + (phase - step) * (b - a))
+;;
+
+let pad = @Audio fn freq dur velocity seed ->
+  let time = sweep 1. (trig 0.);
+  let env = envelope dur time |> kill_on_end;
+  let f = freq * Math.pow 2. (drift seed (3. * time) / 120.);
+  let amp = Math.pow (Math.clamp 1. 5. (f / 200.)) -0.35767;
+  let lanes = seed + ~[0.,101.,202.,303.,404.,505.,606.,707.];
+  let p = phasor (f * Math.pow 2. (drift lanes (30. * time) / 240.));
+  let pos = 1. + 2. * hasher seed + 0.2 * Math.pow 2.5 velocity * drift lanes time;
+  let x = waves p (Math.clamp 0. 10. (5. + 5. * pos));
+  let dry = Math.tanh (x * env * (1. + velocity) * amp) * 0.56234 |> splay 2;
+  let noise = 1. + 2. * hasher (seed + Math.floor (time / spf) + ~[0.,8192.]);
+  let air = dry * noise |> Filter.hpf 200. q |> Filter.lpf 3000. q;
+  let gate = if hasher (seed + Math.floor (32. * time)) < -0.35 then 1. else 0.;
+  let cutoff = 200. * Math.pow (10. * Math.pow 3.5 velocity) env;
+  (dry + air) * lag 0.01 gate |> Filter.lpf cutoff q |> Filter.lowshelf 200. 0.3 3.
+;;
+
+let output = @Audio fn gain input -> Math.tanh (input * gain * ~[1.,1.]) * 0.15;;
+let pitches = [|36., 43., 48., 50., 55., 60., 62., 67.|];
+
+let cloud = fn bus voices i ->
+  let freq = midi_freq (pitches[i % array_size pitches]);
+  let velocity = 0.25 + 0.5 * Double (i % 7) / 6.;
+  (pad freq duration velocity (4096. * Double (i + 1)) |> audio_worker_safe) ~> bus;
+  yield ((0.15 + 0.02 * Double (i % 11)) / Double voices);
+  if i + 1 < voices then (yield cloud bus voices (i + 1); ()) else ()
+;;
+
+let demo = fn voices ->
+  let bus = output (1. / Math.sqrt (Double voices)) 0. |> play_node;
+  yield 0.25;
+  yield cloud bus voices 0;
+  yield duration;
+  audio_profile_report ();
+  print "drones profile: done\n"
+;;
+
+let ylc_args = extern fn () -> Array of String;
+let args = ylc_args ();
+let voices = if array_size args == 0 then 48 else int32_parse (args[0]);
+if voices >= 1 && voices <= 256 then (demo voices |> play_pattern 0.; ())
+else print "Voice count must be between 1 and 256.\n"
