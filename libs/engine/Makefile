@@ -9,6 +9,7 @@ OBJS += $(CONFIG_OBJ)
 COMPILER_OPTIONS := -O3 -g -fPIC
 COMPILER_OPTIONS += -MMD -MP
 DEPS := $(OBJS:.o=.d)
+RENDER_SRCS := render_split.c render_workers.c
 
 ifeq ($(ASAN),1)
     COMPILER_OPTIONS += -fsanitize=address -fno-omit-frame-pointer \
@@ -85,15 +86,15 @@ test: | $(BUILD_DIR)
 		test/test_audio_loop_utils.c audio_loop_utils.c -lsoundio -lm
 	$(BUILD_DIR)/test_audio_loop_utils
 	$(CC) -g -ffunction-sections -fdata-sections -I. -I../../lang/ \
-		-o $(BUILD_DIR)/test_hw_inputs test/test_hw_inputs.c audio_loop_utils.c record_history.c render_split.c \
+		-o $(BUILD_DIR)/test_hw_inputs test/test_hw_inputs.c audio_loop_utils.c record_history.c $(RENDER_SRCS) \
 		-Xlinker $(if $(filter Darwin,$(shell uname -s)),-dead_strip,--gc-sections) -lsoundio -lsndfile -lm -lpthread
 	$(BUILD_DIR)/test_hw_inputs
 	$(CC) -g -ffunction-sections -fdata-sections -I. -I../../lang/ \
-		-o $(BUILD_DIR)/test_sf_selection test/test_sf_selection.c render_split.c \
+		-o $(BUILD_DIR)/test_sf_selection test/test_sf_selection.c $(RENDER_SRCS) \
 		-Xlinker $(if $(filter Darwin,$(shell uname -s)),-dead_strip,--gc-sections) -lsndfile -lm -lpthread
 	$(BUILD_DIR)/test_sf_selection
 	$(CC) -g -ffunction-sections -fdata-sections -I. -I../../lang/ \
-		-o $(BUILD_DIR)/test_recorder test/test_recorder.c record_history.c render_split.c \
+		-o $(BUILD_DIR)/test_recorder test/test_recorder.c record_history.c $(RENDER_SRCS) \
 		-Xlinker $(if $(filter Darwin,$(shell uname -s)),-dead_strip,--gc-sections) -lsndfile -lm -lpthread
 	$(BUILD_DIR)/test_recorder
 

@@ -20,6 +20,8 @@ typedef struct {
   void *state;
   Node *inputs[MAX_INPUTS];
   int dsp_stage;
+  int worker_span;
+  int render_offset;
 } AudioRenderOp;
 
 typedef struct {

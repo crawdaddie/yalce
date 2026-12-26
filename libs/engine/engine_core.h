@@ -8,6 +8,7 @@
 
 void audio_engine_render(Ctx *ctx, int frame_count, double spf);
 void audio_engine_mark_dirty(Ctx *ctx);
+NodeRef audio_worker_safe(NodeRef node);
 
 void write_to_dac(int dac_layout, double *dac_buf, int layout, double *buf,
                   int output_num, int nframes);

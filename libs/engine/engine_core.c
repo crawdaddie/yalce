@@ -5,6 +5,7 @@
 #include "sf_buffer.h"
 #include "record_history.h"
 #include "render_split.h"
+#include "render_workers.h"
 #include <errno.h>
 #include <math.h>
 #include <pthread.h>
@@ -674,7 +675,11 @@ static void trace_render_plan(FILE *out, const AudioRenderPlan *plan,
       fputs(" ->recorder", out);
     }
 
-    fprintf(out, " dsp-stage=%d\n", op->dsp_stage);
+    fprintf(out, " dsp-stage=%d", op->dsp_stage);
+    if (op->worker_span > 1) {
+      fprintf(out, " worker-batch=%d", op->worker_span);
+    }
+    fputc('\n', out);
   }
 }
 
@@ -707,16 +712,15 @@ static void render_plan_build(Ctx *ctx, Node *recorded, int record_offset) {
   plan->built_generation = ctx->graph.generation;
 }
 
-static void render_plan_execute_op(Ctx *ctx, AudioRenderOp *op, int frame_count,
-                                   double spf) {
+static void render_op_dsp(AudioRenderOp *op, int frame_count, double spf) {
   Node *node = op->node;
+  op->render_offset = frame_count;
   if (!node || node->trig_end) {
     return;
   }
 
   int frame_offset = clamp_frame_offset(node->frame_offset, frame_count);
-  int rendered_frames = frame_count - frame_offset;
-  if (rendered_frames <= 0) {
+  if (frame_offset == frame_count) {
     node->frame_offset = 0;
     return;
   }
@@ -728,7 +732,17 @@ static void render_plan_execute_op(Ctx *ctx, AudioRenderOp *op, int frame_count,
       node->frame_perform(node, op->state, op->inputs, frame, spf);
     }
   }
+  op->render_offset = frame_offset;
+}
 
+static void render_op_mix(Ctx *ctx, AudioRenderOp *op, int frame_count) {
+  int frame_offset = op->render_offset;
+  int rendered_frames = frame_count - frame_offset;
+  if (rendered_frames <= 0) {
+    return;
+  }
+
+  Node *node = op->node;
   if (node->bus) {
     write_to_dac(node->bus->output.layout,
                  node->bus->output.buf +
@@ -750,11 +764,43 @@ static void render_plan_execute_op(Ctx *ctx, AudioRenderOp *op, int frame_count,
   node->frame_offset = 0;
 }
 
+typedef struct {
+  AudioRenderOp *ops;
+  int frames;
+  double spf;
+} RenderBatch;
+
+static void render_batch_op(void *data, int index) {
+  RenderBatch *batch = data;
+  render_op_dsp(&batch->ops[index], batch->frames, batch->spf);
+}
+
 static void render_plan_execute(Ctx *ctx, int frame_count, double spf) {
   AudioRenderPlan *plan = &ctx->render_plan;
-  for (int i = 0; i < plan->len; i++) {
-    render_plan_execute_op(ctx, &plan->ops[i], frame_count, spf);
+  bool use_workers = ctx == get_audio_ctx() && render_workers_active();
+  for (int i = 0; i < plan->len;) {
+    AudioRenderOp *op = &plan->ops[i];
+    int span = op->worker_span;
+    RenderBatch batch = {op, frame_count, spf};
+    if (use_workers && span > 1 && render_workers_run(span, render_batch_op, &batch)) {
+      for (int j = 0; j < span; j++) {
+        render_op_mix(ctx, &op[j], frame_count);
+      }
+      i += span;
+      continue;
+    }
+
+    render_op_dsp(op, frame_count, spf);
+    render_op_mix(ctx, op, frame_count);
+    i++;
   }
+}
+
+NodeRef audio_worker_safe(NodeRef node) {
+  if (node) {
+    node->worker_safe = true;
+  }
+  return node;
 }
 
 void write_to_dac(int dac_layout, double *dac_buf, int layout, double *buf,
@@ -1051,6 +1097,7 @@ static Node *play_into_mix_bus(NodeRef target, int input, NodeRef source) {
     return NULL;
   }
   bus->frame_perform = mix_bus_perform;
+  bus->worker_safe = true;
 
   /* Connect directly (same control-thread pattern as
      set_input_buf_immediate) so subsequent bus lookups see it without

@@ -36,6 +36,7 @@ typedef struct Node {
   int buffer_offsets[MAX_INPUTS];
   int write_to_output;
   bool trig_end;
+  bool worker_safe;
   struct Node *next; // For execution ordering
   char *meta;
   void *state_ptr;

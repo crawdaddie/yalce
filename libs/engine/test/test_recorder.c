@@ -110,7 +110,7 @@ static void test_render_plan_trace(void) {
   fclose(trace);
 
   Node following = {.frame_perform = tone_frame};
-  Node writer = {.bus = &mix, .next = &following};
+  Node writer = {.bus = &mix, .next = &following, .worker_safe = true};
   output.next = &writer;
   graph.graph.tail = &following;
   audio_engine_mark_dirty(&graph);
@@ -118,9 +118,68 @@ static void test_render_plan_trace(void) {
   assert(graph.render_plan.stage_count == 5);
   assert(graph.render_plan.ops[4].node == &writer);
   assert(graph.render_plan.ops[4].dsp_stage == 3);
+  assert(graph.render_plan.ops[4].worker_span == 0);
   assert(graph.render_plan.ops[5].node == &following);
   assert(graph.render_plan.ops[5].dsp_stage == 4);
   free(graph.render_plan.ops);
+}
+
+typedef struct {
+  double sample;
+  pthread_t thread;
+} WorkerProbe;
+
+static void worker_probe(void *raw, void *state, void *inputs, int begin,
+                         int end, double spf) {
+  Node *node = raw;
+  WorkerProbe *probe = state;
+  probe->thread = pthread_self();
+  for (int i = begin; i < end; i++) {
+    node->output.buf[i] = probe->sample;
+  }
+}
+
+static void test_worker_render(void) {
+  enum { VOICES = 3, FRAMES = 4 };
+  WorkerProbe probes[VOICES] = {{.sample = 1e20}, {.sample = -1e20}, {.sample = 1.}};
+  double samples[VOICES][FRAMES] = {0};
+  Node voices[VOICES] = {0};
+  for (int i = 0; i < VOICES; i++) {
+    voices[i] = (Node){
+        .block_perform = worker_probe,
+        .state_ptr = &probes[i],
+        .output = {.layout = 1, .size = FRAMES, .buf = samples[i]},
+        .write_to_output = true,
+        .next = i + 1 < VOICES ? &voices[i + 1] : NULL,
+    };
+    audio_worker_safe(&voices[i]);
+  }
+
+  double expected[FRAMES * LAYOUT];
+  node_group_state graph = {.head = voices, .tail = &voices[VOICES - 1], .generation = 1};
+  Ctx offline = {.output_buf = expected, .graph = graph};
+  voices[VOICES - 1].frame_offset = 2;
+  audio_engine_render(&offline, FRAMES, ctx.spf);
+  free(offline.render_plan.ops);
+  assert(expected[0] == 0. && expected[2 * LAYOUT] == 1.);
+
+  // Repeat on the live render entry point, including cached-plan reuse.
+  assert(setenv("YLC_AUDIO_WORKERS", "2", 1) == 0);
+  render_workers_init();
+  assert(render_workers_active());
+  ctx.graph = graph;
+  for (int repeat = 0; repeat < 16; repeat++) {
+    voices[VOICES - 1].frame_offset = 2;
+    audio_engine_render(&ctx, FRAMES, ctx.spf);
+    assert(ctx.render_plan.ops[0].worker_span == VOICES);
+    assert(memcmp(expected, ctx.output_buf, sizeof(expected)) == 0);
+    assert(pthread_equal(probes[0].thread, pthread_self()));
+    assert(!pthread_equal(probes[1].thread, pthread_self()));
+    assert(!pthread_equal(probes[2].thread, pthread_self()));
+  }
+  free(ctx.render_plan.ops);
+  ctx.render_plan = (AudioRenderPlan){0};
+  ctx.graph = (node_group_state){0};
 }
 
 int main(void) {
@@ -133,6 +192,7 @@ int main(void) {
   init_ctx();
   ctx.sample_rate = 48000;
   ctx.spf = 1. / ctx.sample_rate;
+  test_worker_render();
   assert(record_init());
   double *capture_pool = recorder.samples;
 

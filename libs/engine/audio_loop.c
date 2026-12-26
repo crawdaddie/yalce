@@ -6,6 +6,7 @@
 #include "audio_routing.h"
 #include "ctx.h"
 #include "engine_core.h"
+#include "render_workers.h"
 #include "scheduling.h"
 #include <soundio/soundio.h>
 #include <stdarg.h>
@@ -691,6 +692,7 @@ int init_audio() {
   }
 
   ylc_config.interactive_mode = true;
+  render_workers_init();
 
   if (start_audio() != 0 || audio_clock_wait() < 0) {
     panic("Audio presentation clock unavailable");
