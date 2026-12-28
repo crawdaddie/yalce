@@ -49,6 +49,8 @@ let PairProbe = module () ->
   let stereo_inner = @Audio fn () -> ~[1., 2.];;
   let stereo_outer = @Audio fn () -> stereo_inner () * (~[3., 5.]);;
 ;
+let stereo_pair = @Audio fn x -> ~[x, x * 2.];;
+let stereo_rates = @Audio fn () -> stereo_pair (~[3., 5.]);;
 let stereo_broadcast = @Audio fn () -> PairProbe.stereo_outer () * 2.;;
 let stereo_filtered = @Audio fn () -> PairProbe.stereo_outer () |> dl_allpass 0.001 0.01 0.;;
 type Stereo = Double;
@@ -60,6 +62,7 @@ let stereo_partial = @Audio fn () ->
   scale (PairProbe.stereo_outer ())
 ;;
 stereo_check (PairProbe.stereo_outer ()) 3. 10.;
+stereo_check (stereo_rates ()) 3. 10.;
 stereo_check (stereo_broadcast ()) 6. 20.;
 stereo_check (stereo_filtered ()) 0. 0.;
 stereo_check (stereo_input ()) 6. 20.;

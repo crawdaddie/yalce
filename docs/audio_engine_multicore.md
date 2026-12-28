@@ -44,6 +44,38 @@ The JIT runtime marks new `@Audio` instances worker-safe by contract.
 It does not check function purity. The engine also marks its internal
 mix bus safe.
 
+### Graph analysis
+
+`render_plan_build` starts at each output and follows inputs and mix
+sources upstream. It emits each producer once, before its consumers.
+Arrows below show audio flow. Numbers in parentheses are dependency stages.
+
+```text
+                  +--> LPF (1) --+
+Oscillator (0) ---+              +--> Mix (2) --> Output (3)
+                  +--> HPF (1) --+
+
+One valid plan
+  index     0        1      2      3      4
+  op       Osc      LPF    HPF    Mix    Output
+  inputs    -        0      0     1,2     3
+```
+
+Within a region, a producer with no dependencies starts at stage zero.
+Each consumer follows its latest producer by one stage. A direct bus
+write forces a serial boundary. The internal summing mixer above reads
+its inputs and writes its own buffer, so it can participate in a region.
+
+```text
+[worker region A] --> [direct bus write] --> [worker region B]
+      parallel              serial                parallel
+```
+
+The callback reuses the plan until the graph generation or recorder
+source changes.
+
+### Choosing jobs
+
 `render_split_build` in `render_split.c` walks that list and annotates each op:
 
 * A *region* is a maximal run of worker-safe, non-bus ops.
@@ -55,9 +87,80 @@ mix bus safe.
 * Independent chains get one job per root. Each lane follows the producer's
   single outgoing edge until the chain ends. If all branches converge on
   one mixer, the callback runs that mixer and its linear tail once.
-  General forks and joins use
-  the ready queue. The planner caps lanes at the number of roots plus the
+* Nine or more independent, equal-width groups can use the chain dispatcher.
+  Each group starts at one root and occupies consecutive plan slots.
+  Only edges to the shared mixer may leave a group. The mixer can feed
+  a linear tail. Nine groups cover the default eight helpers and callback.
+  Profiling includes these jobs under `chains`.
+* Other forks and joins use the ready queue. The planner caps lanes at the number of roots plus the
   extra outgoing edges at each fork.
+
+```text
+Worker-safe op without a direct bus write?
+  no  --> Serial
+  yes --> Inspect the region
+            |
+            +-- Independent ops -------------> Flat batch
+            +-- Flat inputs, one join -------> Flat batch, then serial tail
+            +-- Independent chains ----------> One job per chain
+            |   optionally joining one mixer
+            +-- Independent voice groups ----> One job per voice
+            +-- Other forks and joins -------> Ready queue
+```
+
+### Example schedules
+
+Time runs left to right. These illustrate possible assignments after
+parallel dispatch. Bar lengths are schematic.
+
+**Flat batch.** The 96 pads in [drones_profile.ylc](../examples/drones_profile.ylc)
+supply 96 jobs. Each pad runs its eight oscillator lanes internally.
+
+```text
+Pad 1  --+
+Pad 2  --+--> Stereo mix --> Output effect --> DAC
+ ...     |
+Pad 96 --+
+
+Callback  [Pad 1][Pad 4] ... [wait] | [Mix][Output]
+Helper 1  [Pad 2    ]    ... [    ] |
+Helper 2  [Pad 3][Pad 5] ... [    ] |
+                                    ^ all pads complete
+```
+
+**Independent chains.** Each thread follows its oscillator directly into
+its filter. The filters can start at different times.
+
+```text
+Osc A --> LPF A --+
+Osc B --> LPF B --+--> Mix --> Output
+Osc C --> LPF C --+
+
+Callback  [Osc A][LPF A][wait] | [Mix][Output]
+Helper 1  [Osc B      ][LPF B] |
+Helper 2  [Osc C   ][LPF C]    |
+                               ^ all chains complete
+```
+
+**Grouped voices.** The 32 voices in [fork_join.c](../test/bench_dsp/fork_join.c)
+each run four ops as one job. The callback runs the shared tail once.
+
+```text
+Job  1  [Osc -> Filter A, Filter B -> Local mix] --+
+Job  2  [Osc -> Filter A, Filter B -> Local mix] --+--> Mix -> Output
+ ...                                               |
+Job 32  [Osc -> Filter A, Filter B -> Local mix] --+
+```
+
+**Fork and join.** In the graph above, only the oscillator starts ready.
+Each filter completion decrements the mixer's pending count. The thread
+that claims the newly ready mixer may be a helper.
+
+```text
+Callback  [Osc][LPF        ][Mix][Output]
+Helper 1       [HPF    ]
+Mix pending  2         1    0
+```
 
 ### Live plan capacity
 
@@ -96,6 +199,43 @@ for actual dispatches. All paths mix in plan order.
 `#ifdef __linux__`. Dispatch publishes a batch in plain atomics and wakes
 helpers with `FUTEX_WAKE`, so no helper ever queues on a mutex and a wake
 storm of N threads does not serialize through one lock.
+
+### Claiming jobs and waiting for completion
+
+The callback reserves job zero. Each free thread claims the next index
+from the same atomic counter. A faster thread can take more jobs.
+
+```text
+Callback publishes jobs --> generation++ --> FUTEX_WAKE
+                                   |
+                     shared claim counter (1, 2, 3, ...)
+                                   |
+Callback  [0][4][7][10]      [wait] | continue
+Helper 1  [1][5][8][11][13]         |
+Helper 2  [2-------][9------------] |
+Helper 3  [3][6-------][12-----]    |
+                                    ^ remaining == 0
+```
+
+Each completed job decrements `remaining`. Once the callback runs out
+of unclaimed jobs, it waits only for work already claimed.
+
+```text
+               +-------------------------------+
+               v                               |
+         remaining == 0? -- yes --> Continue   |
+               |                               |
+              no                               |
+               v                               |
+         Spin budget left? -- yes --> pause ---+
+               |                               |
+              no                               |
+               v                               |
+         FUTEX_WAIT(remaining, observed) -------+
+```
+
+The last helper to finish wakes the callback if it parked. The callback
+rechecks the counter before reusing any buffers.
 
 ### State
 
@@ -176,14 +316,25 @@ tail from p99 668 µs to 61 µs.
 
 ## The ready-graph mode
 
-General dependency graphs use a shared ready list. Each completed op
-decrements its consumers' pending counts. The last producer enqueues the
-consumer. Idle lanes wait on `graph_ready` until more work appears or all
-ops finish. Flat batches and independent chains bypass this queue.
+Roots are distributed round-robin across lanes. Each lane pops its
+own atomic stack first, then steals from other lanes. Each op enters
+a stack at most once per dispatch. The barrier protects reuse.
 
-The ready list itself is still a mutex-guarded linked list — one lock
-acquisition per job. This is the remaining known hot spot of the pool; the
-flat path (which most patches use) does not touch it.
+The last producer runs one newly ready consumer locally and pushes
+surplus consumers onto its stack.
+
+```text
+Lane A  Osc -> Filter B ---------+
+          |                      +-> Mix -> Output
+Lane B    +--> Filter A ---------+
+               stolen         last finisher continues
+```
+
+With at least one root per lane, idle lanes return after a failed steal.
+The remaining producers drain later work. A late fork may therefore run
+with fewer lanes. With fewer roots, idle lanes register and rescan before
+sleeping on `graph_ready`. The mutex protects sleep and completion
+accounting. Flat batches, chains and independent groups bypass this path.
 
 ## Non-Linux fallback
 
@@ -222,7 +373,9 @@ YLC_AUDIO_WORKERS=8 YLC_AUDIO_CPUS=0-13 ./build/ylc patch.ylc
 
 ## Profiling
 
-Set `YLC_AUDIO_PROFILE=1` to capture up to 65,536 callbacks. Reporting at
+Build with `make engine AUDIO_PROFILE=1` after the normal build. Set
+`YLC_AUDIO_PROFILE=1` at runtime to capture up to 65,536 callbacks.
+Run `make engine` to compile out profiling again. Reporting at
 exit or via `audio_profile_report ()` stops collection. Each helper writes
 its own counters. The dispatcher collects them after the barrier.
 
@@ -299,7 +452,7 @@ reported as 512 frames. The current Linux harness uses 256 frames.
 
 ## Known limits
 
-* The ready-graph list takes a mutex per job (flat path unaffected).
+* Narrow graphs still take a mutex to park and wake idle lanes.
 * Batches above 65535 jobs fall back to serial rendering.
 * The process mask only covers threads created after engine init; engine
   init order (`render_workers_init` → `start_audio` →
@@ -366,11 +519,8 @@ generation hang. Follow-up tests cover live edits and replacement aliases.
   wake delays separately from DSP time, align helper scheduling with the
   callback, start expensive jobs early and reduce parallelism under CPU
   pressure. Returning on timeout would let workers write reused buffers.
-* **P1 — ready queue.** `run_ready_graph` serializes dequeue, dependency
-  updates, enqueue and signalling under one mutex. High fan-out extends
-  lock hold time. Benchmark precomputed stage batches first. If dynamic
-  scheduling wins, evaluate atomic pending counts and a bounded,
-  preallocated queue.
+* **P1 — ready queue.** Atomic pending counts and local handoff are
+  implemented. Per-lane stacks now support stealing. Profile late forks separately.
 * **P2 — contention.** Measure CAS retries and cache-line traffic. Separate
   hot counters from read-mostly metadata if warranted. Compare small
   contiguous claims for uniform voices with individual claims for uneven
@@ -399,8 +549,9 @@ generation hang. Follow-up tests cover live edits and replacement aliases.
 * **P2 — dispatch threshold.** Validate the small-batch trials across more
   kernels and CPU configurations, especially under frequent graph changes.
 * **P2 — deterministic mixing.** Mono-to-stereo and matching layouts now
-  use contiguous addition loops. Consider contiguous source lists for mix
-  buses. Preserve floating-point summation order.
+  use contiguous addition loops. Shared buses walk the source list once
+  per block and add each source in list order, preserving per-sample
+  summation order.
 
 ### Affinity and profiling
 
@@ -460,3 +611,34 @@ hashes matched for each workload. No plans were rejected.
 
 Only two blocks lie above p99.9. Compare misses and maximum latency over
 longer live runs before tuning the futex pool.
+
+
+### Voice grouping benchmark
+
+Eight helpers, 48 kHz, 256 frames, 4,096 blocks. Medians of three
+alternating runs per build on the 130-op fork/join graph.
+
+| Scheduler | Median µs | p99.9 µs | Process CPU s |
+|---|---:|---:|---:|
+| Ready queue | 196 | 761 | 5.21 |
+| Grouped voices | 113 | 221 | 2.99 |
+
+All six offline runs produced identical samples and met every deadline.
+Set `CROSS_VOICE=1` to feed each local mixer after the first from its
+preceding voice as well. This forces the general scheduler.
+
+
+### Cross-voice handoff benchmark
+
+Same settings with `CROSS_VOICE=1`. Median callback time fell from 179 to
+168 µs and process CPU from 4.82 to 4.30 s. All outputs matched and no
+deadlines were missed. The p99.9 ranges overlapped substantially across
+three runs per build (432–1,458 µs before, 508–1,525 µs after).
+
+### Work stealing benchmark
+
+Eight helpers, cross-voice graph, 32,768 blocks per build. Against direct
+handoff with a shared queue, median latency fell from 177 to 130 µs and
+process CPU from 35.92 to 27.73 s. Output matched byte for byte with no
+deadline misses. p99.9 fell from 915 to 368 µs in this run, but shorter
+runs disagreed. Maximum latency rose from 2.86 to 3.03 ms.

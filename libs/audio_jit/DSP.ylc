@@ -20,3 +20,4 @@ let record_start = extern fn String -> Double -> Int;
 let record_stop = extern fn () -> ();
 
 
+type Stereo = Double;

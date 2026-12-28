@@ -100,7 +100,7 @@ static void tone_frame(void *raw, void *state, void *inputs, int frame,
 static void test_render_plan_trace(void) {
   Node right = {.meta = "right", .frame_perform = tone_frame};
   Node left = {.meta = "left", .frame_perform = tone_frame, .mix_next = &right};
-  Node mix = {.meta = "mix", .frame_perform = mix_bus_perform, .mix_head = &left};
+  Node mix = {.meta = "mix", .block_perform = mix_bus_perform, .mix_head = &left};
   Node output = {.meta = "output", .write_to_output = true};
   node_connect_input(0, &output, &mix);
   node_connect_input(1, &output, &left);
@@ -197,6 +197,40 @@ static void check_branch(void *raw, int index) {
   pthread_mutex_unlock(&probe->lock);
 }
 
+static void test_voice_groups(void) {
+  enum { VOICES = DEFAULT_AUDIO_WORKERS + 1, WIDTH = 4, OPS = VOICES * WIDTH };
+  Node nodes[OPS + 2] = {0};
+  Node *mix = &nodes[OPS], *out = mix + 1;
+  for (int i = 0; i < OPS + 2; i++) {
+    nodes[i].worker_safe = true;
+    nodes[i].frame_perform = tone_frame;
+  }
+  for (int i = 0; i < VOICES; i++) {
+    Node *v = nodes + i * WIDTH;
+    node_connect_input(0, v + 1, v);
+    node_connect_input(0, v + 2, v);
+    node_connect_input(0, v + 3, v + 1);
+    node_connect_input(1, v + 3, v + 2);
+    node_connect_input(i, mix, v + 3);
+  }
+  node_connect_input(0, out, mix);
+  Ctx graph = {.graph = {.head = out, .tail = out}};
+  AudioRenderPlan *plan = &graph.render_plan;
+  assert(render_plan_build(&graph, NULL, 0));
+  render_split_build(plan, RENDER_DEPENDENCIES);
+  assert(plan->ops[0].worker_region == OPS);
+  assert(plan->ops[0].worker_chains == VOICES);
+  assert(plan->ops[0].worker_group_size == WIDTH);
+
+  // A cross-voice input requires the dependency queue.
+  node_connect_input(1, nodes + WIDTH + 1, nodes);
+  assert(render_plan_build(&graph, NULL, 0));
+  render_split_build(plan, RENDER_DEPENDENCIES);
+  assert(plan->ops[0].worker_region == OPS + 2);
+  assert(!plan->ops[0].worker_chains);
+  render_plan_free(plan);
+}
+
 static void test_ready_branches(void) {
   enum { OPS = 4 };
   Node nodes[OPS];
@@ -247,6 +281,34 @@ static void *build_deep_plan(void *unused) {
   assert(render_plan_build(&ctx, NULL, 0));
   assert(ctx.render_plan.len == LIVE_RENDER_OPS);
   return NULL;
+}
+
+static void test_mix_block(void) {
+  double mono[] = {1., 2., 3.};
+  double stereo[] = {1., 2., 3., 4.};
+  Node ended = {.output = {1, 3, mono}, .trig_end = true};
+  Node left = {.output = {1, 3, mono}, .mix_next = &ended};
+  Node right = {.output = {2, 2, stereo}, .mix_next = &left};
+  Node target = {.num_inputs = 1, .output.layout = 2};
+  Node *bus = play_into_mix_bus(&target, 0, &right);
+  assert(bus && bus->block_perform);
+  bus->mix_head = &right;
+  for (int i = 0; i < 10; i++) {
+    bus->output.buf[i] = -1.;
+  }
+  bus->block_perform(bus, NULL, NULL, 1, 4, ctx.spf);
+  const double expected[] = {-1., -1., 5., 6., 3., 3., 0., 0., -1., -1.};
+  assert(!memcmp(expected, bus->output.buf, sizeof(expected)));
+  // Reordering these sources would round away the last contribution.
+  stereo[0] = stereo[1] = 1e20;
+  mono[0] = -1e20;
+  ended.trig_end = false;
+  ended.output.buf = (double[]){1.};
+  ended.output.size = 1;
+  bus->block_perform(bus, NULL, NULL, 0, 1, ctx.spf);
+  assert(bus->output.buf[0] == 1. && bus->output.buf[1] == 1.);
+  free(target.mix_buses);
+  free(bus);
 }
 
 static void test_plan_storage(void) {
@@ -334,6 +396,7 @@ static void test_worker_render(void) {
   render_workers_init();
   assert(render_workers_active());
   test_plan_storage();
+  test_voice_groups();
   test_ready_branches();
   ClaimProbe claims = {.lock = PTHREAD_MUTEX_INITIALIZER,
                        .ready = PTHREAD_COND_INITIALIZER};
@@ -524,6 +587,7 @@ int main(void) {
   init_ctx();
   ctx.sample_rate = 48000;
   ctx.spf = 1. / ctx.sample_rate;
+  test_mix_block();
   test_worker_render();
   test_live_edits();
   test_plan_recovery();

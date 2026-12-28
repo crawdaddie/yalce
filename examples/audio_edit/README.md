@@ -166,6 +166,20 @@ Add an optional description in `command_help`.
 
 ## Editing
 
+| Command | Action |
+| --- | --- |
+| `:normalize` | Set peak to 0 dBFS with one gain across channels |
+| `:gain -3` | Apply a signed gain in dB |
+| `:fadein 10ms` / `:fadeout 10ms` | Apply a linear fade over the given milliseconds, capped at the range length |
+| `:reverse` | Reverse frames, keeping stereo channels paired |
+| `:stats` | Show duration, linear peak and RMS, and samples at or above full scale |
+| `:silence` | Mute the selection and remove its markers |
+| `:trim` | Keep the selection and its markers, shifting both to frame zero |
+
+Commands use the whole buffer without a selection, except `:silence` and
+`:trim`, which require one. Edits clear recording undo history. Use `:w`
+to save the result.
+
 Seeks snap to the nearest zero crossing within 2 ms of the target,
 limited to half the step so a one-frame seek stays exact.
 Either channel can supply the crossing. Both move together. Without a

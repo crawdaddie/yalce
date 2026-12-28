@@ -9121,7 +9121,20 @@ audio_mir_apply_audio_synth(AudioCompileCtx *audio, Ast *origin,
       }
       return audio_mir_wrap_mir_value(audio, origin, result_type, sample);
     }
+    /* Match each expanded input to its output channel, keeping lanes scalar. */
+    if (synth->output_lanes > 1) {
+      int channel = lane % synth->output_lanes;
+      sample = mir_tuple_get(builder, result_type->data.T_CONS.args[channel],
+                             origin, sample, (size_t)channel);
+      if (sample == MIR_NO_VALUE) {
+        return AUDIO_VALUE_NULL;
+      }
+    }
     samples[lane] = sample;
+  }
+
+  if (synth->output_lanes > 1) {
+    return audio_mir_multi_value(audio, origin, NULL, samples, lanes);
   }
 
   Type *preferred_type =

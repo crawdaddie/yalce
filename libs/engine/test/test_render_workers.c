@@ -52,7 +52,21 @@ static void *rejector(void *arg) {
   return NULL;
 }
 
+static void test_steal(void) {
+  AudioRenderOp ops[3] = {0};
+  AudioRenderPlan plan = {.ops = ops};
+  ReadyGraph graph = {.plan = &plan, .lanes = 3};
+  push_ready(&graph, 0, 0);
+  push_ready(&graph, 0, 1);
+  push_ready(&graph, 2, 2);
+  assert(take_ready(&graph, 2) == 2);
+  assert(take_ready(&graph, 2) == 1);
+  assert(take_ready(&graph, 1) == 0);
+  assert(take_ready(&graph, 0) == -1);
+}
+
 int main(void) {
+  test_steal();
   // Before init the pool is inactive and dispatch falls back to serial.
   assert(!render_workers_active());
   assert(!render_workers_run(MAX_JOBS, job, NULL));

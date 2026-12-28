@@ -65,6 +65,48 @@ static bool region_needs_queue(const AudioRenderPlan *plan, int begin, int count
   return false;
 }
 
+// Only collapse repeated voice graphs when they can fill the default pool.
+static void group_voices(AudioRenderPlan *plan, int begin, int count, int roots) {
+  if (roots < DEFAULT_AUDIO_WORKERS + 1) {
+    return;
+  }
+  AudioRenderOp *ops = plan->ops + begin;
+  int width = ops[1].worker_ready;
+  int join = ops[roots - 1].worker_ready + width;
+  if (join >= count || ops[join].worker_deps != roots) {
+    return;
+  }
+
+  // Every edge stays within its voice or feeds the shared mixer.
+  for (int group = 0; group < roots; group++) {
+    int start = ops[group].worker_ready;
+    if (start != group * width) {
+      return;
+    }
+    for (int i = start; i < start + width; i++) {
+      for (size_t e = ops[i].worker_edge; e != SIZE_MAX;
+           e = plan->worker_edges[e].next) {
+        int target = plan->worker_edges[e].target - begin;
+        if (target >= start + width && target != join) {
+          return;
+        }
+      }
+    }
+  }
+
+  // Only a linear tail can run as serial ops after the barrier.
+  for (int i = join; i < count - 1; i++) {
+    size_t edge = ops[i].worker_edge;
+    if (edge == SIZE_MAX || plan->worker_edges[edge].next != SIZE_MAX ||
+        plan->worker_edges[edge].target != begin + i + 1) {
+      return;
+    }
+  }
+  ops->worker_region = join;
+  ops->worker_group_size = width;
+  ops->worker_chains = roots;
+}
+
 // Each root and each extra fork output can supply one runnable lane.
 static void plan_region(AudioRenderPlan *plan, int begin, int count) {
   AudioRenderOp *ops = plan->ops + begin;
@@ -90,7 +132,11 @@ static void plan_region(AudioRenderPlan *plan, int begin, int count) {
     return;
   }
   ops->worker_lanes = roots + forks;
-  if (forks || roots < 2) {
+  if (forks) {
+    group_voices(plan, begin, count, roots);
+    return;
+  }
+  if (roots < 2) {
     return;
   }
 
@@ -127,6 +173,7 @@ void render_split_build(AudioRenderPlan *plan, RenderSplitMode mode) {
     op->worker_deps = 0;
     op->worker_region = 0;
     op->worker_chains = 0;
+    op->worker_group_size = 0;
     op->worker_lanes = 0;
     op->worker_span = 0;
 

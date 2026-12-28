@@ -6,7 +6,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-enum { DEFAULT_WORKERS = 8 };
 
 static pthread_t threads[AUDIO_MAX_WORKERS];
 static atomic_int thread_count;
@@ -329,7 +328,7 @@ bool render_workers_run(int jobs, void (*perform)(void *, int), void *data) {
 static void start_workers(void) {
   const char *setting = getenv("YLC_AUDIO_WORKERS");
   bool explicit_count = setting != NULL;
-  long requested = DEFAULT_WORKERS;
+  long requested = DEFAULT_AUDIO_WORKERS;
   if (setting) {
     char *end;
     requested = strtol(setting, &end, 10);
@@ -374,11 +373,13 @@ bool render_workers_active(void) { return atomic_load(&thread_count) > 0; }
 typedef struct {
   AudioRenderPlan *plan;
   int first;
-  int head;
-  int tail;
+  int lanes;
+  int roots;
   int remaining;
-  int queued;
-  int sleeping;
+  atomic_int sleeping;
+  struct {
+    _Alignas(64) atomic_int head;
+  } queues[AUDIO_MAX_WORKERS + 1];
   void (*perform)(void *, int);
   void *data;
 } ReadyGraph;
@@ -386,16 +387,29 @@ typedef struct {
 static pthread_mutex_t graph_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t graph_ready = PTHREAD_COND_INITIALIZER;
 
-static void enqueue_ready(ReadyGraph *graph, int index) {
-  AudioRenderOp *ops = graph->plan->ops;
-  ops[index].worker_ready = -1;
-  if (graph->head < 0) {
-    graph->head = index;
-  } else {
-    ops[graph->tail].worker_ready = index;
+// Each op is published once per dispatch. A popped index never reappears.
+static void push_ready(ReadyGraph *graph, int lane, int index) {
+  atomic_int *head = &graph->queues[lane].head;
+  int top = atomic_load(head);
+  do {
+    graph->plan->ops[index].worker_ready = top;
+  } while (!atomic_compare_exchange_weak(head, &top, index + 1));
+}
+
+static int take_ready(ReadyGraph *graph, int lane) {
+  // Prefer local work, then steal from other lanes, including late starters.
+  for (int i = 0; i < graph->lanes; i++) {
+    atomic_int *head = &graph->queues[lane].head;
+    int top = atomic_load(head);
+    while (top) {
+      int next = graph->plan->ops[top - 1].worker_ready;
+      if (atomic_compare_exchange_weak(head, &top, next)) {
+        return top - 1;
+      }
+    }
+    lane = (lane + 1) % graph->lanes;
   }
-  graph->tail = index;
-  graph->queued++;
+  return -1;
 }
 
 static void lock_graph(void) {
@@ -405,46 +419,65 @@ static void lock_graph(void) {
 }
 
 static void run_ready_graph(void *raw, int lane) {
-  (void)lane;
   ReadyGraph *graph = raw;
   AudioRenderOp *ops = graph->plan->ops;
   const AudioRenderEdge *edges = graph->plan->worker_edges;
-
-  lock_graph();
-  while (graph->remaining) {
-    if (graph->head < 0) {
-      double wait_start = audio_profile_now();
-      graph->sleeping++;
-      pthread_cond_wait(&graph_ready, &graph_lock);
-      graph->sleeping--;
-      audio_profile_add(PROFILE_READY_WAIT, wait_start);
-      continue;
+  int completed = 0;
+  for (;;) {
+    int index = take_ready(graph, lane);
+    // Wide graphs drain on the last producers. Narrow graphs need late forks.
+    if (index < 0 && graph->roots >= graph->lanes) {
+      return;
     }
+    if (index < 0) {
+      lock_graph();
+      graph->remaining -= completed;
+      completed = 0;
+      if (!graph->remaining) {
+        pthread_cond_broadcast(&graph_ready);
+        pthread_mutex_unlock(&graph_lock);
+        return;
+      }
 
-    int index = graph->head;
-    graph->head = ops[index].worker_ready;
-    graph->queued--;
-    pthread_mutex_unlock(&graph_lock);
-    graph->perform(graph->data, index - graph->first);
-    lock_graph();
-
-    // Publishing the last input makes the consumer's buffers safe to read.
-    for (size_t edge = ops[index].worker_edge; edge != SIZE_MAX; edge = edges[edge].next) {
-      int target = edges[edge].target;
-      if (--ops[target].worker_pending == 0) {
-        enqueue_ready(graph, target);
+      // Register before rescanning so a concurrent push cannot miss the waiter.
+      atomic_fetch_add(&graph->sleeping, 1);
+      while (graph->remaining && (index = take_ready(graph, lane)) < 0) {
+        double wait_start = audio_profile_now();
+        pthread_cond_wait(&graph_ready, &graph_lock);
+        audio_profile_add(PROFILE_READY_WAIT, wait_start);
+      }
+      atomic_fetch_sub(&graph->sleeping, 1);
+      pthread_mutex_unlock(&graph_lock);
+      if (index < 0) {
+        return;
       }
     }
-    if (--graph->remaining == 0) {
-      pthread_cond_broadcast(&graph_ready);
-    } else {
-      // This thread takes the first ready job. Wake helpers only for surplus work.
-      for (int i = 1; i < graph->queued && i <= graph->sleeping; i++) {
-        pthread_cond_signal(&graph_ready);
+    while (index >= 0) {
+      graph->perform(graph->data, index - graph->first);
+      completed++;
+
+      // The last producer acquires all inputs. Keep one consumer on this lane.
+      int next = -1;
+      for (size_t edge = ops[index].worker_edge; edge != SIZE_MAX;
+           edge = edges[edge].next) {
+        int target = edges[edge].target;
+        if (__atomic_sub_fetch(&ops[target].worker_pending, 1, __ATOMIC_ACQ_REL)) {
+          continue;
+        }
+        if (next < 0) {
+          next = target;
+          continue;
+        }
+        push_ready(graph, lane, target);
+        if (atomic_load(&graph->sleeping)) {
+          lock_graph();
+          pthread_cond_signal(&graph_ready);
+          pthread_mutex_unlock(&graph_lock);
+        }
       }
+      index = next;
     }
   }
-  pthread_mutex_unlock(&graph_lock);
 }
 
 // Independent chains need no ready queue. Keep each producer with its consumer.
@@ -452,6 +485,14 @@ static void run_chain(void *raw, int lane) {
   ReadyGraph *graph = raw;
   AudioRenderOp *ops = graph->plan->ops + graph->first;
   int index = ops[lane].worker_ready;
+  if (ops->worker_group_size) {
+    // The plan already orders producers before consumers within this voice.
+    int end = index + ops->worker_group_size;
+    for (; index < end; index++) {
+      graph->perform(graph->data, index);
+    }
+    return;
+  }
   while (index < ops->worker_region) {
     graph->perform(graph->data, index);
     size_t edge = ops[index].worker_edge;
@@ -465,7 +506,7 @@ static void run_chain(void *raw, int lane) {
 bool render_workers_graph(AudioRenderPlan *plan, int begin, int count,
                           void (*perform)(void *, int), void *data) {
   double start = audio_profile_now();
-  ReadyGraph graph = {.plan = plan, .first = begin, .head = -1, .tail = -1,
+  ReadyGraph graph = {.plan = plan, .first = begin,
                       .remaining = count, .perform = perform, .data = data};
   AudioRenderOp *first = &plan->ops[begin];
   if (first->worker_chains) {
@@ -475,18 +516,19 @@ bool render_workers_graph(AudioRenderPlan *plan, int begin, int count,
     audio_profile_add(PROFILE_CHAIN, start);
     return true;
   }
-  for (int i = begin; i < begin + count; i++) {
-    AudioRenderOp *op = &plan->ops[i];
-    op->worker_pending = op->worker_deps;
-    if (!op->worker_pending) {
-      enqueue_ready(&graph, i);
-    }
-  }
   int lanes = atomic_load(&thread_count) + 1;
   if (first->worker_lanes && first->worker_lanes < lanes) {
     lanes = first->worker_lanes;
   }
-  if (!render_workers_run(lanes < count ? lanes : count, run_ready_graph, &graph)) {
+  graph.lanes = lanes < count ? lanes : count;
+  for (int i = begin; i < begin + count; i++) {
+    AudioRenderOp *op = &plan->ops[i];
+    op->worker_pending = op->worker_deps;
+    if (!op->worker_pending) {
+      push_ready(&graph, graph.roots++ % graph.lanes, i);
+    }
+  }
+  if (!render_workers_run(graph.lanes, run_ready_graph, &graph)) {
     return false;
   }
   audio_profile_add(PROFILE_GRAPH, start);

@@ -1237,35 +1237,32 @@ NodeRef pipe_into(NodeRef filter, int idx, NodeRef node) {
   return filter;
 }
 
-/* Per-frame mix-bus perform. Mono sources broadcast to every bus lane; extra
-   source lanes are ignored. Sources whose trig_end has been set are skipped. */
-static void mix_bus_perform(void *node_raw, void *state, void *inputs,
-                            int frame, double spf) {
-  (void)state;
-  (void)inputs;
-  (void)spf;
-  Node *node = (Node *)node_raw;
-  if (!node || !node->output.buf || frame < 0 || frame >= node->output.size) {
+// Walk the source list once per block, preserving summation order per sample.
+static void mix_bus_perform(void *raw, void *state, void *inputs,
+                            int begin, int end, double spf) {
+  Node *bus = raw;
+  if (!bus || !bus->output.buf || begin < 0) {
+    return;
+  }
+  if (end > bus->output.size) {
+    end = bus->output.size;
+  }
+  if (begin >= end) {
     return;
   }
 
-  int bus_layout = node->output.layout > 0 ? node->output.layout : 1;
-  for (int channel = 0; channel < bus_layout; channel++) {
-    double sample = 0.0;
-    for (Node *source = node->mix_head; source; source = source->mix_next) {
-      if (source->trig_end || !source->output.buf ||
-          frame >= source->output.size) {
-        continue;
-      }
-
-      int source_layout = source->output.layout > 0 ? source->output.layout : 1;
-      int source_channel = channel < source_layout ? channel : 0;
-      sample += source->output.buf[(size_t)frame * (size_t)source_layout +
-                                   (size_t)source_channel];
+  int layout = bus->output.layout > 0 ? bus->output.layout : 1;
+  double *out = bus->output.buf + (size_t)begin * layout;
+  zero_output(out, end - begin, layout);
+  for (Node *source = bus->mix_head; source; source = source->mix_next) {
+    Signal *sig = &source->output;
+    if (source->trig_end || !sig->buf || sig->size <= begin) {
+      continue;
     }
-
-    node->output.buf[(size_t)frame * (size_t)bus_layout + (size_t)channel] =
-        sample;
+    int channels = sig->layout > 0 ? sig->layout : 1;
+    int stop = sig->size < end ? sig->size : end;
+    write_to_dac(layout, out, channels, sig->buf + (size_t)begin * channels,
+                 1, stop - begin);
   }
 }
 
@@ -1302,7 +1299,7 @@ static Node *play_into_mix_bus(NodeRef target, int input, NodeRef source) {
   if (!bus) {
     return NULL;
   }
-  bus->frame_perform = mix_bus_perform;
+  bus->block_perform = mix_bus_perform;
   bus->worker_safe = true;
 
   target->mix_buses[input] = bus;

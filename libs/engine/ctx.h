@@ -34,6 +34,7 @@ typedef struct {
   int worker_chains;
   int worker_lanes;
   int worker_deps;
+  int worker_group_size;
   size_t worker_edge;
   int worker_pending;
   int worker_ready;
@@ -45,6 +46,7 @@ typedef struct {
   size_t next;
 } AudioRenderEdge;
 
+enum { DEFAULT_AUDIO_WORKERS = 8 };
 enum { LIVE_RENDER_OPS = 4096, INDEX_SLOTS_PER_OP = 2 };
 
 typedef struct {
