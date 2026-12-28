@@ -1,0 +1,182 @@
+open libs/audio_jit/DSP;
+import std/Math;
+import Tracker;
+
+let bpm = 97.;
+let beat = 60. / bpm;
+
+let hz = fn pitch -> Tracker.parse_midi pitch |> midicps;;
+
+# The low register favors odd harmonics. The upper notes open up.
+let clarinet = @Audio fn freq dur ->
+  let t = trig 0.;
+  let f = freq * (1. + 0.006 * sin_osc 5.2 + lfnoise 8. -0.004 0.004);
+  let upper = Math.clamp 0. 1. ((freq - 230.) / 60.);
+  let reed = sin_osc f + upper * 0.38 * sin_osc (2. * f)
+    + (0.54 - upper * 0.4) * sin_osc (3. * f) + 0.1 * sin_osc (5. * f);
+  let env = t |> rect dur |> adsr 0.055 0.14 0.78 0.12 |> kill_on_end;
+  (reed + 0.035 * pink ()) * env * 0.11
+;;
+
+let strings = @Audio fn freq dur gain ->
+  let env = trig 0. |> rect dur |> adsr 0.44 0.3 0.85 0.55 |> kill_on_end;
+  let section = saw_osc (freq * ~[0.996,1.004]) |> Filter.lpf (freq * 5.) 0.707;
+  (section + sin_osc freq) * env * gain
+;;
+
+# (beats, pitch). The last variation extends one beat into the next section.
+let melody = [|
+  (1., "d3"), (1., "a3"), (1., "c#4"), (1., "d4"),
+  (1., "a3"), (1., "c#4"), (1., "d4"), (1., "a4"),
+  (1., "d3"), (1., "b_3"), (1., "a3"), (1., "f#3"),
+  (1., "a3"), (1., "b_3"), (1., "c#4"), (0.75, "d4"), (0.25, "c#4"),
+  (1., "e_3"), (1., "g3"), (1., "d4"), (1., "e_4"),
+  (1., "g3"), (1., "b_3"), (1., "f#4"), (1., "g4"),
+  (1., "e_3"), (1., "g3"), (1., "b_3"), (1., "a3"),
+  (1., "b_3"), (1., "e_4"), (1., "g4"), (0.5, "a4"), (0.5, "g4"),
+
+  (1., "d3"), (1., "f#3"), (1., "c#4"), (1., "d4"),
+  (1., "a3"), (1., "c#4"), (1., "d4"), (1., "a4"),
+  (1., "d3"), (1., "b_3"), (1., "a3"), (1., "f#3"),
+  (1., "a3"), (1., "b_3"), (1., "c#4"), (0.75, "d4"), (0.25, "c#4"),
+  (1., "e_3"), (1., "g3"), (1., "d4"), (1., "e_4"),
+  (1., "g3"), (1., "b_3"), (1., "f#4"), (1., "g4"),
+  (1., "e_3"), (1., "g3"), (1., "b_3"), (1., "a3"),
+  (1., "b_3"), (1., "e_4"), (1., "g4"), (0.5, "a4"), (0.5, "g4"),
+
+  (1., "d3"), (1., "a3"), (1., "c#4"), (1., "d4"),
+  (1., "a3"), (1., "c#4"), (1., "d4"), (1., "a4"),
+  (1., "d3"), (1., "b_3"), (1., "a3"), (1., "f#3"),
+  (1., "a3"), (1., "b_3"), (1., "c#4"), (0.75, "d4"), (0.25, "c#4"),
+  (1., "e_3"), (1., "g3"), (1., "d4"), (1., "e_4"),
+  (1., "g3"), (1., "b_3"), (1., "f#4"), (1., "g4"),
+  (1., "e_3"), (1., "g3"), (1., "b_3"), (1., "a3"),
+  (1., "b_3"), (1., "e_4"), (1., "g4"), (1., "a4"), (1., "a3")
+|];
+open libs/audio_jit/Timezone;
+# let room = Timezone.shimmer 0. |> play_node;
+
+let room_fx = @Audio fn inp ->
+  # inp + Timezone.cosmic2 5. 0.5 0.65 1. 0. inp 
+
+  # let shimmer = @Audio fn rt low high movement amount freeze input ->
+  inp + Timezone.shimmer 5. 0.5 0.65 0.8 0.8 0. inp 
+;;
+
+let room = room_fx 0. |> play_node;
+
+let phrase = fn i ->
+  let (beats, pitch) = melody[i];
+  let dur = beats * beat;
+  clarinet (hz pitch) dur ~> room;
+  yield dur;
+  if i + 1 < array_size melody then (yield phrase (i + 1); ()) else (yield phrase 0; ())
+;;
+
+let chord = fn beats pitches ->
+  let dur = beats * beat;
+  let count = array_size pitches;
+
+  # Preserve the four-voice level as the section grows.
+  let gain = 0.048 * Math.sqrt (4. / Math.max 1. (Double count));
+  for i = 0 .. count in (
+    strings (hz (pitches[i])) dur gain |> play_node;
+    ()
+  );
+  dur
+;;
+
+let harmony = fn () ->
+  yield (65. * beat);
+  yield chord 16. [|"d2", "a2", "d3", "a3"|];
+  yield chord 16. [|"e_2", "b_2", "e_3", "g3"|];
+
+  # 1:00. Hold D under the move from F to F#.
+  yield chord 4. [|"d2", "a2", "f#3", "a3", "d4", "e4"|];
+  yield chord 4. [|"e_2", "b_2", "e_3", "d4", "e_4"|];
+  yield chord 4. [|"d2", "a2", "f3", "d4", "f4"|];
+  yield chord 4. [|"d2", "a2", "f#3", "d4", "f#4"|];
+  yield chord 4. [|"d2", "a2", "f#3", "a3", "d4", "e4"|];
+  yield chord 8. [|"d2", "a2", "f#3", "a3", "d4", "f#4"|];
+  yield chord 4. [|"d2", "d3", "a_3", "d4", "a_4"|];
+
+  # 1:20
+  yield chord 4. [|"d2", "a2", "f#3", "a3", "c4", "d4", "e4"|];
+  yield chord 8. [|"d2", "a2", "f#3", "a3", "d4", "f#4"|];
+  yield chord 4. [|"a_2", "e_3", "a_3", "c4", "e_4"|];
+  yield chord 4. [|"d2", "a2", "f#3", "a3", "c4", "d4", "e4"|];
+  yield chord 8. [|"d2", "a2", "f#3", "a3", "d4", "f#4"|];
+  yield chord 4. [|"e_2", "b_2", "g3", "b_3", "e_4", "g4"|];
+  yield chord 4. [|"d2", "a2", "f#3", "a3", "d4", "e4"|];
+  yield chord 2. [|"f2", "c3", "a3", "c4", "d4", "f4"|];
+  yield chord 2. [|"f#2", "c#3", "f#3", "b_3", "c#4"|];
+  yield chord 2. [|"f2", "c3", "a3", "f4"|];
+  yield chord 2. [|"e_2", "b_2", "g3", "b_3"|];
+  yield chord 2. [|"d2", "a2", "f#3", "a3", "c4", "d4"|];
+  yield chord 2. [|"c2", "g2", "c3", "e3", "g3", "b_3"|];
+
+  # 1:50
+  yield chord 4. [|"d2", "a2", "f#3", "a3", "c4", "d4", "e4"|];
+  yield chord 8. [|"d2", "a2", "f#3", "a3", "d4", "f#4"|];
+  yield chord 4. [|"a_2", "e_3", "a_3", "c4", "e_4"|];
+  yield chord 4. [|"d2", "a2", "f#3", "a3", "c4", "d4", "e4"|];
+  yield chord 8. [|"d2", "a2", "f#3", "a3", "d4", "f#4"|];
+  yield chord 4. [|"c2", "g2", "g3", "b_3", "e_4", "a4"|];
+  yield chord 4. [|"d2", "a2", "f#3", "a3", "d4", "e4"|];
+  yield chord 2. [|"f2", "c3", "a3", "c4", "d4", "f4"|];
+  yield chord 2. [|"f#2", "c#3", "f#3", "b_3", "c#4"|];
+  yield chord 2. [|"a_2", "e_3", "a_3", "d4", "e_4"|];
+  yield chord 2. [|"a2", "e3", "a3", "d4", "e4"|];
+  yield chord 2. [|"a_1", "a_2", "e_3", "c4"|];
+  yield chord 2. [|"f#2", "c#3", "f#3", "b_3", "c#4"|];
+  yield chord 2. [|"f1", "f2", "c3", "a3"|];
+  yield chord 2. [|"e_2", "b_2", "g3", "b_3"|];
+  yield chord 2. [|"d2", "a2", "f#3", "a3"|];
+  yield chord 2. [|"c2", "g2", "c3", "e3", "g3", "b_3"|];
+  yield chord 14.75 [|"d2", "a2", "f#3", "a3", "c4", "d4", "e4"|]
+;;
+import libs/audio_jit/SF;
+let brr_buf = SF.load_ref "~/Sounds/recs/coffee_bragh_norm.wav";
+
+let br = @Audio fn r t ->
+  let filtenv = adshr 4. 0. 1. 16. 0.3 0. 0. 0. t |> scale 8000 500;
+  SF.play_loop_xfade2 brr_buf (~[1., 1.01]* (r |> lag 0.1)) 0. 0.6 0.4 0.8 t
+  |> sum
+  |> Filter.moogff filtenv 2. t
+  |> gaindb 10 |> Math.tanh
+  |> gaindb -10.
+;;
+
+
+import Sampler;
+let bass = fn bs ->
+  yield beat;
+  set_input_scalar bs 0 0.75;
+  set_input_trig bs 1;
+  yield 16 * beat;
+  set_input_scalar bs 0 1.;
+
+  set_input_trig bs 1;
+  yield 16 * beat;
+  set_input_scalar bs 0 0.75;
+
+  set_input_trig bs 1;
+  yield 16 * beat;
+  set_input_scalar bs 0 2.;
+
+  set_input_trig bs 1;
+  yield bass bs
+;;
+let lead = fn () ->
+  yield beat;
+# let shaped_stereo = @Audio fn buffer dur rate start gain attack decay sustain release ->
+
+# let shaped = @Audio fn buffer dur rate start gain attack decay sustain release position ->
+  yield phrase 0
+;;
+
+let bs = br 0.75 0. |> play_node;
+lead () |> play_pattern 0.;
+bass bs |> play_pattern 0.;
+
+# harmony () |> play_pattern 0.

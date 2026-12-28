@@ -1,0 +1,210 @@
+open libs/audio_jit/DSP;
+import std/Math;
+
+type Stereo = Double;
+let beat = 60. / 90.;
+let tau = 2. * Math.PI;
+let q = 0.70710678;
+
+# Cosine ramps keep both ends flat. The release lasts one second.
+let envelope = @Audio fn dur time ->
+  let phase = Math.min 1. (time / 2.) + Math.clamp 0. 1. (time - dur + 1.);
+  0.5 - 0.5 * Math.cos (Math.PI * phase)
+;;
+
+# Neighboring waves always have opposite parity. Share two crossfade gains.
+let pick = @Audio fn delta ->
+  Math.max 0. (1. - delta * delta)
+;;
+
+let waves = @Audio fn p x ->
+  let a = tau * p;
+  let s = Math.sin a;
+  let pair = s + Math.sin (2. * a);
+  let even = 2. * Math.floor ((x + 1.) * 0.5);
+  let odd = 2. * Math.floor (x * 0.5) + 1.;
+  let u = pick even * s
+    + pick (even - 2.) * pair
+    + pick (even - 4.) * (Math.max s (0. - s) - 0.5)
+    + pick (even - 6.) * Math.sin (16. * a * p * p * p)
+    + pick (even - 8.) * (2. * p - 1.)
+    + pick (even - 10.) * (2. * Math.floor (p + 0.5) - 1.);
+  let v = pick (odd - 1.) * fold2 (4. * p) 1.
+    + pick (odd - 3.) * (1. - 2. * Math.floor (p + 0.9))
+    + pick (odd - 5.) * (pair + Math.sin (3. * a))
+    + pick (odd - 7.) * (s + Math.sin (4. * a))
+    + pick (odd - 9.) * Math.sin (8. * a * p * p);
+  u * Math.cos (0.5 * Math.PI * (x - even)) + v * Math.cos (0.5 * Math.PI * (x - odd))
+;;
+
+let pad = @Audio fn freq velocity ->
+  let t = trig 0.;
+  let time = sweep 1. t;
+
+  let env = Math.min 1. (sweep (1. / 6.) t);
+  let drift = lfnoise (rand_trig 2. 4. t) -1. 1. * Math.min 1. (time / 3.);
+  let f = (freq |> lag 1.) * Math.pow 2. (drift / 120.);
+  let amp = 1. ;
+  # Math.pow (Math.clamp 1. 5. (f / 200.)) -0.35767;
+  let base = rand_trig -1. 1. t;
+  let depth = 0.2 * Math.pow 2.5 velocity;
+
+  let x = saw_osc (f * ~[1.02, 1.01, 0.5, 0.99, 0.98])
+    |> splay 2;
+
+  let dry = Math.tanh (x * env * (1. + velocity) * amp) * 0.56234
+  ;
+
+  let air = dry * (~[pink () , pink ()])
+    |> Filter.hpf 200. q |> Filter.lpf 3000. q;
+  let cutoff = 200. * Math.pow (10. * Math.pow 3.5 velocity) env;
+  let out = (dry + air) |> Filter.lpf cutoff q |> Filter.lowshelf 200. 0.3 3.;
+  out * amp * env
+;;
+
+# SC linexp clips indices 1 through 7 to the upper endpoint.
+let tap = @Audio fn pre dt x fb ->
+  delay (dt + lfnoise 1. -0.002 0.002) 0.41 (delay pre 0.11 x + fb)
+;;
+
+let damp = @Audio fn x ->
+  x * (0.92257143 / Math.sqrt 8.) |> Filter.highshelf 3000. 0.3 -1.
+    |> Filter.lowshelf 100. 0.3 -1. |> Filter.hpf1p 38.
+;;
+
+let drone_reverb = @Audio fn input: (Stereo) ->
+  let l = sum (0.5 * input * ~[1.,0.]);
+  let r = sum (0.5 * input * ~[0.,1.]);
+  let fb = array_fill_const 8 0.;
+  let t0 = tap 0.1 0.03 l (fb[0]);
+  let t1 = tap 0.03 0.4 r (fb[1]);
+  let t2 = tap 0.03 0.4 l (fb[2]);
+  let t3 = tap 0.03 0.4 r (fb[3]);
+  let t4 = tap 0.03 0.4 l (fb[4]);
+  let t5 = tap 0.03 0.4 r (fb[5]);
+  let t6 = tap 0.03 0.4 l (fb[6]);
+  let t7 = tap 0.03 0.4 r (fb[7]);
+  # Three butterfly stages implement the eight-point Hadamard transform.
+  let a = t0 + t1;
+  let b = t0 - t1;
+  let c = t2 + t3;
+  let d = t2 - t3;
+  let e = t4 + t5;
+  let f = t4 - t5;
+  let g = t6 + t7;
+  let h = t6 - t7;
+  fb[0] := damp (a + c + e + g);
+  fb[1] := damp (b + d + f + h);
+  fb[2] := damp (a - c + e - g);
+  fb[3] := damp (b - d + f - h);
+  fb[4] := damp (a + c - e - g);
+  fb[5] := damp (b + d - f - h);
+  fb[6] := damp (a - c - e + g);
+  fb[7] := damp (b - d - f + h);
+  let left = fb[0] + fb[2] + fb[4] + fb[6];
+  let right = fb[1] + fb[3] + fb[5] + fb[7];
+  let fade = Math.min 1. (sweep (1. / 6.) (trig 0.));
+  (input + left * ~[1.,0.] + right * ~[0.,1.]) * 0.177828 * fade
+;;
+
+# Score
+let ratios = [|
+  1., 135. / 128., 9. / 8., 6. / 5., 5. / 4., 4. / 3.,
+  45. / 32., 3. / 2., 8. / 5., 5. / 3., 9. / 5., 15. / 8.
+|];
+
+let note = fn n ->
+  let index = (n % 12 + 12) % 12;
+  midicps 54 * ratios[index] * Math.pow 2. (Math.floor (n / 12.))
+;;
+#
+# let quintic = fn bus root beats velocity ->
+#   # Each chord shares the jitter threshold, each pad has its own gate.
+#   let jitter = if Math.rand_double () < 0.2 then 0.5 else 1.;
+#   for i = 0 .. 3 in (
+#     pad (note (root + 7 * i)) (beats * beat) velocity jitter ~> bus;
+#     ()
+#   )
+# ;;
+#
+
+let bus = drone_reverb 0. |> play_node;
+let voices = [|
+  pad (57 |> midicps) 1. ~> bus,  
+  pad (57 |> midicps) 1. ~> bus, 
+  pad (57 |> midicps) 1. ~> bus, 
+  pad (57 |> midicps) 1. ~> bus, 
+|];
+
+
+import Tracker;
+let chord = fn bass tenor alto soprano ->
+  Tracker.parse_midi bass |> midicps |> set_input_scalar (voices[0]) 0;
+  Tracker.parse_midi tenor |> midicps |>set_input_scalar (voices[1]) 0;
+  Tracker.parse_midi alto |> midicps  |>set_input_scalar (voices[2]) 0;
+  Tracker.parse_midi soprano |> midicps |> set_input_scalar (voices[3]) 0
+;;
+
+let score = fn () ->
+  yield 6.;
+
+  # 3:55
+  chord "g3" "e4" "a4" "c#5";
+  yield 5.;
+  chord "f3" "f4" "a4" "d5";
+  yield 6.5;
+  chord "c#3" "e4" "a4" "e5";
+  yield 7.;
+  chord "d3" "f4" "a4" "f5";
+  yield 7.;
+  chord "c3" "e4" "a4" "e5";
+  yield 5.5;
+  chord "b_2" "f4" "a4" "d5";
+  yield 6.5;
+  chord "g2" "d4" "a4" "e5";
+  yield 3.5;
+  chord "g2" "d4" "a4" "b_4";
+  yield 4.;
+  chord "a2" "e4" "a4" "c#5";
+  yield 6.5;
+
+  # 4:46.5
+  chord "g3" "e4" "a4" "c#5";
+  yield 5.;
+  chord "f3" "f4" "a4" "d5";
+  yield 7.;
+  chord "c#3" "e4" "a4" "e5";
+  yield 7.;
+  chord "d3" "f4" "a4" "f5";
+  yield 6.5;
+  chord "c3" "e4" "a4" "e5";
+  yield 3.5;
+  chord "b_2" "f4" "a4" "d5";
+  yield 7.;
+  chord "g2" "d4" "a4" "e5";
+  yield 7.;
+
+  # 5:29.5 — hold A under the changing upper voices.
+  chord "a2" "e4" "a4" "c#5";
+  yield 6.5;
+  chord "a2" "f4" "b_4" "d5";
+  yield 2.5;
+  chord "a2" "e4" "a4" "c#5";
+  yield 7.;
+  chord "a2" "d4" "g4" "b_4";
+  yield 2.5;
+  chord "a2" "e4" "a4" "c#5";
+  yield 7.;
+  chord "a2" "f4" "b_4" "e5";
+  yield 2.5;
+  chord "a2" "e4" "a4" "c#5";
+  yield 7.;
+  chord "a2" "e4" "b_4" "d5";
+  yield 4.;
+  chord "a2" "e4" "a4" "a5";
+  yield 18.;
+
+  yield score ()
+;;
+
+score () |> play_pattern 0.
