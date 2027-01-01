@@ -36,6 +36,8 @@ typedef struct Node {
   int buffer_offsets[MAX_INPUTS];
   int write_to_output;
   bool trig_end;
+  bool worker_safe;
+  bool published; // Producer-owned. Submitted nodes only change between blocks.
   struct Node *next; // For execution ordering
   char *meta;
   void *state_ptr;
@@ -46,11 +48,36 @@ typedef struct Node {
                           // a mix bus when non-NULL)
   struct Node *mix_next;  // Mix bus: link to the next source in the bus's list
   block_perform_func_t block_perform; // Optional, renders [begin, end).
+  struct Node **mix_buses; // Producer-owned buses awaiting or reusing an input.
 } Node;
 
 typedef Node *NodeRef;
 typedef Signal *SignalRef;
 typedef Node *Synth;
+
+// Keep routing and ownership on the destination when swapping DSP code.
+static inline void node_swap_dsp(Node *target, Node *source) {
+  target->frame_perform = source->frame_perform;
+  target->block_perform = source->block_perform;
+  // The producer reads these dimensions while preparing future mix buses.
+  __atomic_store_n(&target->num_inputs, source->num_inputs, __ATOMIC_RELAXED);
+  for (int i = 0; i < MAX_INPUTS; i++) {
+    target->connections[i] = source->connections[i];
+    target->buffer_offsets[i] = source->buffer_offsets[i];
+  }
+  target->output.buf = source->output.buf;
+  target->output.size = source->output.size;
+  __atomic_store_n(&target->output.layout, source->output.layout, __ATOMIC_RELAXED);
+  target->state_size = source->state_size;
+  target->buffer_param_mask = source->buffer_param_mask;
+  target->trig_end = source->trig_end;
+  // Both handles can still render against the same state and output.
+  target->worker_safe = false;
+  source->worker_safe = false;
+  target->meta = source->meta;
+  target->state_ptr = source->state_ptr;
+  target->state_init = source->state_init;
+}
 
 static inline void *node_state(Node *node) {
   if (!node) {

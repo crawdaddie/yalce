@@ -1,9 +1,13 @@
 #include "./engine_core.h"
 #include "../../lang/runtime/ylc_stdlib.h"
 #include "./audio_loop.h"
+#include "audio_profile.h"
+#include "audio_clock.h"
 #include "./scheduling.h"
 #include "sf_buffer.h"
 #include "record_history.h"
+#include "render_split.h"
+#include "render_workers.h"
 #include <errno.h>
 #include <math.h>
 #include <pthread.h>
@@ -223,6 +227,17 @@ bool record_finish(void) {
 
 void record_stop(void) { (void)record_finish(); }
 
+// Mark the private input tree before handing any part to the audio thread.
+static void publish_node(Node *node) {
+  if (!node || node->published) {
+    return;
+  }
+  node->published = true;
+  for (int i = 0; i < node->num_inputs && i < MAX_INPUTS; i++) {
+    publish_node((Node *)node->connections[i].source_node_index);
+  }
+}
+
 static int record_open(_String filename, double seconds, Node *node,
                          RecordStart start, RecordFile file_kind) {
   if ((file_kind == RECORD_NAMED &&
@@ -298,6 +313,7 @@ static int record_open(_String filename, double seconds, Node *node,
   int result = pthread_create(&recorder.thread, NULL, record_worker, NULL);
   if (!result) {
     recorder.thread_started = true;
+    publish_node(node);
     atomic_store(&recording_node, node);
     atomic_store(&recorder.active, true);
   }
@@ -564,6 +580,10 @@ static int render_plan_reserve(AudioRenderPlan *plan, int needed) {
     return 1;
   }
 
+  if (plan->fixed) {
+    return 0;
+  }
+
   int capacity = plan->capacity ? plan->capacity : 16;
   while (capacity < needed) {
     capacity *= 2;
@@ -576,49 +596,17 @@ static int render_plan_reserve(AudioRenderPlan *plan, int needed) {
 
   plan->ops = ops;
   plan->capacity = capacity;
+  free(plan->index);
+  plan->index = calloc((size_t)INDEX_SLOTS_PER_OP * capacity, sizeof(*plan->index));
+  if (plan->index) {
+    for (int i = 0; i < plan->len; i++) {
+      *render_plan_slot(plan, ops[i].node) = i + 1;
+    }
+  }
   return 1;
 }
 
-static int render_plan_contains(AudioRenderPlan *plan, Node *node) {
-  for (int i = 0; i < plan->len; i++) {
-    if (plan->ops[i].node == node) {
-      return 1;
-    }
-  }
-  return 0;
-}
-
-static int render_plan_add_node(AudioRenderPlan *plan, Node *node) {
-  if (!node || node->trig_end || render_plan_contains(plan, node)) {
-    return 1;
-  }
-
-  for (int i = 0; i < node->num_inputs && i < MAX_INPUTS; i++) {
-    Node *input = (Node *)node->connections[i].source_node_index;
-    if (input && !render_plan_add_node(plan, input)) {
-      return 0;
-    }
-  }
-
-  /* Mix-bus sources render before the bus node itself. Prune finished
-     (trig_end) sources from the bus list here — the audio thread owns the
-     list, so this is the safe place to unlink them. */
-  if (node->mix_head) {
-    Node **link = &node->mix_head;
-    while (*link) {
-      Node *source = *link;
-      if (source->trig_end) {
-        *link = source->mix_next;
-        source->mix_next = NULL;
-        continue;
-      }
-      if (!render_plan_add_node(plan, source)) {
-        return 0;
-      }
-      link = &source->mix_next;
-    }
-  }
-
+static int render_plan_emit(AudioRenderPlan *plan, Node *node) {
   if (!node->block_perform && !node->frame_perform &&
       !node->write_to_output && !node->bus) {
     return 1;
@@ -631,6 +619,9 @@ static int render_plan_add_node(AudioRenderPlan *plan, Node *node) {
   AudioRenderOp *op = &plan->ops[plan->len++];
   memset(op, 0, sizeof(*op));
   op->node = node;
+  if (plan->index) {
+    *render_plan_slot(plan, node) = plan->len;
+  }
   op->state = node_state(node);
 
   for (int i = 0; i < node->num_inputs && i < MAX_INPUTS; i++) {
@@ -640,19 +631,165 @@ static int render_plan_add_node(AudioRenderPlan *plan, Node *node) {
   return 1;
 }
 
-static void render_plan_build(Ctx *ctx, Node *recorded, int record_offset) {
+// Keep the dependency walk off the callback stack. Bucket heads are one-based.
+enum { PATH_BUCKETS = 1024 };
+
+static Node *next_producer(RenderVisit *visit) {
+  Node *node = visit->node;
+  while (visit->input < node->num_inputs && visit->input < MAX_INPUTS) {
+    Node *input = (Node *)node->connections[visit->input++].source_node_index;
+    if (input) {
+      return input;
+    }
+  }
+
+  // Unlink ended sources before the mixer reads its list.
+  while (*visit->mix_link) {
+    Node *source = *visit->mix_link;
+    if (!source->trig_end) {
+      visit->mix_link = &source->mix_next;
+      return source;
+    }
+    *visit->mix_link = source->mix_next;
+    source->mix_next = NULL;
+  }
+  return NULL;
+}
+
+static bool render_plan_add_node(AudioRenderPlan *plan, Node *node, int *heads) {
+  int depth = 0;
+  while (node || depth) {
+    if (node && !node->trig_end && render_plan_index(plan, node) < 0) {
+      int *head = &heads[render_node_hash(node) % PATH_BUCKETS];
+      for (int i = *head; i; i = plan->path[i - 1].previous) {
+        if (plan->path[i - 1].node == node) {
+          return false;
+        }
+      }
+
+      if (depth == plan->path_capacity) {
+        if (plan->fixed) {
+          return false;
+        }
+        int capacity = depth ? depth * 2 : 16;
+        RenderVisit *path = realloc(plan->path, sizeof(*path) * capacity);
+        if (!path) {
+          return false;
+        }
+        plan->path = path;
+        plan->path_capacity = capacity;
+      }
+      plan->path[depth++] = (RenderVisit){
+          .node = node, .mix_link = &node->mix_head, .previous = *head};
+      *head = depth;
+    }
+
+    if (!depth) {
+      break;
+    }
+    RenderVisit *visit = &plan->path[depth - 1];
+    node = next_producer(visit);
+    if (node) {
+      continue;
+    }
+    heads[render_node_hash(visit->node) % PATH_BUCKETS] = visit->previous;
+    depth--;
+    if (!render_plan_emit(plan, visit->node)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+static void trace_plan_dep(FILE *out, const AudioRenderPlan *plan,
+                           const Node *source) {
+  int index = render_plan_index(plan, source);
+  if (index < 0) {
+    fprintf(out, "%s (unplanned)", source->meta ? source->meta : "node");
+    return;
+  }
+
+  fprintf(out, "#%d", index);
+}
+
+static void trace_render_plan(FILE *out, const AudioRenderPlan *plan,
+                              unsigned generation, const Node *recorded) {
+  fprintf(out, "[render plan] generation %u -> %u, %d ops, %d DSP stages%s\n",
+          plan->built_generation, generation, plan->len, plan->stage_count,
+          recorded != plan->record_source ? ", recorder source changed" : "");
+  for (int i = 0; i < plan->len; i++) {
+    const AudioRenderOp *op = &plan->ops[i];
+    const Node *node = op->node;
+    fprintf(out, "  #%d %s", i, node->meta ? node->meta : "node");
+    for (int input = 0; input < node->num_inputs && input < MAX_INPUTS; input++) {
+      if (op->inputs[input]) {
+        fprintf(out, " in[%d]=", input);
+        trace_plan_dep(out, plan, op->inputs[input]);
+      }
+    }
+    for (const Node *source = node->mix_head; source; source = source->mix_next) {
+      fputs(" mix=", out);
+      trace_plan_dep(out, plan, source);
+    }
+
+    if (node->bus) {
+      fputs(" bus->", out);
+      trace_plan_dep(out, plan, node->bus);
+    }
+    if (node->write_to_output) {
+      fputs(" ->main", out);
+    }
+    if (node == recorded) {
+      fputs(" ->recorder", out);
+    }
+
+    fprintf(out, " dsp-stage=%d", op->dsp_stage);
+    if (node->worker_safe) {
+      fputs(" worker-safe", out);
+    }
+    if (op->worker_span > 1) {
+      fprintf(out, " worker-batch=%d", op->worker_span);
+    }
+    if (op->worker_region > 1) {
+      fprintf(out, " worker-region=%d", op->worker_region);
+    }
+    fputc('\n', out);
+  }
+}
+
+static bool render_plan_build(Ctx *ctx, Node *recorded, int record_offset) {
   AudioRenderPlan *plan = &ctx->render_plan;
   plan->len = 0;
+  if (plan->index) {
+    memset(plan->index, 0, (size_t)INDEX_SLOTS_PER_OP * plan->capacity * sizeof(*plan->index));
+  }
 
-  for (Node *node = ctx->graph.head; node; node = node->next) {
-    if (!render_plan_add_node(plan, node)) {
-      break;
+  int heads[PATH_BUCKETS] = {0};
+  // Only the live graph owns its list. Offline renders borrow the same nodes.
+  Node **link = &ctx->graph.head;
+  Node *last = NULL;
+  while (*link) {
+    Node *node = *link;
+    if (node->trig_end && ctx == get_audio_ctx()) {
+      *link = node->next;
+      node->next = NULL;
+      if (ctx->graph.tail == node) {
+        ctx->graph.tail = last;
+      }
+      continue;
+    }
+    last = node;
+    link = &node->next;
+    if (!render_plan_add_node(plan, node, heads)) {
+      goto failed;
     }
   }
 
   if (recorded) {
     int private_start = plan->len;
-    render_plan_add_node(plan, recorded);
+    if (!render_plan_add_node(plan, recorded, heads)) {
+      goto failed;
+    }
     // Start newly rendered private nodes at the capture offset, too.
     for (int i = private_start; i < plan->len; i++) {
       if (plan->ops[i].node->frame_offset < record_offset) {
@@ -660,20 +797,32 @@ static void render_plan_build(Ctx *ctx, Node *recorded, int record_offset) {
       }
     }
   }
+  RenderSplitMode split = ctx == get_audio_ctx() && render_workers_active()
+                              ? RENDER_DEPENDENCIES : RENDER_STAGES;
+  render_split_build(plan, split);
+  if (plan->trace) {
+    trace_render_plan(stderr, plan, ctx->graph.generation, recorded);
+  }
   plan->record_source = recorded;
   plan->built_generation = ctx->graph.generation;
+  return true;
+
+failed:
+  // Never run a partial plan or reuse stale pointers after a graph edit.
+  plan->len = 0;
+  plan->built_generation = ctx->graph.generation - 1;
+  return false;
 }
 
-static void render_plan_execute_op(Ctx *ctx, AudioRenderOp *op, int frame_count,
-                                   double spf) {
+static void render_op_dsp(AudioRenderOp *op, int frame_count, double spf) {
   Node *node = op->node;
+  op->render_offset = frame_count;
   if (!node || node->trig_end) {
     return;
   }
 
   int frame_offset = clamp_frame_offset(node->frame_offset, frame_count);
-  int rendered_frames = frame_count - frame_offset;
-  if (rendered_frames <= 0) {
+  if (frame_offset == frame_count) {
     node->frame_offset = 0;
     return;
   }
@@ -685,7 +834,17 @@ static void render_plan_execute_op(Ctx *ctx, AudioRenderOp *op, int frame_count,
       node->frame_perform(node, op->state, op->inputs, frame, spf);
     }
   }
+  op->render_offset = frame_offset;
+}
 
+static void render_op_mix(Ctx *ctx, AudioRenderOp *op, int frame_count) {
+  int frame_offset = op->render_offset;
+  int rendered_frames = frame_count - frame_offset;
+  if (rendered_frames <= 0) {
+    return;
+  }
+
+  Node *node = op->node;
   if (node->bus) {
     write_to_dac(node->bus->output.layout,
                  node->bus->output.buf +
@@ -707,16 +866,123 @@ static void render_plan_execute_op(Ctx *ctx, AudioRenderOp *op, int frame_count,
   node->frame_offset = 0;
 }
 
+typedef struct {
+  AudioRenderOp *ops;
+  int frames;
+  double spf;
+} RenderBatch;
+
+static void render_batch_op(void *data, int index) {
+  RenderBatch *batch = data;
+  render_op_dsp(&batch->ops[index], batch->frames, batch->spf);
+}
+
+static void profile_batch_op(void *data, int index) {
+  double start = audio_profile_now();
+  render_batch_op(data, index);
+  audio_profile_add(PROFILE_DSP, start);
+}
+
+enum { SERIAL_OP_FRAMES = 1024, COST_TRIALS = 3 };
+static const double MIN_TRIAL_SECONDS = 20e-6;
+static const double PARALLEL_COST_LIMIT = 0.9;
+
+// Compare real blocks once per stable small region. Never replay stateful DSP.
+static bool prefer_workers(const DispatchCost *cost) {
+  if (cost->trials < COST_TRIALS || cost->serial < MIN_TRIAL_SECONDS) {
+    return false;
+  }
+  return cost->trials < 2 * COST_TRIALS ||
+         cost->parallel < PARALLEL_COST_LIMIT * cost->serial;
+}
+
 static void render_plan_execute(Ctx *ctx, int frame_count, double spf) {
   AudioRenderPlan *plan = &ctx->render_plan;
-  for (int i = 0; i < plan->len; i++) {
-    render_plan_execute_op(ctx, &plan->ops[i], frame_count, spf);
+  bool ended = false;
+  bool use_workers = ctx == get_audio_ctx() && render_workers_active();
+  bool profile = audio_profile_now() != 0.;
+  void (*perform)(void *, int) = profile ? profile_batch_op : render_batch_op;
+
+  for (int i = 0; i < plan->len;) {
+    AudioRenderOp *op = &plan->ops[i];
+    int region = op->worker_region;
+    int count = region > 1 ? region : op->worker_span;
+    RenderBatch batch = {op, frame_count, spf};
+    bool dispatch = use_workers && count > 1;
+    double trial = 0.;
+    DispatchCost *cost = &op->cost;
+    if (dispatch && (uint64_t)count * frame_count <= SERIAL_OP_FRAMES) {
+      if (cost->frames != frame_count) {
+        *cost = (DispatchCost){.frames = frame_count};
+      }
+      dispatch = prefer_workers(cost);
+      if (cost->trials < COST_TRIALS ||
+          (dispatch && cost->trials < 2 * COST_TRIALS)) {
+        trial = audio_clock_now();
+      }
+      if (!dispatch && profile) {
+        audio_profile_skip();
+      }
+    }
+
+    bool parallel = dispatch && (region > 1
+        ? render_workers_graph(plan, i, count, perform, &batch)
+        : render_workers_run(count, perform, &batch));
+    if (!parallel) {
+      if (!use_workers || count < 2) {
+        count = 1;
+      }
+      for (int j = 0; j < count; j++) {
+        perform(&batch, j);
+      }
+    }
+    if (trial > 0. && dispatch == parallel) {
+      double elapsed = audio_clock_now() - trial;
+      double *best = parallel ? &cost->parallel : &cost->serial;
+      if (elapsed > 0.) {
+        if (!*best || elapsed < *best) {
+          *best = elapsed;
+        }
+        cost->trials++;
+      }
+    }
+
+    double start = profile ? audio_profile_now() : 0.;
+    for (int j = 0; j < count; j++) {
+      render_op_mix(ctx, &op[j], frame_count);
+      ended |= op[j].node->trig_end;
+    }
+    if (profile) {
+      audio_profile_add(PROFILE_MIX, start);
+    }
+    i += count;
+  }
+  // Invalidate once after every worker has published its final samples.
+  if (ended) {
+    audio_engine_mark_dirty(ctx);
   }
 }
 
 void write_to_dac(int dac_layout, double *dac_buf, int layout, double *buf,
                   int output_num, int nframes) {
   if (!dac_buf || !buf || dac_layout <= 0 || layout <= 0 || nframes <= 0) {
+    return;
+  }
+
+  // Keep source order fixed while letting the compiler vectorize across frames.
+  if (output_num > 0 && dac_layout == 2 && layout == 1) {
+    for (int i = 0; i < nframes; i++) {
+      dac_buf[0] += buf[i];
+      dac_buf[1] += buf[i];
+      dac_buf += 2;
+    }
+    return;
+  }
+  if (output_num > 0 && layout == dac_layout) {
+    size_t samples = (size_t)nframes * layout;
+    for (size_t i = 0; i < samples; i++) {
+      dac_buf[i] += buf[i];
+    }
     return;
   }
 
@@ -757,6 +1023,7 @@ void audio_engine_render(Ctx *ctx, int frame_count, double spf) {
     return;
   }
 
+  double render_start = audio_profile_now();
   zero_output(ctx->output_buf, frame_count, LAYOUT);
 
   Node *recorded = ctx == get_audio_ctx() ? record_source(frame_count) : NULL;
@@ -767,13 +1034,19 @@ void audio_engine_render(Ctx *ctx, int frame_count, double spf) {
     uint64_t start = atomic_load(&recorder.start_tick);
     uint64_t tick = get_current_sample();
     int offset = recorded && start > tick ? (int)(start - tick) : 0;
-    render_plan_build(ctx, recorded, offset);
+    double rebuild_start = audio_profile_now();
+    if (!render_plan_build(ctx, recorded, offset)) {
+      audio_profile_reject();
+      record_state = RECORD_NODE_SILENT;
+    }
+    audio_profile_add(PROFILE_REBUILD, rebuild_start);
   }
 
   render_plan_execute(ctx, frame_count, spf);
   if (recorded) {
     record_node_write(recorded, frame_count, record_state);
   }
+  audio_profile_add(PROFILE_RENDER, render_start);
 }
 
 void user_ctx_callback(Ctx *ctx, uint64_t current_tick, int frame_count,
@@ -792,7 +1065,7 @@ void node_connect_input(int idx, NodeRef node, NodeRef input) {
   node->connections[idx].input_index = idx;
   node->connections[idx].source_node_index = (uint64_t)input;
   if (idx >= node->num_inputs) {
-    node->num_inputs = idx + 1;
+    __atomic_store_n(&node->num_inputs, idx + 1, __ATOMIC_RELAXED);
   }
 }
 
@@ -800,8 +1073,11 @@ void plug_input_in_graph(int idx, NodeRef node, NodeRef input) {
   if (!node || idx < 0 || idx >= MAX_INPUTS) {
     return;
   }
+  if (node->published) {
+    set_input_buf(idx, input, node);
+    return;
+  }
   node_connect_input(idx, node, input);
-  audio_engine_mark_dirty(get_audio_ctx());
 }
 
 NodeRef const_sig(double value) {
@@ -822,6 +1098,7 @@ NodeRef play_node_offset(uint64_t tick, NodeRef node) {
   if (init_audio() != 0) {
     return NULL;
   }
+  publish_node(node);
   push_msg(&ctx.msg_queue,
            (audio_instruction){NODE_ADD, tick, {.NODE_ADD = {.target = node}}});
   return node;
@@ -835,6 +1112,7 @@ NodeRef play_node_before(NodeRef target, NodeRef node) {
   if (init_audio() != 0) {
     return NULL;
   }
+  publish_node(node);
   push_msg(&ctx.msg_queue,
            (audio_instruction){
                NODE_ADD_BEFORE,
@@ -927,6 +1205,8 @@ NodeRef set_buf(NodeRef node, int param, void *buffer) {
 }
 
 NodeRef set_input_buf(int input, NodeRef buf, NodeRef node) {
+  publish_node(node);
+  publish_node(buf);
   push_msg(
       &ctx.msg_queue,
       (audio_instruction){
@@ -945,40 +1225,44 @@ NodeRef pipe_into(NodeRef filter, int idx, NodeRef node) {
   if (!filter || !node || idx < 0 || idx >= MAX_INPUTS) {
     return filter;
   }
+  if (filter->published || node->published) {
+    publish_node(filter);
+    publish_node(node);
+    push_msg(&ctx.msg_queue, (audio_instruction){
+        NODE_PIPE_INPUT, get_tl_tick(), {.NODE_PIPE_INPUT = {filter, idx, node}}});
+    return filter;
+  }
   node_connect_input(idx, filter, node);
   node->write_to_output = false;
   return filter;
 }
 
-/* Per-frame mix-bus perform. Mono sources broadcast to every bus lane; extra
-   source lanes are ignored. Sources whose trig_end has been set are skipped. */
-static void mix_bus_perform(void *node_raw, void *state, void *inputs,
-                            int frame, double spf) {
-  (void)state;
-  (void)inputs;
-  (void)spf;
-  Node *node = (Node *)node_raw;
-  if (!node || !node->output.buf || frame < 0 || frame >= node->output.size) {
+// Walk the source list once per block, preserving summation order per sample.
+static void mix_bus_perform(void *raw, void *state, void *inputs,
+                            int begin, int end, double spf) {
+  Node *bus = raw;
+  if (!bus || !bus->output.buf || begin < 0) {
+    return;
+  }
+  if (end > bus->output.size) {
+    end = bus->output.size;
+  }
+  if (begin >= end) {
     return;
   }
 
-  int bus_layout = node->output.layout > 0 ? node->output.layout : 1;
-  for (int channel = 0; channel < bus_layout; channel++) {
-    double sample = 0.0;
-    for (Node *source = node->mix_head; source; source = source->mix_next) {
-      if (source->trig_end || !source->output.buf ||
-          frame >= source->output.size) {
-        continue;
-      }
-
-      int source_layout = source->output.layout > 0 ? source->output.layout : 1;
-      int source_channel = channel < source_layout ? channel : 0;
-      sample += source->output.buf[(size_t)frame * (size_t)source_layout +
-                                   (size_t)source_channel];
+  int layout = bus->output.layout > 0 ? bus->output.layout : 1;
+  double *out = bus->output.buf + (size_t)begin * layout;
+  zero_output(out, end - begin, layout);
+  for (Node *source = bus->mix_head; source; source = source->mix_next) {
+    Signal *sig = &source->output;
+    if (source->trig_end || !sig->buf || sig->size <= begin) {
+      continue;
     }
-
-    node->output.buf[(size_t)frame * (size_t)bus_layout + (size_t)channel] =
-        sample;
+    int channels = sig->layout > 0 ? sig->layout : 1;
+    int stop = sig->size < end ? sig->size : end;
+    write_to_dac(layout, out, channels, sig->buf + (size_t)begin * channels,
+                 1, stop - begin);
   }
 }
 
@@ -989,31 +1273,36 @@ static void mix_bus_perform(void *node_raw, void *state, void *inputs,
    The target output layout is the best available layout proxy. The robust
    fix is per-input layout metadata populated by audio-node construction. */
 static Node *play_into_mix_bus(NodeRef target, int input, NodeRef source) {
-  if (!target || input < 0 || input >= MAX_INPUTS || target->num_inputs <= 0) {
+  if (input < 0 || input >= MAX_INPUTS ||
+      __atomic_load_n(&target->num_inputs, __ATOMIC_RELAXED) <= 0) {
     return NULL;
   }
 
-  Node *bus = (Node *)target->connections[input].source_node_index;
-  if (bus && bus->frame_perform == mix_bus_perform && !bus->trig_end) {
+  // Multiple voices can arrive before the first bus installation is consumed.
+  if (!target->mix_buses) {
+    target->mix_buses = calloc(MAX_INPUTS, sizeof(Node *));
+    if (!target->mix_buses) {
+      return NULL;
+    }
+  }
+  Node *bus = target->mix_buses[input];
+  if (bus) {
     return bus;
   }
 
-  int layout = target->output.layout > 0 ? target->output.layout : 1;
-  if (layout == 1 && source && source->output.layout > 1) {
-    layout = source->output.layout;
+  int layout = __atomic_load_n(&target->output.layout, __ATOMIC_RELAXED);
+  if (layout <= 1) {
+    layout = __atomic_load_n(&source->output.layout, __ATOMIC_RELAXED);
   }
 
   bus = node_alloc(0, layout, BUF_SIZE, "mix_bus");
   if (!bus) {
     return NULL;
   }
-  bus->frame_perform = mix_bus_perform;
+  bus->block_perform = mix_bus_perform;
+  bus->worker_safe = true;
 
-  /* Connect directly (same control-thread pattern as
-     set_input_buf_immediate) so subsequent bus lookups see it without
-     waiting for the audio thread; plug_input_in_graph marks the graph
-     dirty so the render plan rebuilds with the bus as the input. */
-  plug_input_in_graph(input, target, bus);
+  target->mix_buses[input] = bus;
   return bus;
 }
 
@@ -1031,6 +1320,8 @@ static NodeRef play_into_common(uint64_t tick, NodeRef target, int input,
     return node;
   }
 
+  publish_node(target);
+  publish_node(node);
   /* Route the voice through the msg queue: the audio thread adds it to the
      bus's source list at the block boundary, coherent with play_node
      timing. The voice is not written to the main output. */
@@ -1038,24 +1329,20 @@ static NodeRef play_into_common(uint64_t tick, NodeRef target, int input,
       &ctx.msg_queue,
       (audio_instruction){NODE_MIX_INPUT,
                           tick,
-                          {.NODE_MIX_INPUT = {.mixer = bus, .source = node}}});
+                          {.NODE_MIX_INPUT = {target, input, bus, node}}});
   return node;
-}
-
-NodeRef play_into(NodeRef target, NodeRef node) {
-  if (!target || !node) {
-    return node;
-  }
-  int input = target->num_inputs > 0 ? target->num_inputs - 1 : 0;
-  return play_into_common(get_tl_tick(), target, input, node);
 }
 
 NodeRef play_into_offset(uint64_t tick, NodeRef target, NodeRef node) {
   if (!target || !node) {
     return node;
   }
-  int input = target->num_inputs > 0 ? target->num_inputs - 1 : 0;
-  return play_into_common(tick, target, input, node);
+  int inputs = __atomic_load_n(&target->num_inputs, __ATOMIC_RELAXED);
+  return play_into_common(tick, target, inputs - 1, node);
+}
+
+NodeRef play_into(NodeRef target, NodeRef node) {
+  return play_into_offset(get_tl_tick(), target, node);
 }
 
 NodeRef play_into_idx(NodeRef target, int idx, NodeRef node) {
@@ -1165,7 +1452,7 @@ NodeRef render_to_buf(int frames, NodeRef node) {
                  node->output.layout, node->output.buf, 0, nframes);
     rendered += nframes;
   }
-  free(render_ctx.render_plan.ops);
+  render_plan_free(&render_ctx.render_plan);
   node->write_to_output = old_write;
   return out;
 }
@@ -1174,12 +1461,14 @@ void node_replace(NodeRef a, NodeRef b) {
   if (!a || !b) {
     return;
   }
-  Node saved = *a;
-  *a = *b;
-  a->next = saved.next;
-  a->frame_offset = saved.frame_offset;
-  a->write_to_output = saved.write_to_output;
-  audio_engine_mark_dirty(get_audio_ctx());
+  if (a->published || b->published) {
+    publish_node(a);
+    publish_node(b);
+    push_msg(&ctx.msg_queue, (audio_instruction){
+        NODE_REPLACE, get_tl_tick(), {.NODE_REPLACE = {a, b}}});
+    return;
+  }
+  node_swap_dsp(a, b);
 }
 
 NodeRef null_synth_node(void) { return NULL; }

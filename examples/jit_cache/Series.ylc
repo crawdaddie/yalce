@@ -1,0 +1,5 @@
+# The caller supplies the element type.
+let last_or = fn values fallback ->
+  let n = array_size values;
+  if n == 0 then fallback else values[n - 1]
+;;

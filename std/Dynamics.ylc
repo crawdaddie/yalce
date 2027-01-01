@@ -102,3 +102,7 @@ let test = module () ->
   let refs = array_fill_zeroes 1 (Dynamic 1);
   let test_empty = read_or (refs[0]) 7 == 7;
 ;
+
+let DynamicRef : From = module () ->
+  let from_double = fn value: (Double) -> Dynamic value;;
+;

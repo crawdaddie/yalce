@@ -1,0 +1,33 @@
+open examples/qwen/QwenGpu;
+
+let kernel = Gpu.ready >>= (fn ready ->
+  Kernels.compile_module "fir.cu" (read_text `{__DIR__}/fir.cu`)
+  >>= (fn handle -> Kernels.find_function handle "ddsp_fir")
+) |> as_kernel;
+
+let fir = fn host: (Array of Double) taps: (Array of Double) x: (Array of Double) ->
+  let n = array_size x;
+  let m = array_size taps;
+  let double_bytes = 8;
+  let bytes = n * double_bytes;
+  let tap_bytes = m * double_bytes;
+  if n == 0 || m == 0 || array_size host != n then None else
+  kernel >>= (fn function ->
+    Gpu.temporary bytes (fn input ->
+      Gpu.temporary tap_bytes (fn coeffs ->
+        Gpu.temporary bytes (fn output ->
+          let input_arg = [| input |];
+          let tap_arg = [| coeffs |];
+          let output_arg = [| output |];
+          let n_arg = [| n |];
+          let m_arg = [| m |];
+          Gpu.upload input (cstr x) bytes >>= (fn done ->
+            Gpu.upload coeffs (cstr taps) tap_bytes)
+          >>= (fn done -> Gpu.launch function n 1
+            [| cstr input_arg, cstr tap_arg, cstr output_arg, cstr n_arg, cstr m_arg |])
+          >>= (fn done -> Gpu.read (cstr host) output bytes)
+        )
+      )
+    )
+  )
+;;

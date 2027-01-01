@@ -15,6 +15,7 @@ typedef struct {
     NODE_PIPE_INPUT,
     NODE_MIX_INPUT,
     AUDIO_CANCEL_TASK,
+    NODE_REPLACE,
   } type;
   // int frame_offset;
   uint64_t tick;
@@ -55,6 +56,8 @@ typedef struct {
     } NODE_PIPE_INPUT;
 
     struct NODE_MIX_INPUT {
+      Node *target;
+      int input;
       Node *mixer;
       Node *source;
     } NODE_MIX_INPUT;
@@ -63,6 +66,11 @@ typedef struct {
       Node *target;
       int input;
     } NODE_SET_TRIG;
+
+    struct NODE_REPLACE {
+      Node *target;
+      Node *source;
+    } NODE_REPLACE;
 
     struct NODE_REMOVE {
       Node *target;

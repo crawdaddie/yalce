@@ -231,6 +231,7 @@ enum class Kind {
   Meter,
   Spectrum,
   Waveform,
+  Timeline,
 };
 
 struct Item {
@@ -255,6 +256,13 @@ struct Item {
   int matrix_cols;
   int selected_segment;
   int sample_rate;
+  struct {
+    int block = -1;
+    int page = 0;
+    int drag = -1;
+    int offset = 0;
+    bool resize = false;
+  } timeline{};
 };
 
 struct WindowSpec {
@@ -609,7 +617,222 @@ bool is_overlay(const Item &item) {
   return false;
 }
 
+// Reserve the wheel before ImGui and the panel both try to scroll.
+float zoom_wheel() {
+  ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
+  float wheel = ImGui::GetIO().MouseWheel;
+  if (wheel != 0.f) {
+    signal_wheel_consumed = true;
+  }
+  return wheel;
+}
+
+void draw_item(Item &item);
+
+namespace timeline {
+enum Field { Start, Length, Row, Fields };
+enum Page { Piano, Volume, Cutoff, Pages };
+constexpr int notes = 32;
+constexpr int envelope = 4 * Fields;
+constexpr int automation = Fields * (1 + notes);
+constexpr int stride = automation + 2 * envelope;
+constexpr int steps = 32;
+constexpr int tracks = 4;
+constexpr int pitches = 24;
+constexpr int top_note = 83;
+constexpr int beat = 4;
+
+void grid(Item &item, double *data, int count, int width, int rows) {
+  auto &state = item.timeline;
+  const bool roll = width == Fields;
+  const float h = roll ? 16.f : 36.f;
+  const float w =
+      std::max(1.f, (ImGui::GetContentRegionAvail().x - 40.f) / steps);
+  auto origin = ImGui::GetCursorScreenPos();
+  origin.x += 40.f;
+  auto pos = [&](float x, float y) {
+    return ImVec2(origin.x + x * w, origin.y + y * h);
+  };
+  ImGui::SetCursorScreenPos(origin);
+  ImGui::InvisibleButton(roll ? "notes" : "blocks", {steps * w, rows * h});
+  auto *draw = ImGui::GetWindowDrawList();
+  draw->AddRectFilled(origin, pos(steps, rows), ui_theme.knob_bg);
+  constexpr const char *names[] = {"C",  "C#", "D",  "D#", "E",  "F",
+                                   "F#", "G",  "G#", "A",  "A#", "B"};
+  for (int r = 0; r < rows; r++) {
+    int key = top_note - r;
+    char label[16];
+    if (roll) {
+      std::snprintf(label, sizeof label, "%s%d", names[key % 12], key / 12 - 1);
+      if (names[key % 12][1]) {
+        draw->AddRectFilled(pos(0, r), pos(steps, r + 1),
+                            IM_COL32(0, 0, 0, 60));
+      }
+    } else {
+      std::snprintf(label, sizeof label, "T%d", r + 1);
+    }
+    draw->AddText({origin.x - 38, pos(0, r).y},
+                  ImGui::GetColorU32(ImGuiCol_Text), label);
+    draw->AddLine(pos(0, r), pos(steps, r), ui_theme.grid);
+  }
+  for (int x = 0; x <= steps; x++) {
+    draw->AddLine(pos(x, 0), pos(x, rows),
+                  x % beat ? ui_theme.grid : ui_theme.border);
+  }
+
+  auto mouse = ImGui::GetIO().MousePos;
+  float x = (mouse.x - origin.x) / w;
+  int col = int(std::clamp(x, 0.f, float(steps - 1)));
+  int row = int(std::clamp((mouse.y - origin.y) / h, 0.f, float(rows - 1)));
+  int hit = -1, empty = -1;
+  for (int i = 0; i < count; i++) {
+    auto *p = data + i * width;
+    if (p[Length] <= 0) {
+      if (empty < 0) {
+        empty = i;
+      }
+      continue;
+    }
+    if (!(p[Start] >= 0 && p[Start] + p[Length] <= steps && p[Row] >= 0 &&
+          p[Row] < rows)) {
+      continue;
+    }
+    if (p[Row] == row && col >= p[Start] && col < p[Start] + p[Length]) {
+      hit = i;
+    }
+    auto lo = pos(p[Start], p[Row]);
+    auto hi = pos(p[Start] + p[Length], p[Row] + 1);
+    lo.y += 1;
+    hi.y -= 1;
+    draw->AddRectFilled(lo, hi,
+                        !roll && state.block == i ? ui_theme.plot_active
+                                                  : ui_theme.knob_track,
+                        3.f);
+    draw->AddLine({hi.x - 3, lo.y}, {hi.x - 3, hi.y}, ui_theme.point, 2.f);
+    if (!roll) {
+      char title[16];
+      std::snprintf(title, sizeof title, "%02d", i + 1);
+      draw->AddText({lo.x + 2, lo.y + 6}, ui_theme.knob_bg, title);
+    }
+  }
+
+  bool changed = false;
+  if (ImGui::IsItemClicked()) {
+    state.drag = hit;
+    if (hit < 0 && empty >= 0) {
+      auto *p = data + empty * width;
+      std::fill_n(p, width, 0.);
+      p[Start] = col;
+      p[Length] = 1;
+      p[Row] = row;
+      if (!roll) {
+        // Each envelope spans one block, independent of its timeline length.
+        for (int i = automation; i < stride; i += Fields) {
+          p[i] = 0.5;
+          p[i + 1] = 1. / 3.;
+        }
+      }
+      state.drag = empty;
+      state.resize = true;
+      changed = true;
+    } else if (hit >= 0) {
+      auto *p = data + hit * width;
+      state.offset = col - int(p[Start]);
+      state.resize = (p[Start] + p[Length] - x) * w < std::min(7.f, w * 0.35f);
+      if (!roll && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+        state.block = hit;
+        state.drag = -1;
+        item.selected_point = -1;
+      }
+    }
+  }
+  if (hit >= 0 && ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
+    data[hit * width + Length] = 0;
+    if (!roll && state.block == hit) {
+      state.block = -1;
+    }
+    changed = true;
+  }
+  if (ImGui::IsItemActive() && state.drag >= 0 &&
+      ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+    auto *p = data + state.drag * width;
+    double start = state.resize ? p[Start]
+                                : std::clamp(double(col - state.offset), 0.,
+                                             steps - p[Length]);
+    double length = state.resize ? std::max(1., col + 1 - start) : p[Length];
+    double lane = state.resize ? p[Row] : row;
+
+    // Keep every event reachable on its own lane.
+    for (int i = 0; i < count; i++) {
+      auto *other = data + i * width;
+      if (other != p && other[Length] > 0 && other[Row] == lane &&
+          start < other[Start] + other[Length] &&
+          start + length > other[Start]) {
+        return;
+      }
+    }
+
+    changed = start != p[Start] || length != p[Length] || lane != p[Row];
+    p[Start] = start;
+    p[Length] = length;
+    p[Row] = lane;
+  }
+  if (changed && item.callback.fn) {
+    call(item.callback);
+  }
+}
+
+void display(Item &item) {
+  auto &state = item.timeline;
+  ImGui::TextUnformatted(item.label.c_str());
+  ImGui::TextDisabled("Drag empty space to draw | Drag body to move | Drag "
+                      "right edge to resize | Right-click to delete");
+  ImGui::TextDisabled("Double-click a block to edit");
+  grid(item, item.data.data, item.data.size / stride, stride, tracks);
+  if (state.block < 0) {
+    return;
+  }
+
+  ImGui::Separator();
+  ImGui::Text("Block %02d", state.block + 1);
+  ImGui::SameLine();
+  if (ImGui::Button("Next editor")) {
+    state.page = (state.page + 1) % Pages;
+    item.selected_point = -1;
+  }
+  ImGui::SameLine();
+  if (ImGui::Button("Close")) {
+    state.block = -1;
+    return;
+  }
+  auto *block = item.data.data + state.block * stride;
+  if (state.page == Piano) {
+    ImGui::TextUnformatted("Piano roll");
+    grid(item, block + Fields, notes, Fields, pitches);
+    return;
+  }
+
+  Item editor = item;
+  editor.kind = Kind::Envelope;
+  editor.label = state.page == Volume ? "Volume" : "Cutoff";
+  editor.data = {envelope, 0,
+                 block + automation + (state.page - Volume) * envelope};
+  draw_item(editor);
+  item.selected_point = editor.selected_point;
+  item.dragging = editor.dragging;
+  item.drag_offset_x = editor.drag_offset_x;
+  item.curve_dragging = editor.curve_dragging;
+}
+} // namespace timeline
+
 void draw_item(Item &item) {
+  if (item.kind == Kind::Timeline) {
+    ImGui::PushID(item.label.c_str());
+    timeline::display(item);
+    ImGui::PopID();
+    return;
+  }
+
   if (item.kind == Kind::Slider) {
     bool overlay = is_overlay(item);
     float start_y = ImGui::GetCursorPosY();
@@ -756,11 +979,8 @@ void draw_item(Item &item) {
     bool hovered = signal_hovered;
     if ((item.kind == Kind::Oscilloscope || item.kind == Kind::Waveform) &&
         hovered) {
-      // Keep a scrollable window from stealing waveform zoom.
-      ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
-      float wheel = ImGui::GetIO().MouseWheel;
+      float wheel = zoom_wheel();
       if (wheel != 0.f) {
-        signal_wheel_consumed = true;
         double old_span = std::min(1., item.view_duration) * item.data.size;
         double cursor = (mouse.x - origin.x) / size.x;
         double anchor = signal_view_starts[&item] *
@@ -1041,8 +1261,9 @@ void draw_item(Item &item) {
     if (duration <= 0.)
       duration = std::max(1., points.back().time * 1.05);
 
-    if (ImGui::IsItemHovered() && ImGui::GetIO().MouseWheel != 0.) {
-      double zoom = std::pow(1.15, -ImGui::GetIO().MouseWheel);
+    float wheel = ImGui::IsItemHovered() ? zoom_wheel() : 0.f;
+    if (wheel != 0.f) {
+      double zoom = std::pow(1.15, -wheel);
       item.view_duration = std::max(0.05, std::min(1000., duration * zoom));
       duration = item.view_duration;
     }
@@ -1451,8 +1672,9 @@ void draw_item(Item &item) {
       duration = std::max(1., total * 1.25);
       item.view_duration = duration;
     }
-    if (ImGui::IsItemHovered() && ImGui::GetIO().MouseWheel != 0.) {
-      double zoom = std::pow(1.15, -ImGui::GetIO().MouseWheel);
+    float wheel = ImGui::IsItemHovered() ? zoom_wheel() : 0.f;
+    if (wheel != 0.f) {
+      double zoom = std::pow(1.15, -wheel);
       item.view_duration = std::max(0.05, std::min(1000., duration * zoom));
       duration = item.view_duration;
     }
@@ -2388,6 +2610,15 @@ extern "C" void ylc_imgui_dropdown_at(const char *label, uint64_t choices_desc,
                          0.});
 }
 
+extern "C" int ylc_imgui_block_size() { return timeline::stride; }
+
+extern "C" void ylc_imgui_timeline(const char *label, _DoubleArray data,
+                                   YlcClosure callback) {
+  if (data.size % timeline::stride == 0) {
+    add(Kind::Timeline, label, data, 0., 1., callback);
+  }
+}
+
 extern "C" void ylc_imgui_envelope(const char *label, _DoubleArray data,
                                    double min, double max,
                                    YlcClosure callback) {
@@ -2488,6 +2719,20 @@ extern "C" void ylc_imgui_row(YlcClosure build) {
 }
 
 extern "C" void ylc_imgui_column(YlcClosure build) { call(build); }
+
+namespace {
+struct Listener {
+  void *context;
+  void (*tick)(void *);
+  void (*close)(void *);
+};
+std::vector<Listener> listeners;
+}
+
+extern "C" void ylc_imgui_listener(void *context, void (*tick)(void *),
+                                   void (*close)(void *)) {
+  listeners.push_back({context, tick, close});
+}
 
 void imgui_loop(YlcHostTickFn tick, void *tick_ctx) {
   if (!main_window_registered)
@@ -2590,9 +2835,16 @@ void imgui_loop(YlcHostTickFn tick, void *tick_ctx) {
     SDL_RenderPresent(renderer);
     if (tick)
       tick(tick_ctx);
+    for (auto listener : listeners) {
+      listener.tick(listener.context);
+    }
     SDL_Delay(8);
   }
 
+  for (auto listener : listeners) {
+    listener.close(listener.context);
+  }
+  listeners.clear();
   ImGui_ImplSDLRenderer3_Shutdown();
   ImGui_ImplSDL3_Shutdown();
   ImGui::DestroyContext();

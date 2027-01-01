@@ -38,6 +38,7 @@ let print_ctx = fn pctx: (PatternCtx) ->
 type PatternBinding =
   | PNext of (Coroutine of DynamicRef)
   | PStep of (Coroutine of (DynamicRef, Double))
+  | PSeg of (Coroutine of Double, Coroutine of Double)
 ;
 
 let ctx_from = fn ctx events: (Coroutine of Double) ->
@@ -100,6 +101,37 @@ let pstep_from = fn
   | None -> ()
 ;;
 
+# Advance past any segments skipped between events.
+let pseg_seek = fn now segments: (Coroutine of (Double, Double)) a b start stop ->
+  if now < stop then (a, b, start, stop)
+  else
+    match segments () with
+    | Some (target, dur) ->
+      pseg_seek now segments b target stop (stop + dur)
+    | None -> (b, b, stop, stop)
+;;
+
+let pseg_from = fn key segments events: (Coroutine of (PatternCtx, Double))
+  a b start stop ->
+  match events () with
+  | Some (ctx, event) -> (
+    let x, y, t0, t1 = pseg_seek ctx.logical_time segments a b start stop;
+    let value = if t1 <= t0 then y
+      else x + (y - x) * ((ctx.logical_time - t0) / (t1 - t0));
+    let next_ctx = PatternCtx
+      ctx.bpm
+      ctx.spl
+      ctx.logical_time
+      (Maps.Assoc.add key (Dynamic value) ctx.plist)
+    ;
+
+    yield (next_ctx, event);
+    yield pseg_from key segments events x y t0 t1;
+    ()
+  )
+  | None -> ()
+;;
+
 let pstep_cor = fn
   key
   steps
@@ -136,12 +168,17 @@ let pnext_from = fn
   | None -> ()
 ;;
 
-let pstep = fn times: (Coroutine of Double) steps ->
+let pstep = fn times steps ->
   PStep (cor_zip (cor_map Dynamic steps) times)
 ;;
 
+# Each duration leads from one level to the next.
+let pseg = fn times steps ->
+  PSeg (times, steps)
+;;
 
-let pbind = fn key binding: (PatternBinding) events ->
+
+let pbind = fn key binding events ->
   match binding with
   | PNext values -> (
     yield pnext_from key values events;
@@ -150,6 +187,14 @@ let pbind = fn key binding: (PatternBinding) events ->
   | PStep steps -> (
     yield pstep_cor key steps events;
     ()
+  )
+  | PSeg (times, levels) -> (
+    match levels () with
+    | Some initial -> (
+      yield pseg_from key (cor_zip levels times) events initial initial 0. 0.;
+      ()
+    )
+    | None -> ()
   )
 ;;
 
@@ -176,6 +221,20 @@ let choose = fn a ->
   yield Math.array_choose a;
   yield choose a
 ;;
+
+let _rand_cor = fn a b ->
+  yield Math.rrand a b;
+  yield _rand_cor a b 
+;;
+
+let pchoose = fn a -> pnext (choose a);;
+let prand = fn a b -> pnext (_rand_cor a b);;
+let _pfunc = fn b ->
+  yield b ();
+  yield _pfunc b
+  ;;
+
+let pfunc = fn b -> pnext (_pfunc b);;
 
 # Loop a balanced 1/0 hit stream; rotation advances the cycle.
 let euclid_from = fn pulses steps rotation index ->
@@ -222,10 +281,37 @@ let euclid_dur = fn pulses steps rotation step_dur ->
   yield euclid_dur_from active steps rotation 0 step_dur
 ;;
 
-
-let for_each = fn cb cor ->
-  cor |> cor_map (fn d -> cb d; d)
+let for_each = fn cb cor: (Coroutine of (PatternCtx, Double)) ->
+  cor |> cor_map (fn (ctx, dur) ->
+    # Synth durations use seconds. Keep beats for scale_dur.
+    let params = ("dur", Dynamic (dur * ctx.spl))::ctx.plist;
+    # let event = PatternCtx ctx.bpm ctx.spl ctx.logical_time params;
+    cb (ctx, dur);
+    (ctx, dur)
+  )
 ;;
+
+let for_each_ctx = fn cb cor: (Coroutine of (PatternCtx, Double)) ->
+  cor |> cor_map (fn (ctx, dur) ->
+    # Synth durations use seconds. Keep beats for scale_dur.
+    let params = ("dur", Dynamic (dur * ctx.spl))::ctx.plist;
+    let event = PatternCtx ctx.bpm ctx.spl ctx.logical_time params;
+    cb event;
+    (ctx, dur)
+  )
+;;
+
+let for_each_plist = fn cb cor: (Coroutine of (PatternCtx, Double)) ->
+  cor |> cor_map (fn (ctx, dur) ->
+    # Synth durations use seconds. Keep beats for scale_dur.
+    # print `scaled dur: {dur * ctx.spl}\n`;
+    let params = ("dur", Dynamic (dur * ctx.spl))::ctx.plist;
+    # let event = PatternCtx ctx.bpm ctx.spl ctx.logical_time params;
+    cb params;
+    (ctx, dur)
+  )
+;;
+
 let default_dur_ctx = fn bpm ->
   PatternCtx bpm (60./bpm) 0. []
 ;;
@@ -262,4 +348,18 @@ let pfindur = fn
 
 let scale_dur = fn c: (Coroutine of (PatternCtx, Double)) ->
   c |> cor_map (fn (event_ctx, dur) -> dur * event_ctx.spl)
+;;
+
+
+open libs/audio_jit/Task;
+
+let play_pattern = extern fn Double -> T -> Task;
+let play_dur = fn q c: (Coroutine of (PatternCtx, Double)) -> 
+  c
+  |> scale_dur
+  |> play_pattern q
+;;
+
+let plist_prepend = fn k v p ->
+  (k, Dynamic v)::p
 ;;

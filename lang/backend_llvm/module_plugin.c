@@ -116,11 +116,19 @@ char *module_plugin_prepare(const char *path, const char *source,
   }
   free(library);
   char *resolved = candidate ? realpath(candidate, NULL) : NULL;
-  free(candidate);
   if (!resolved) {
+    free(candidate);
     return NULL;
   }
-  void *handle = dlopen(resolved, (plugin ? RTLD_NOW : RTLD_LAZY) | RTLD_GLOBAL);
+  // Constructors register providers during dlopen.
+  size_t known = 0;
+  while (mir_ext_at(known)) {
+    known++;
+  }
+  // Preserve the plugin marker for dladdr even when it is a symlink.
+  void *handle = dlopen(plugin ? candidate : resolved,
+                        (plugin ? RTLD_NOW : RTLD_LAZY) | RTLD_GLOBAL);
+  free(candidate);
   if (!handle) {
     free(resolved);
     return NULL;
@@ -132,10 +140,6 @@ char *module_plugin_prepare(const char *path, const char *source,
     return strdup("");
   }
   // A marked plugin is keyed on the resources its constructors contribute.
-  size_t known = 0;
-  while (mir_ext_at(known)) {
-    known++;
-  }
   char *fingerprint = plugin_fingerprint(resolved, known);
   free(resolved);
   return fingerprint;

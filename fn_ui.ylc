@@ -96,6 +96,8 @@ let drum_dur = array_fill 16 (fn _ -> 0.25);
 let drum_pitch = array_fill 16 (fn _ -> 0.);
 let drum_vel = array_fill 16 (fn _ -> 1.);
 
+let arrangement = timeline_data 32 |> persist;
+
 save_blob ();
 
 let drum_state_count = 16;
@@ -321,6 +323,7 @@ let build = fn () ->
 
 
 stack_windows true;
+monitor_window "Arrangement" 760 710 (fn () -> timeline "Timeline" arrangement save_blob);
 monitor_window "Monitoring" 640 650 monitoring_ui;
 monitor_window "Drum Markov" 720 900 drum_markov_ui;
 monitor_window "Soundfile" 900 300 soundfile_ui;

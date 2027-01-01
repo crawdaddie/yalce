@@ -1,0 +1,21 @@
+open libs/audio_jit/DSP;
+import libs/ddsp/DDSP;
+
+# Render two seconds at 16 kHz. The playback phasor follows the device rate.
+let rate = 16000.;
+let hop = 4000;
+let pitch = DDSP.resample hop [| 107., 110., 110., 109., 111., 110., 110., 110. |];
+let level = DDSP.resample hop [| 0., 1., 0.8, 0.72, 0.6, 0.45, 0.2, 0. |];
+let partials = [| 1., 0.3, 0.55, 0.1, 0.32, 0.03, 0.12 |];
+let tone = DDSP.harmonic rate pitch level partials;
+let breath = DDSP.filtered_noise (array_size tone) [| 0., 0.07, 0.2, 0.1, 0. |];
+for i = 0 .. array_size tone in (
+  tone[i] := tone[i] + level[i] * breath[i]
+);
+
+let voice = @Audio fn () ->
+  let env = trig 0. |> rect 1.95 |> asr 0.005 1. 0.05 |> kill_on_end;
+  tabread tone (phasor 0.5) * env * 0.25
+;;
+
+voice () |> play_node;

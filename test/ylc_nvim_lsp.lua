@@ -68,4 +68,18 @@ assert(vim.wait(timeout_ms, function()
 end), "go-to-definition did not jump")
 
 vim.lsp.get_client_by_id(client_id):stop(true)
+-- Loading plugin commands after setup must preserve automatic attachment.
+dofile(root .. "/dev/nvim/ylc.nvim/plugin/ylc.lua")
+vim.cmd("hide edit " .. root .. "/build/tools/ylc_attach.ylc")
+local function attached()
+	return #vim.lsp.get_clients({ bufnr = 0 }) == 1
+end
+assert(vim.wait(timeout_ms, attached), "no automatic attachment")
+
+local client = vim.lsp.get_clients({ bufnr = 0 })[1]
+client:stop(true)
+assert(vim.wait(timeout_ms, function() return not attached() end), "client still attached")
+vim.cmd("enew | buffer #")
+assert(vim.wait(timeout_ms, attached), "no recovery on buffer entry")
+vim.lsp.get_clients({ bufnr = 0 })[1]:stop(true)
 print("Neovim diagnostic recovery passed")

@@ -1,11 +1,13 @@
 #include "audio_loop.h"
 #include "audio_clock.h"
+#include "audio_profile.h"
 #include "../../lang/config.h"
 #include "../../lang/ylc_datatypes.h"
 #include "audio_loop_utils.h"
 #include "audio_routing.h"
 #include "ctx.h"
 #include "engine_core.h"
+#include "render_workers.h"
 #include "scheduling.h"
 #include <soundio/soundio.h>
 #include <stdarg.h>
@@ -290,6 +292,8 @@ static void read_inputs(int frames) {
 
 static void write_callback(struct SoundIoOutStream *outstream,
                            int frame_count_min, int frame_count_max) {
+  AudioProfileSample profile;
+  audio_profile_begin(&profile);
 
   struct SoundIoChannelArea *areas;
   Ctx *ctx = outstream->userdata;
@@ -323,6 +327,11 @@ static void write_callback(struct SoundIoOutStream *outstream,
 
     while (frames_remaining > 0) {
       int subframes = min_int(frames_remaining, BUF_SIZE);
+      static int last_subframes = -1;
+      if (subframes != last_subframes) {
+        fprintf(stderr, "Audio engine frames: %d\n", subframes);
+        last_subframes = subframes;
+      }
 
       read_inputs(subframes);
 
@@ -353,6 +362,9 @@ static void write_callback(struct SoundIoOutStream *outstream,
 
     if ((err = soundio_outstream_end_write(outstream))) {
       if (err == SoundIoErrorUnderflow) {
+        audio_profile_underrun(PROFILE_UNDERFLOW_WRITE);
+        audio_profile_end(frame_count_max - frames_left + frame_count,
+                          seconds_per_frame);
         audio_clock_invalidate();
         return;
       }
@@ -390,10 +402,14 @@ static void write_callback(struct SoundIoOutStream *outstream,
     if (frames_left <= 0)
       break;
   }
+  audio_profile_end(frame_count_max - frames_left, seconds_per_frame);
 }
 
 static void underflow_callback(struct SoundIoOutStream *outstream) {
   audio_clock_invalidate();
+  if (audio_profile_underrun(PROFILE_UNDERFLOW_NOTICE)) {
+    return;
+  }
   static int count = 0;
   fprintf(stderr, "underflow %d\n", ++count);
 }
@@ -583,6 +599,15 @@ void print_available_devices(struct SoundIo *soundio) {
   fprintf(stderr, ANSI_COLOR_RESET);
 }
 
+static struct SoundIoOutStream *live_output;
+
+void ylc_stop_output(void) {
+  if (live_output) {
+    soundio_outstream_destroy(live_output);
+    live_output = NULL;
+  }
+}
+
 int start_audio() {
 
   enum SoundIoBackend backend = SoundIoBackendNone;
@@ -674,6 +699,7 @@ int start_audio() {
   if ((err = soundio_outstream_start(outstream))) {
     panic("unable to start output device: %s", soundio_strerror(err));
   }
+  live_output = outstream;
   set_block_time(&start_time);
   return 0;
 }
@@ -691,6 +717,8 @@ int init_audio() {
   }
 
   ylc_config.interactive_mode = true;
+  render_workers_init();
+  audio_profile_init();
 
   if (start_audio() != 0 || audio_clock_wait() < 0) {
     panic("Audio presentation clock unavailable");

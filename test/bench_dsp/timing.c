@@ -1,10 +1,13 @@
 #include "libs/engine/engine_core.h"
+#include "libs/engine/render_workers.h"
+#include "libs/engine/audio_profile.h"
 #include <assert.h>
 #include <soundio/soundio.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -32,21 +35,76 @@ static long now(void) {
 
 void setup(void) {
   init_ctx();
+  render_workers_init();
   bench_ctx = get_audio_ctx();
   bench_ctx->sample_rate = RATE;
   bench_ctx->spf = 1. / RATE;
   bench_ctx->output_buf = dac;
 }
 
-void add_voice(Node *n) {
-  n->write_to_output = true;
-  audio_ctx_add(n);
+static Node *mix;
+static int block_size = BUF_SIZE;
+static int rebuild;
+static Node *churn_voice;
+
+static void sum_voices(void *raw, void *state, void *inputs, int begin,
+                       int end, double spf) {
+  Node *bus = raw;
+  memset(bus->output.buf, 0, end * sizeof(double));
+  for (Node *v = bus->mix_head; v; v = v->mix_next) {
+    for (int i = begin; i < end; i++) {
+      bus->output.buf[i] += v->output.buf[i];
+    }
+  }
+}
+
+void add_voice(Node *voice, Node *stage) {
+  const char *shape = getenv("SHAPE");
+  if (!shape || !strcmp(shape, "flat")) {
+    audio_ctx_add(voice);
+  } else if (!strcmp(shape, "branches")) {
+    node_connect_input(0, stage, voice);
+    audio_ctx_add(stage);
+  } else if (!strcmp(shape, "tail") || !strcmp(shape, "fanin")) {
+    bool tail = !strcmp(shape, "tail");
+    if (!mix) {
+      mix = const_sig(0.);
+      assert(mix);
+      mix->block_perform = sum_voices;
+      mix->worker_safe = true;
+      if (tail) {
+        node_connect_input(0, stage, mix);
+      }
+      audio_ctx_add(tail ? stage : mix);
+    }
+    if (!tail) {
+      node_connect_input(0, stage, voice);
+      voice = stage;
+    }
+    voice->mix_next = mix->mix_head;
+    mix->mix_head = voice;
+  } else {
+    fprintf(stderr, "SHAPE must be flat, branches, fanin or tail\n");
+    exit(EXIT_FAILURE);
+  }
 }
 
 static void render(int frames) {
+  // Toggle one complete branch without allocating during measurement.
+  if (churn_voice) {
+    Node **head = mix ? &mix->mix_head : &bench_ctx->graph.head;
+    Node *next = mix ? churn_voice->mix_next : churn_voice->next;
+    *head = *head == churn_voice ? next : churn_voice;
+  }
+  if (rebuild) {
+    audio_engine_mark_dirty(bench_ctx);
+  }
+  AudioProfileSample sample;
+  audio_profile_begin(&sample);
   long start = now();
   user_ctx_callback(bench_ctx, tick, frames, bench_ctx->spf);
   long elapsed = now() - start;
+  audio_profile_end(frames, bench_ctx->spf);
   tick += frames;
   if (count < MAX_BLOCKS) {
     times[count] = elapsed;
@@ -68,8 +126,8 @@ static void write_cb(struct SoundIoOutStream *s, int min, int max) {
     if (!n) {
       return;
     }
-    for (int i = 0; i < n; i += BUF_SIZE) {
-      render(n - i < BUF_SIZE ? n - i : BUF_SIZE);
+    for (int i = 0; i < n; i += block_size) {
+      render(n - i < block_size ? n - i : block_size);
     }
     for (int i = 0; i < n; i++) {
       for (int j = 0; j < 2; j++) {
@@ -93,10 +151,30 @@ static int cmp(const void *a, const void *b) {
 }
 
 void run(void) {
+  const char *frames = getenv("FRAMES");
+  if (frames) {
+    char *end;
+    long n = strtol(frames, &end, 10);
+    if (*end || n < 1 || n > BUF_SIZE) {
+      fprintf(stderr, "FRAMES must be 1..%d\n", BUF_SIZE);
+      exit(EXIT_FAILURE);
+    }
+    block_size = n;
+  }
+  const char *mode = getenv("REBUILD");
+  if (mode && !strcmp(mode, "churn")) {
+    churn_voice = mix ? mix->mix_head : bench_ctx->graph.head;
+    if (!churn_voice || !(mix ? churn_voice->mix_next : churn_voice->next)) {
+      fprintf(stderr, "REBUILD=churn requires at least two voices\n");
+      exit(EXIT_FAILURE);
+    }
+  }
+  rebuild = churn_voice || (mode && !strcmp(mode, "1"));
   for (int i = 0; i < WARMUP; i++) {
-    render(BUF_SIZE);
+    render(block_size);
   }
   count = misses = 0;
+  audio_profile_init();
   uint64_t hash = 0;
   const char *live = getenv("LIVE");
   if (live) {
@@ -129,8 +207,8 @@ void run(void) {
     soundio_destroy(io);
   } else {
     for (int i = 0; i < OFFLINE; i++) {
-      render(BUF_SIZE);
-      for (int j = 0; j < BUF_SIZE * LAYOUT; j++) {
+      render(block_size);
+      for (int j = 0; j < block_size * LAYOUT; j++) {
         uint64_t x;
         memcpy(&x, dac + j, sizeof x);
         hash = (hash ^ x) * 1099511628211ULL;
@@ -140,15 +218,20 @@ void run(void) {
   }
   int full = 0;
   for (int i = 0; i < count; i++) {
-    if (sizes[i] == BUF_SIZE) {
+    if (sizes[i] == block_size) {
       times[full++] = times[i];
     }
   }
   assert(full && count < MAX_BLOCKS);
   qsort(times, full, sizeof(long), cmp);
-  printf("ops=%d blocks=%d full=%d median_ns=%ld p999_ns=%ld max_ns=%ld "
-         "misses=%d underflows=%d hash=%lx\n",
-         bench_ctx->render_plan.len, count, full, times[full / 2],
-         times[full * 999 / 1000], times[full - 1], misses, underruns, hash);
+  struct rusage usage;
+  getrusage(RUSAGE_SELF, &usage);
+  long cpu_ns = (usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) * NS_PER_SEC +
+               (usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) * 1000;
+  printf("frames=%d ops=%d blocks=%d full=%d median_ns=%ld p999_ns=%ld max_ns=%ld "
+         "misses=%d underflows=%d cpu_ns=%ld hash=%lx\n",
+         block_size, bench_ctx->render_plan.len, count, full, times[full / 2],
+         times[full * 999 / 1000], times[full - 1], misses, underruns, cpu_ns,
+         hash);
   fflush(stdout);
 }

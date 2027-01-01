@@ -11,6 +11,7 @@ let get_current_sample = extern fn () -> Uint64;
 let ctx_sample_rate = extern fn () -> Int;
 let ceil = extern fn Double -> Double;
 let clip_playback = extern fn () -> Ptr;
+let clip_edit = extern fn String -> String -> Int -> Int -> Bool;
 let clip_composite = extern fn () -> Bool;
 let clip_open = extern fn String -> (Int -> Int -> Int -> ()) -> Bool;
 let clip_directory = extern fn String -> ();
@@ -418,6 +419,47 @@ let write_selection = fn name ->
   if anchor[0] == unset then clip_error "No selection" else write_file name
 ;;
 
+let edit_points = fn name: (String) start: (Int) finish: (Int) points: (List of Int) kept: (List of Int) ->
+  match points with
+  | [] -> list_reverse kept
+  | x::rest -> (
+    let inside = (x >= start) && (x < finish);
+    let next = if name == "trim" then
+        if inside then ((x - start) :: kept) else kept
+      else (if inside then kept else (x :: kept));
+    edit_points name start finish rest next
+  )
+;;
+
+let edit_audio = fn name args ->
+  if clip_recording () then clip_error "Stop recording first" else
+  if anchor[0] == unset && (name == "trim" || name == "silence") then
+    clip_error "No selection"
+  else (
+    let start = if anchor[0] == unset then 0 else first ();
+    let finish = last ();
+    if name != "stats" then (let _ = clip_stop (); ()) else ();
+    if clip_edit name (Str.trim_l args) start finish then
+      if name == "trim" then (
+        let points = edit_points name start finish (breakpoints[0]) [];
+        loaded (finish - start) (file_rate[0]) (file_channels[0]);
+        breakpoints[0] := points;
+        ()
+      ) else (
+        if name == "silence" then (
+          breakpoints[0] := edit_points name start finish (breakpoints[0]) [];
+          ()
+        ) else ();
+        cached[0] := Ptr 0;
+        # Recording undo pops the newest layer, now an edit.
+        recordings[0] := [];
+        pending_ratio[0] := 0.;
+        ()
+      )
+    else ()
+  )
+;;
+
 # Detect devices only for :input, :inputs and input completion.
 let scarlett = 0;
 let dn2 = 1;
@@ -579,6 +621,14 @@ let command_help = fn name ->
   | "cd" -> "[path]   Show or change working directory"
   | "w" -> "path   Write selection or cursor to end (all at EOF)"
   | "'<,'>w" -> "path   Write selection only"
+  | "normalize" -> "Peak-normalize selection or whole buffer"
+  | "gain" -> "dB   Adjust level"
+  | "fadein" -> "10ms   Fade in from silence"
+  | "fadeout" -> "10ms   Fade out to silence"
+  | "trim" -> "Keep only the selection"
+  | "silence" -> "Mute the selection"
+  | "stats" -> "Show duration, peak, RMS and clipped samples"
+  | "reverse" -> "Reverse selection or whole buffer"
   | "inputs" -> "List recording inputs"
   | "input" -> "[source]   Show or select input, e.g. scarlett 1-2 or dn2 3"
   | "monitor" -> "[on|off]   Toggle or set input monitoring"
@@ -1039,6 +1089,14 @@ let _ = register_command "e" open_file;
 let _ = register_command directory_command (fn args -> clip_directory (Str.trim_l args));
 let _ = register_command "w" write_file;
 let _ = register_command "'<,'>w" write_selection;
+let _ = register_command "normalize" (fn args -> edit_audio "normalize" args);
+let _ = register_command "gain" (fn args -> edit_audio "gain" args);
+let _ = register_command "fadein" (fn args -> edit_audio "fadein" args);
+let _ = register_command "fadeout" (fn args -> edit_audio "fadeout" args);
+let _ = register_command "trim" (fn args -> edit_audio "trim" args);
+let _ = register_command "silence" (fn args -> edit_audio "silence" args);
+let _ = register_command "stats" (fn args -> edit_audio "stats" args);
+let _ = register_command "reverse" (fn args -> edit_audio "reverse" args);
 let _ = register_command "inputs" show_inputs;
 let _ = register_command input_command select_input;
 let _ = register_command "monitor" monitor;

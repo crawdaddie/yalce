@@ -45,7 +45,13 @@ typedef struct {
   double value;
   double prev_trig;
   uint64_t initialized;
+  uint64_t rng;
 } RandTrigState;
+
+/* Per-instance RNG state for the stateful `rrand` audio ugen. */
+typedef struct {
+  uint64_t rng;
+} RandRangeState;
 
 typedef struct {
   double phase;
@@ -131,6 +137,12 @@ typedef struct {
   double x1, x2, y1, y2;
 } BiquadState;
 
+typedef struct {
+  double freq, ring, spf;
+  double feedback, radius_sq;
+  double z1, z2;
+} ResonatorState;
+
 typedef struct DecayState {
   double value;
   double prev_trig;
@@ -144,12 +156,14 @@ typedef struct LfNoiseState {
   double value;
   double slope;
   uint64_t initialized;
+  uint64_t rng;
 } LfNoiseState;
 
 typedef struct LfNoise0State {
   TrigState trig;
   double value;
   uint64_t initialized;
+  uint64_t rng;
 } LfNoise0State;
 
 typedef struct KillOnEndState {
@@ -231,6 +245,11 @@ double sf_play_loop_kernel(BufplayState *state, double spf, void *buffer,
                            double loop_duration, double trigger,
                            int32_t output_channel);
 
+double sf_play_loop_xfade_kernel(BufplayState *state, double spf, void *buffer,
+                                 double rate, double start, double loop_start,
+                                 double loop_duration, double crossfade,
+                                 double trigger, int32_t output_channel);
+
 typedef struct GrainOscState {
   int32_t max_grains;
   int32_t active_grains;
@@ -256,6 +275,7 @@ typedef struct PitchShiftState {
   double read_slope[4];
   double ramp[4];
   double ramp_slope[4];
+  uint64_t rng;
   double storage[];
 } PitchShiftState;
 
@@ -281,6 +301,7 @@ typedef struct ArrayChooseState {
   int initialized;
   double value;
   double prev_trig;
+  uint64_t rng;
 } ArrayChooseState;
 
 typedef struct ArraySeqState {

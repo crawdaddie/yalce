@@ -7,14 +7,31 @@
 # ]
 # ///
 #
+import math
+from pathlib import Path
 import sys
 
-import matplotlib.pyplot as plt
-import numpy as np
-from matplotlib.widgets import Slider
+SAW_TABLE = Path(__file__).resolve().parents[1] / "libs/audio_jit/saw_table.csv"
+SAW_SIZE = 2048  # Matches SAW_TABSIZE in osc_kernels.c.
+
+
+def generate_saw():
+    # Mirror the Fourier sum for zero DC and normalize the Gibbs peaks.
+    half = SAW_SIZE // 2
+    samples = [0.0] * SAW_SIZE
+    for i in range(1, half):
+        phase = math.tau * i / SAW_SIZE
+        samples[i] = -math.fsum(math.sin(phase * n) / n for n in range(1, half))
+        samples[-i] = -samples[i]
+
+    peak = max(samples)
+    SAW_TABLE.write_text("".join(f"{x / peak:.16f},\n" for x in samples))
 
 
 def plot(argv):
+    import matplotlib.pyplot as plt
+    import numpy as np
+
     with open(argv[0], "r") as f:
         cleaned_data = [float(line.strip().rstrip(",")) for line in f]
     data = np.array(cleaned_data)
@@ -26,7 +43,11 @@ def plot(argv):
 
 
 def saw_sum():
-    with open("libs/engine/assets/saw_table.csv", "r") as f:
+    import matplotlib.pyplot as plt
+    import numpy as np
+    from matplotlib.widgets import Slider
+
+    with SAW_TABLE.open() as f:
         cleaned_data = [float(line.strip().rstrip(",")) for line in f]
     saw_data = np.array(cleaned_data)
 
@@ -81,6 +102,8 @@ def create_square_wave(saw_data, duty_cycle=0.5):
     Returns:
         NumPy array containing the square wave
     """
+    import numpy as np
+
     flipped_saw = -saw_data.copy()
 
     offset_samples = int(len(saw_data) * duty_cycle)
@@ -93,9 +116,11 @@ def create_square_wave(saw_data, duty_cycle=0.5):
 
 
 if __name__ == "__main__":
-    if sys.argv[1] == "plot":
+    if sys.argv[1:] == ["generate_saw"]:
+        generate_saw()
+    elif sys.argv[1:2] == ["plot"] and len(sys.argv) == 3:
         plot(sys.argv[2:])
-    elif sys.argv[1] == "sum_saws":
+    elif sys.argv[1:] == ["sum_saws"]:
         saw_sum()
     else:
-        print("Usage: python script.py <wavetable_file.csv>")
+        sys.exit("Usage: wavetable.py generate_saw | plot FILE | sum_saws")

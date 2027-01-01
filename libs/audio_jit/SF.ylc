@@ -98,3 +98,15 @@ let sf_play_loop2 = extern fn BufferRef -> Double -> Double -> Double -> Double 
 let play_loop2 = @Audio fn buffer rate start loop_start loop_duration trigger ->
   sf_play_loop2 buffer rate start loop_start loop_duration trigger
 ;;
+
+# Linear overlap in source seconds, capped at half the loop.
+# Each repeat lasts loop_duration minus the overlap at rate 1.
+let sf_play_loop_xfade = extern fn BufferRef -> Double -> Double -> Double -> Double -> Double -> Double -> Double;
+let play_loop_xfade = @Audio fn buffer rate start loop_start loop_duration crossfade trigger ->
+  sf_play_loop_xfade buffer rate start loop_start loop_duration crossfade trigger
+;;
+
+let sf_play_loop_xfade2 = extern fn BufferRef -> Double -> Double -> Double -> Double -> Double -> Double -> Double;
+let play_loop_xfade2 = @Audio fn buffer rate start loop_start loop_duration crossfade trigger ->
+  sf_play_loop_xfade2 buffer rate start loop_start loop_duration crossfade trigger
+;;

@@ -1,0 +1,11 @@
+import std/Math;
+
+let midi_freq = fn n -> 440. * (Math.pow 2. ((n - 69.) / 12.));;
+let midicps = midi_freq;
+
+let note_freq = fn n: (Int) -> midicps n;;
+
+let test = module () ->
+  let test_int_to_double = (69 |> midicps) == 440.;
+  let test_int_param = note_freq 57 == 220.;
+;

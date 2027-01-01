@@ -553,7 +553,7 @@ extern int yylex (void);
 #undef yyIN_HEADER
 #endif /* yyHEADER_H */
 
-#line 290 "lang/lex.l"
+#line 297 "lang/lex.l"
 
 
 #line 560 "lang/lex.yy.h"

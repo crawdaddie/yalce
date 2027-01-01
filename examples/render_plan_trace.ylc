@@ -1,0 +1,42 @@
+open libs/audio_jit/DSP;
+
+let dry = @Audio fn input -> input * 0.1;;
+let filtered = @Audio fn input -> Filter.lpf 450. 0.7 input * 0.1;;
+
+let probe = @Audio fn freq duration ->
+  let gate = rect duration (trig 0);
+  let amp = adsr 0.01 0.05 0.5 0.05 gate |> kill_on_end;
+  sin_osc freq * amp
+;;
+
+let voice = fn freq duration -> probe freq duration;;
+
+let demo = fn () ->
+  let left = dry 0. |> play_node;
+  let right = filtered 0. |> play_node;
+  yield 0.25;
+
+  print "render-plan demo: seed both buses\n";
+  voice 180. 0.5 ~> left;
+  voice 260. 1.5 ~> right;
+  yield 0.25;
+
+  print "render-plan demo: add overlapping voices\n";
+  voice 220. 0.4 ~> left;
+  voice 300. 0.4 ~> left;
+  voice 360. 0.4 ~> right;
+  yield 0.75;
+
+  # A new voice rebuilds the plan and prunes the expired mix inputs.
+  print "render-plan demo: rebuild after short voices expire\n";
+  voice 200. 0.3 ~> left;
+  yield 0.75;
+
+  print "render-plan demo: rebuild after the long voice expires\n";
+  voice 280. 0.3 ~> right;
+  yield 0.5;
+  audio_profile_report ();
+  print "render-plan demo: done\n"
+;;
+
+demo () |> play_pattern 0.;

@@ -95,10 +95,19 @@ $(BUILD_DIR)/%.o: %.c $(LOCAL_HEADERS) $(ENGINE_HEADERS) $(LANG_HEADERS) $(ENGIN
 $(BUILD_DIR)/%.o: %.cpp $(LOCAL_HEADERS) $(ENGINE_HEADERS) $(LANG_HEADERS) $(ENGINE_LIB) | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
+$(KERNEL_BITCODE): saw_table.csv
+
 $(BUILD_DIR)/%.bc: %.c $(LOCAL_HEADERS) $(ENGINE_HEADERS) | $(BUILD_DIR)
 	$(CLANG) $(BITCODE_CFLAGS) -O3 -emit-llvm -c $< -o $@
 
 clean:
-	rm -rf $(BUILD_DIR) $(DYNAMIC_LIB)
+	rm -rf $(BUILD_DIR) $(DYNAMIC_LIB) libvst3_editor.so
 
 .PHONY: all clean
+
+VST3_HEADERS = build/vst3/pluginterfaces
+$(VST3_HEADERS)/gui/iplugview.h:
+	git clone --depth 1 --branch v3.8.1_build_84 https://github.com/steinbergmedia/vst3_pluginterfaces.git $(VST3_HEADERS)
+
+libvst3_editor.so: vst3_editor.cpp vst3_events.h $(VST3_HEADERS)/gui/iplugview.h $(ENGINE_LIB) ../engine/node.h ../engine/audio_loop.h
+	$(CXX) -std=c++17 -Wall -fPIC -shared -Ibuild/vst3 $< -L../engine/build -Wl,-rpath,'$$ORIGIN/../engine/build' -lyalce_synth -lSDL3 -lX11 -ldl -o $@

@@ -128,6 +128,11 @@ MirValueId mir_from_value(MirBuilder *builder, Ast *origin, MirValueId value,
     return value;
   }
 
+  // Built-in From Int uses a primitive cast instead of a module method.
+  if (source->kind == T_INT && target->kind == T_NUM) {
+    return mir_primitive_cast(builder, source, target, origin, value);
+  }
+
   TypeEnv *method = from_method(instance, source);
   if (!method) {
     return value;

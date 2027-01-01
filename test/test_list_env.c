@@ -31,6 +31,13 @@ static void check_resume(void) {
 }
 
 int main(void) {
+  ListEnvNode end = {{1., 1., 0.}, NULL};
+  ListEnvNode start = {{0., 0., 1.}, &end};
+  ListEnvState state = {0};
+  ylc_audio_list_env_kernel(&state, 0.5, &start, 1., 1.);
+  double mid = ylc_audio_list_env_kernel(&state, 0.5, &start, 1., 0.);
+  assert(fabs(mid - audio_jit_curve_interp(0.5, 0., 1., 1.)) < 1e-12);
+
   check_snapshot();
   check_resume();
   puts("list_env: passed");

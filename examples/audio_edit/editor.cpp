@@ -20,6 +20,7 @@
 #include <sndfile.h>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <unistd.h>
 #include <vector>
 
@@ -511,7 +512,10 @@ extern "C" void clip_record(_String prefix, int rate, int start) {
   }
 }
 
-static bool render_wav(std::string &name, int start, int end, WavName naming) {
+enum class Edit { Copy, Gain, FadeIn, FadeOut, Silence, Reverse, Trim, Normalize, Stats };
+
+static bool render_wav(std::string &name, int start, int end, WavName naming,
+                       Edit edit = Edit::Copy, double gain = 1.0, int fade = 0) {
   if (start < 0 || start >= end || end > info.frames) {
     status = "Empty range";
     return false;
@@ -520,17 +524,47 @@ static bool render_wav(std::string &name, int start, int end, WavName naming) {
   if (!dest) {
     return false;
   }
-  while (start < end) {
-    int count = std::min(block, end - start);
-    if (!read_frames(start, count) ||
-        sf_writef_float(dest, buffer, count) != count) {
+  int length = end - start;
+  int channels = info.channels;
+  int written = 0;
+  while (written < length) {
+    int count = std::min(block, length - written);
+    int source = edit == Edit::Reverse ? end - written - count : start + written;
+    if (!read_frames(source, count)) {
       break;
     }
-    start += count;
+    if (edit == Edit::Reverse) {
+      // Reverse frames while keeping their channels together.
+      for (int i = 0; i < count / 2; ++i) {
+        std::swap_ranges(buffer + i * channels, buffer + (i + 1) * channels,
+                         buffer + (count - i - 1) * channels);
+      }
+    }
+    if (edit == Edit::Silence) {
+      std::fill_n(buffer, count * channels, 0.f);
+    }
+    if (edit == Edit::Gain || fade) {
+      for (int i = 0; i < count; ++i) {
+        int frame = written + i;
+        int edge = edit == Edit::FadeOut ? length - frame - 1 : frame;
+        double scale = fade ? std::min(1.0, double(edge) / std::max(1, fade - 1)) : gain;
+        for (int ch = 0; ch < channels; ++ch) {
+          buffer[i * channels + ch] *= scale;
+        }
+      }
+      if (!std::all_of(buffer, buffer + count * channels,
+                       [](float sample) { return std::isfinite(sample); })) {
+        break;
+      }
+    }
+    if (sf_writef_float(dest, buffer, count) != count) {
+      break;
+    }
+    written += count;
   }
-  if (sf_close(dest) || start != end) {
+  if (sf_close(dest) || written != length) {
     unlink(name.c_str());
-    error("Export failed");
+    error("Could not render audio");
     return false;
   }
   return true;
@@ -541,7 +575,129 @@ extern "C" _String clip_export(_String dest_path, int start, int end) {
   return copy_string(render_wav(name, start, end, WavName::Exact) ? name : "");
 }
 
-extern "C" bool clip_composite() { return timeline.layers.size() > 1; }
+static double measure(int start, int end, Edit edit) {
+  double peak = 0, squares = 0;
+  int64_t clipped = 0;
+  for (int frame = start; frame < end;) {
+    int count = std::min(block, end - frame);
+    if (!read_frames(frame, count)) {
+      return -1;
+    }
+    for (int i = 0; i < count * info.channels; ++i) {
+      double sample = buffer[i];
+      if (!std::isfinite(sample)) {
+        error("Range contains non-finite audio");
+        return -1;
+      }
+      peak = std::max(peak, std::abs(sample));
+      if (edit == Edit::Stats) {
+        squares += sample * sample;
+        clipped += std::abs(sample) >= 1.0;
+      }
+    }
+    frame += count;
+  }
+  if (edit == Edit::Stats) {
+    double frames = end - start;
+    std::ostringstream report;
+    report << std::fixed << std::setprecision(3) << frames / info.samplerate
+           << " s | Peak " << peak << " | RMS " << std::sqrt(squares / (frames * info.channels))
+           << " | Clipped samples " << clipped;
+    status = report.str();
+    puts(status.c_str());
+  }
+  return peak;
+}
+
+extern "C" bool clip_edit(_String command, _String args, int start, int end) {
+  static constexpr std::pair<std::string_view, Edit> commands[] = {
+    {"normalize", Edit::Normalize}, {"gain", Edit::Gain}, {"fadein", Edit::FadeIn},
+    {"fadeout", Edit::FadeOut}, {"silence", Edit::Silence}, {"reverse", Edit::Reverse},
+    {"trim", Edit::Trim}, {"stats", Edit::Stats},
+  };
+  std::string_view name(command.chars, command.size);
+  auto entry = std::find_if(std::begin(commands), std::end(commands),
+                            [name](auto item) { return item.first == name; });
+  if (entry == std::end(commands)) {
+    return false;
+  }
+  Edit edit = entry->second;
+  if (start < 0 || start >= end || end > info.frames) {
+    error("Empty range");
+    return false;
+  }
+
+  double gain = 1.0;
+  int fade = 0;
+  bool fading = edit == Edit::FadeIn || edit == Edit::FadeOut;
+  if (edit == Edit::Gain || fading) {
+    std::string text(args.chars, args.size);
+    char *tail;
+    double value = std::strtod(text.c_str(), &tail);
+    if (tail == text.c_str() || !std::isfinite(value) ||
+        (fading ? value <= 0 || std::string_view(tail) != "ms" : *tail != '\0')) {
+      error(fading ? "Use a positive duration such as 10ms" : "Use :gain dB");
+      return false;
+    }
+    if (fading) {
+      constexpr double ms_per_second = 1000;
+      fade = int(std::clamp(std::round(value / ms_per_second * info.samplerate),
+                            1.0, double(end - start)));
+    } else {
+      constexpr double amplitude_db = 20;
+      gain = std::pow(10.0, value / amplitude_db);
+      if (!std::isfinite(gain) || gain == 0) {
+        error("Gain out of range");
+        return false;
+      }
+    }
+  } else if (args.size) {
+    error("Unexpected arguments");
+    return false;
+  }
+
+  if (edit == Edit::Normalize || edit == Edit::Stats) {
+    double peak = measure(start, end, edit);
+    if (edit == Edit::Stats || peak < 0) {
+      return false;
+    }
+    if (peak == 0 || peak == 1) {
+      status = peak == 0 ? "Range is silent" : "Already normalized";
+      return false;
+    }
+    edit = Edit::Gain;
+    gain = 1.0 / peak;
+  }
+
+  std::error_code ec;
+  auto dir = std::filesystem::temp_directory_path(ec);
+  if (ec) {
+    error(ec.message());
+    return false;
+  }
+  auto temp = (dir / "edit").string();
+  if (!render_wav(temp, start, end, WavName::Generated, edit, gain, fade)) {
+    return false;
+  }
+  SF_INFO spec{};
+  AudioFile file(sf_open(temp.c_str(), SFM_READ, &spec), sf_close);
+  unlink(temp.c_str());
+  if (!file || spec.frames != end - start) {
+    error("Cannot reopen edited audio");
+    return false;
+  }
+  if (edit == Edit::Trim) {
+    timeline = {};
+    path.clear();
+    start = 0;
+  }
+  timeline.add(std::move(file), spec, start);
+  invalidate(start);
+  status = std::string(name) + " complete";
+  return true;
+}
+
+extern "C" bool clip_composite() { return path.empty() || timeline.layers.size() > 1; }
 
 extern "C" void *clip_playback() {
   // The engine loads a file once and owns the decoded buffer after this call.

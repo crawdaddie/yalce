@@ -1,0 +1,9 @@
+let _ = dlopen "./librave.so";
+let ylc_rave_load = extern fn Ptr -> Int -> Double;
+let ctx_sample_rate = extern fn () -> Int;
+let load = fn path -> ylc_rave_load (cstr path) (ctx_sample_rate ());;
+
+let rave_stream = extern fn Double -> Double -> Double -> Double -> Double -> Double -> Double -> Double;
+let fx = @Audio fn model chaos dimension scale offset input ->
+  rave_stream model chaos dimension scale offset input (~[0., 1.])
+;;

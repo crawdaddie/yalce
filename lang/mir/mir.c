@@ -4550,6 +4550,8 @@ static bool mir_call_push_application_args(MirBuilder *builder, MirInstr *call,
   }
 
   Type *param = function_type;
+  Type *expected =
+      param && !is_closure(param) ? call->data.call.callee_type : NULL;
   for (size_t i = 0; i < ast->data.AST_APPLICATION.len; i++) {
     Ast *arg_ast = ast->data.AST_APPLICATION.args + i;
     MirValueId arg = mir_expr(builder, arg_ast, ctx);
@@ -4558,10 +4560,18 @@ static bool mir_call_push_application_args(MirBuilder *builder, MirInstr *call,
     }
 
     if (param && param->kind == T_FN) {
+      MirValueId original = arg;
       arg = mir_from_value(builder, arg_ast, arg, arg_ast->type,
                            param->data.T_FN.from);
       if (arg == MIR_NO_VALUE) {
         return false;
+      }
+      // Specialize direct calls on the converted operand.
+      if (expected && expected->kind == T_FN) {
+        if (arg != original) {
+          expected->data.T_FN.from = param->data.T_FN.from;
+        }
+        expected = expected->data.T_FN.to;
       }
       param = param->data.T_FN.to;
     }
@@ -4746,7 +4756,7 @@ static MirFunction *mir_materialize_builtin_function(MirProgram *program,
   if (builtin->function != MIR_NO_FUNCTION) {
     MirFunction *existing =
         mir_program_get_function(program, builtin->function);
-    if (existing) {
+    if (existing && existing->id >= program->imported_functions) {
       return existing;
     }
     builtin->function = MIR_NO_FUNCTION;
@@ -4757,10 +4767,13 @@ static MirFunction *mir_materialize_builtin_function(MirProgram *program,
     return NULL;
   }
 
-  MirFunction *existing = mir_program_find_function_by_name(program, name);
-  if (existing) {
-    builtin->function = existing->id;
-    return existing;
+  // Imported builtin wrappers are private to their native object.
+  for (size_t i = program->imported_functions; i < program->functions.len; i++) {
+    MirFunction *existing = program->functions.items[i];
+    if (CHARS_EQ(existing->name, name)) {
+      builtin->function = existing->id;
+      return existing;
+    }
   }
 
   MirFunction *fn =

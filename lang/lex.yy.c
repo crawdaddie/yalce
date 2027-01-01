@@ -1488,6 +1488,13 @@ YY_RULE_SETUP
 
 #line 98 "lang/lex.l"
 {
+                          if (strcmp(yytext, "__DIR__") == 0) {
+                            const char *dir = pctx.import_current_dir;
+                            yylval.vstr.chars = strdup(dir ? dir : ".");
+                            yylval.vstr.length = strlen(yylval.vstr.chars);
+                            yylval.vstr.hash = hash_string(yylval.vstr.chars, yylval.vstr.length);
+                            return TOK_STRING;
+                          }
 
                           int len = yyleng;
                           yylval.vident.chars = strdup(yytext); 
@@ -1495,12 +1502,12 @@ YY_RULE_SETUP
                           yylval.vident.hash = hash_string(yylval.vident.chars, len);
                           return IDENTIFIER;
                         }
-#line 1499 "lang/lex.yy.c"
+#line 1506 "lang/lex.yy.c"
 	YY_BREAK
 	case 34:
 YY_RULE_SETUP
 
-#line 108 "lang/lex.l"
+#line 115 "lang/lex.l"
 {
                           int len = yyleng;
                           yylval.vident.chars = strdup(yytext); 
@@ -1508,12 +1515,12 @@ YY_RULE_SETUP
                           yylval.vident.hash = hash_string(yylval.vident.chars, len);
                           return PATH_IDENTIFIER;
                         }
-#line 1512 "lang/lex.yy.c"
+#line 1519 "lang/lex.yy.c"
 	YY_BREAK
 	case 35:
 YY_RULE_SETUP
 
-#line 116 "lang/lex.l"
+#line 123 "lang/lex.l"
 {
 
                           int len = yyleng;
@@ -1524,33 +1531,33 @@ YY_RULE_SETUP
                           yylval.vident.hash = hash_string(yylval.vident.chars, len);
                           return IDENTIFIER_LIST;
                         }
-#line 1528 "lang/lex.yy.c"
+#line 1535 "lang/lex.yy.c"
 	YY_BREAK
 	case 36:
 YY_RULE_SETUP
 
-#line 127 "lang/lex.l"
+#line 134 "lang/lex.l"
 return *yytext;
-#line 1535 "lang/lex.yy.c"
+#line 1542 "lang/lex.yy.c"
 	YY_BREAK
 	case 37:
 YY_RULE_SETUP
 
-#line 130 "lang/lex.l"
+#line 137 "lang/lex.l"
 { BEGIN(FSTRING); return FSTRING_START; }
-#line 1542 "lang/lex.yy.c"
+#line 1549 "lang/lex.yy.c"
 	YY_BREAK
 	case 38:
 YY_RULE_SETUP
 
-#line 131 "lang/lex.l"
+#line 138 "lang/lex.l"
 { BEGIN(INITIAL); return FSTRING_END; }
-#line 1549 "lang/lex.yy.c"
+#line 1556 "lang/lex.yy.c"
 	YY_BREAK
 	case 39:
 YY_RULE_SETUP
 
-#line 132 "lang/lex.l"
+#line 139 "lang/lex.l"
 { 
                           // Escaped opening brace - treat as literal text
                           yylval.vstr.chars = strdup("{");
@@ -1558,12 +1565,12 @@ YY_RULE_SETUP
                           yylval.vstr.hash = hash_string("{", 1);
                           return FSTRING_TEXT;
                         }
-#line 1562 "lang/lex.yy.c"
+#line 1569 "lang/lex.yy.c"
 	YY_BREAK
 	case 40:
 YY_RULE_SETUP
 
-#line 139 "lang/lex.l"
+#line 146 "lang/lex.l"
 { 
                           // Escaped closing brace - treat as literal text
                           yylval.vstr.chars = strdup("}");
@@ -1571,20 +1578,20 @@ YY_RULE_SETUP
                           yylval.vstr.hash = hash_string("}", 1);
                           return FSTRING_TEXT;
                         }
-#line 1575 "lang/lex.yy.c"
+#line 1582 "lang/lex.yy.c"
 	YY_BREAK
 	case 41:
 YY_RULE_SETUP
 
-#line 146 "lang/lex.l"
+#line 153 "lang/lex.l"
 { BEGIN(INITIAL); return FSTRING_INTERP_START; }
-#line 1582 "lang/lex.yy.c"
+#line 1589 "lang/lex.yy.c"
 	YY_BREAK
 	case 42:
 /* rule 42 can match eol */
 YY_RULE_SETUP
 
-#line 147 "lang/lex.l"
+#line 154 "lang/lex.l"
 { 
                           int len = yyleng;
                           char *raw_str = strndup(yytext, len);
@@ -1595,13 +1602,13 @@ YY_RULE_SETUP
                           yylval.vstr.hash = hash_string(processed_str, yylval.vstr.length);
                           return FSTRING_TEXT;
                         }
-#line 1599 "lang/lex.yy.c"
+#line 1606 "lang/lex.yy.c"
 	YY_BREAK
 	case 43:
 /* rule 43 can match eol */
 YY_RULE_SETUP
 
-#line 157 "lang/lex.l"
+#line 164 "lang/lex.l"
 {
                           // Handle other escape sequences in f-strings
                           int len = yyleng;
@@ -1613,34 +1620,34 @@ YY_RULE_SETUP
                           yylval.vstr.hash = hash_string(processed_str, yylval.vstr.length);
                           return FSTRING_TEXT;
                         }
-#line 1617 "lang/lex.yy.c"
+#line 1624 "lang/lex.yy.c"
 	YY_BREAK
 	case 44:
 YY_RULE_SETUP
 
-#line 170 "lang/lex.l"
+#line 177 "lang/lex.l"
 { BEGIN(TRIPLE_FSTRING); return FSTRING_START; }
-#line 1624 "lang/lex.yy.c"
+#line 1631 "lang/lex.yy.c"
 	YY_BREAK
 	case 45:
 YY_RULE_SETUP
 
-#line 171 "lang/lex.l"
+#line 178 "lang/lex.l"
 { BEGIN(INITIAL); return FSTRING_END; }
-#line 1631 "lang/lex.yy.c"
+#line 1638 "lang/lex.yy.c"
 	YY_BREAK
 	case 46:
 YY_RULE_SETUP
 
-#line 172 "lang/lex.l"
+#line 179 "lang/lex.l"
 { BEGIN(INITIAL); return FSTRING_INTERP_START; }
-#line 1638 "lang/lex.yy.c"
+#line 1645 "lang/lex.yy.c"
 	YY_BREAK
 	case 47:
 /* rule 47 can match eol */
 YY_RULE_SETUP
 
-#line 173 "lang/lex.l"
+#line 180 "lang/lex.l"
 { 
                           int len = yyleng;
                           char *raw_str = strndup(yytext, len);
@@ -1660,12 +1667,12 @@ YY_RULE_SETUP
                           yylval.vstr.hash = hash_string(processed_str, yylval.vstr.length);
                           return FSTRING_TEXT;
                         }
-#line 1664 "lang/lex.yy.c"
+#line 1671 "lang/lex.yy.c"
 	YY_BREAK
 	case 48:
 YY_RULE_SETUP
 
-#line 192 "lang/lex.l"
+#line 199 "lang/lex.l"
 { 
                           if (YYSTATE == FSTRING) {
                             return FSTRING_INTERP_END;
@@ -1674,12 +1681,12 @@ YY_RULE_SETUP
                             return FSTRING_INTERP_END;
                           }
                         }
-#line 1678 "lang/lex.yy.c"
+#line 1685 "lang/lex.yy.c"
 	YY_BREAK
 	case 49:
 YY_RULE_SETUP
 
-#line 201 "lang/lex.l"
+#line 208 "lang/lex.l"
 {
                           int len = yyleng - 2;
                           char *raw_str = strndup(yytext + 1, len); // remove surrounding " chars
@@ -1690,230 +1697,230 @@ YY_RULE_SETUP
                           yylval.vstr.hash = hash_string(processed_str, yylval.vstr.length);
                           return TOK_STRING;
                         }
-#line 1694 "lang/lex.yy.c"
+#line 1701 "lang/lex.yy.c"
 	YY_BREAK
 	case 50:
 YY_RULE_SETUP
 
-#line 213 "lang/lex.l"
+#line 220 "lang/lex.l"
 {
                           yylval.vfloat = strtof(yytext, NULL);
                           return FLOAT;
                         }
-#line 1704 "lang/lex.yy.c"
+#line 1711 "lang/lex.yy.c"
 	YY_BREAK
 	case 51:
 YY_RULE_SETUP
 
-#line 218 "lang/lex.l"
+#line 225 "lang/lex.l"
 {
                           char *clean = strip_numeric_separators(yytext);
                           yylval.vint64 = strtoull(clean, NULL, 10);
                           free(clean);
                           return UINT64;
                         }
-#line 1716 "lang/lex.yy.c"
+#line 1723 "lang/lex.yy.c"
 	YY_BREAK
 	case 52:
 YY_RULE_SETUP
 
-#line 224 "lang/lex.l"
+#line 231 "lang/lex.l"
 { 
                           char *clean = strip_numeric_separators(yytext);
                           yylval.vint = (int)strtol(clean, NULL, 10);
                           free(clean);
                           return INTEGER;
                         }
-#line 1728 "lang/lex.yy.c"
+#line 1735 "lang/lex.yy.c"
 	YY_BREAK
 	case 53:
 YY_RULE_SETUP
 
-#line 231 "lang/lex.l"
+#line 238 "lang/lex.l"
 { 
                           // hexadecimal int
                           yylval.vint = (int)strtol(yytext, NULL, 16);
                           return TOK_CHAR;
                         }
-#line 1739 "lang/lex.yy.c"
+#line 1746 "lang/lex.yy.c"
 	YY_BREAK
 	case 54:
 YY_RULE_SETUP
 
-#line 237 "lang/lex.l"
+#line 244 "lang/lex.l"
 {
                         yylval.vdouble = atof(yytext);
                         return DOUBLE;
                         }
-#line 1749 "lang/lex.yy.c"
+#line 1756 "lang/lex.yy.c"
 	YY_BREAK
 	case 55:
 YY_RULE_SETUP
 
-#line 242 "lang/lex.l"
+#line 249 "lang/lex.l"
 return PIPE;
-#line 1756 "lang/lex.yy.c"
+#line 1763 "lang/lex.yy.c"
 	YY_BREAK
 	case 56:
 YY_RULE_SETUP
 
-#line 243 "lang/lex.l"
+#line 250 "lang/lex.l"
 return DOUBLE_AT;
-#line 1763 "lang/lex.yy.c"
+#line 1770 "lang/lex.yy.c"
 	YY_BREAK
 	case 57:
 YY_RULE_SETUP
 
-#line 244 "lang/lex.l"
+#line 251 "lang/lex.l"
 return AT;
-#line 1770 "lang/lex.yy.c"
+#line 1777 "lang/lex.yy.c"
 	YY_BREAK
 	case 58:
 YY_RULE_SETUP
 
-#line 246 "lang/lex.l"
+#line 253 "lang/lex.l"
 {
                           /*printf("operator '%s'", yytext);*/
                           return *yytext;
                         }
-#line 1780 "lang/lex.yy.c"
+#line 1787 "lang/lex.yy.c"
 	YY_BREAK
 	case 59:
 YY_RULE_SETUP
 
-#line 251 "lang/lex.l"
+#line 258 "lang/lex.l"
 return MODULO;
-#line 1787 "lang/lex.yy.c"
+#line 1794 "lang/lex.yy.c"
 	YY_BREAK
 	case 60:
 YY_RULE_SETUP
 
-#line 252 "lang/lex.l"
+#line 259 "lang/lex.l"
 return GE;
-#line 1794 "lang/lex.yy.c"
+#line 1801 "lang/lex.yy.c"
 	YY_BREAK
 	case 61:
 YY_RULE_SETUP
 
-#line 253 "lang/lex.l"
+#line 260 "lang/lex.l"
 return LE;
-#line 1801 "lang/lex.yy.c"
+#line 1808 "lang/lex.yy.c"
 	YY_BREAK
 	case 62:
 YY_RULE_SETUP
 
-#line 254 "lang/lex.l"
+#line 261 "lang/lex.l"
 return EQ;
-#line 1808 "lang/lex.yy.c"
+#line 1815 "lang/lex.yy.c"
 	YY_BREAK
 	case 63:
 YY_RULE_SETUP
 
-#line 255 "lang/lex.l"
+#line 262 "lang/lex.l"
 return NE;
-#line 1815 "lang/lex.yy.c"
+#line 1822 "lang/lex.yy.c"
 	YY_BREAK
 	case 64:
 YY_RULE_SETUP
 
-#line 256 "lang/lex.l"
+#line 263 "lang/lex.l"
 return BANG;
-#line 1822 "lang/lex.yy.c"
+#line 1829 "lang/lex.yy.c"
 	YY_BREAK
 	case 65:
 YY_RULE_SETUP
 
-#line 257 "lang/lex.l"
+#line 264 "lang/lex.l"
 return DOUBLE_COLON;
-#line 1829 "lang/lex.yy.c"
+#line 1836 "lang/lex.yy.c"
 	YY_BREAK
 	case 66:
 YY_RULE_SETUP
 
-#line 258 "lang/lex.l"
+#line 265 "lang/lex.l"
 return *yytext;
-#line 1836 "lang/lex.yy.c"
+#line 1843 "lang/lex.yy.c"
 	YY_BREAK
 	case 67:
 YY_RULE_SETUP
 
-#line 259 "lang/lex.l"
+#line 266 "lang/lex.l"
 return ARROW;
-#line 1843 "lang/lex.yy.c"
+#line 1850 "lang/lex.yy.c"
 	YY_BREAK
 	case 68:
 YY_RULE_SETUP
 
-#line 260 "lang/lex.l"
+#line 267 "lang/lex.l"
 return *yytext;
-#line 1850 "lang/lex.yy.c"
+#line 1857 "lang/lex.yy.c"
 	YY_BREAK
 	case 69:
 YY_RULE_SETUP
 
-#line 261 "lang/lex.l"
+#line 268 "lang/lex.l"
 ;       /* ignore comments starting with # */
-#line 1857 "lang/lex.yy.c"
+#line 1864 "lang/lex.yy.c"
 	YY_BREAK
 	case 70:
 YY_RULE_SETUP
 
-#line 264 "lang/lex.l"
+#line 271 "lang/lex.l"
 ;       /* ignore whitespace */
-#line 1864 "lang/lex.yy.c"
+#line 1871 "lang/lex.yy.c"
 	YY_BREAK
 	case 71:
 /* rule 71 can match eol */
 YY_RULE_SETUP
 
-#line 265 "lang/lex.l"
+#line 272 "lang/lex.l"
 { yycolumn = 1; }      
-#line 1872 "lang/lex.yy.c"
+#line 1879 "lang/lex.yy.c"
 	YY_BREAK
 	case 72:
 YY_RULE_SETUP
 
-#line 267 "lang/lex.l"
+#line 274 "lang/lex.l"
 { yylval.vchar = '\n'; return TOK_CHAR; }
-#line 1879 "lang/lex.yy.c"
+#line 1886 "lang/lex.yy.c"
 	YY_BREAK
 	case 73:
 YY_RULE_SETUP
 
-#line 268 "lang/lex.l"
+#line 275 "lang/lex.l"
 { yylval.vchar = '\t'; return TOK_CHAR; }
-#line 1886 "lang/lex.yy.c"
+#line 1893 "lang/lex.yy.c"
 	YY_BREAK
 	case 74:
 YY_RULE_SETUP
 
-#line 269 "lang/lex.l"
+#line 276 "lang/lex.l"
 { yylval.vchar = '\''; return TOK_CHAR; }
-#line 1893 "lang/lex.yy.c"
+#line 1900 "lang/lex.yy.c"
 	YY_BREAK
 	case 75:
 YY_RULE_SETUP
 
-#line 270 "lang/lex.l"
+#line 277 "lang/lex.l"
 { yylval.vchar = '\0'; return TOK_CHAR; }
-#line 1900 "lang/lex.yy.c"
+#line 1907 "lang/lex.yy.c"
 	YY_BREAK
 	case 76:
 YY_RULE_SETUP
 
-#line 272 "lang/lex.l"
+#line 279 "lang/lex.l"
 { 
                     /* Matched a character literal */
                     /* You might want to return a token here, e.g., return CHAR_LITERAL; */
                     yylval.vchar = *(yytext + 1);
                     return TOK_CHAR;
                 }
-#line 1912 "lang/lex.yy.c"
+#line 1919 "lang/lex.yy.c"
 	YY_BREAK
 	case 77:
 YY_RULE_SETUP
 
-#line 279 "lang/lex.l"
+#line 286 "lang/lex.l"
 {
                     // special identifiers for declaring binops
                     int len = yyleng;
@@ -1922,14 +1929,14 @@ YY_RULE_SETUP
                     yylval.vident.hash = hash_string(yylval.vident.chars, len);
                     return IDENTIFIER;
                 }
-#line 1926 "lang/lex.yy.c"
+#line 1933 "lang/lex.yy.c"
 	YY_BREAK
 	case 78:
 YY_RULE_SETUP
 
-#line 289 "lang/lex.l"
+#line 296 "lang/lex.l"
 { char err[64]; snprintf(err, sizeof(err), "Unknown character: %s", yytext); yyerror(err); }
-#line 1933 "lang/lex.yy.c"
+#line 1940 "lang/lex.yy.c"
 	YY_BREAK
 	case 79:
 /* rule 79 can match eol */
@@ -1937,7 +1944,7 @@ YY_RULE_SETUP
 
 ECHO;
 	YY_BREAK
-#line 1941 "lang/lex.yy.c"
+#line 1948 "lang/lex.yy.c"
 	case YY_STATE_EOF(INITIAL):
 
 	;
@@ -3082,7 +3089,7 @@ void yyfree (void * ptr ) {
 			free( (char *) ptr );	/* see yyrealloc() for (char *) cast */
 }
 
-#line 290 "lang/lex.l"
+#line 297 "lang/lex.l"
 
 void lexer_reset(void) {
     BEGIN(INITIAL);

@@ -603,4 +603,21 @@ for request in messages[2:]:
         "start": {"line": target, "character": len("type ")},
         "end": {"line": target, "character": len("type DynamicRef")}}}], (request, result)
 
+# Jump to the constructor itself within the union.
+lines = source.splitlines()
+target = next(i for i, line in enumerate(lines) if "| PStep of" in line)
+column = lines[target].index("PStep")
+requests = messages[:2]
+for use in ("| PStep steps ->", "PStep (cor_zip"):
+    line = next(i for i, text in enumerate(lines) if use in text)
+    requests.append({"id": len(requests), "method": "textDocument/definition", "params": {
+        "textDocument": {"uri": patterns.as_uri()},
+        "position": {"line": line, "character": lines[line].index("PStep")}}})
+responses = run_requests(requests)
+for request in requests[2:]:
+    result = responses[request["id"]]["result"]
+    assert result == [{"uri": patterns.as_uri(), "range": {
+        "start": {"line": target, "character": column},
+        "end": {"line": target, "character": column + len("PStep")}}}], (request, result)
+
 print("LSP feature and crash checks passed")

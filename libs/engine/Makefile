@@ -8,7 +8,13 @@ CONFIG_OBJ := $(BUILD_DIR)/ylc_config.o
 OBJS += $(CONFIG_OBJ)
 COMPILER_OPTIONS := -O3 -g -fPIC
 COMPILER_OPTIONS += -MMD -MP
+AUDIO_PROFILE ?= 0
+ifeq ($(AUDIO_PROFILE),1)
+    COMPILER_OPTIONS += -DYLC_AUDIO_PROFILE_BUILD
+endif
+PROFILE_STAMP := $(BUILD_DIR)/.audio-profile-$(AUDIO_PROFILE)
 DEPS := $(OBJS:.o=.d)
+RENDER_SRCS := render_split.c render_workers.c audio_profile.c audio_clock.c audio_affinity.c
 
 ifeq ($(ASAN),1)
     COMPILER_OPTIONS += -fsanitize=address -fno-omit-frame-pointer \
@@ -55,6 +61,13 @@ all: $(SHARED_LIB_TARGET)
 $(BUILD_DIR):
 	mkdir -p $(BUILD_DIR)
 
+# Recompile instrumented callers when switching modes without a clean.
+$(PROFILE_STAMP): | $(BUILD_DIR)
+	rm -f $(BUILD_DIR)/.audio-profile-*
+	touch $@
+
+$(addprefix $(BUILD_DIR)/,audio_profile.o audio_loop.o engine_core.o render_workers.o): $(PROFILE_STAMP)
+
 # Build engine object files
 $(BUILD_DIR)/%.o: %.c | $(BUILD_DIR)
 	$(CC) $(COMPILER_OPTIONS) -c -o $@ $<
@@ -75,6 +88,12 @@ ifeq ($(shell uname -s),Darwin)
 endif
 
 test: | $(BUILD_DIR)
+	$(CC) -g -I. -o $(BUILD_DIR)/test_audio_affinity test/test_audio_affinity.c -lpthread
+	$(BUILD_DIR)/test_audio_affinity
+	$(CC) -g -DYLC_AUDIO_PROFILE_BUILD -I. -o $(BUILD_DIR)/test_render_workers test/test_render_workers.c audio_profile.c audio_clock.c -lm -lpthread
+	$(BUILD_DIR)/test_render_workers
+	$(CC) -g -DYLC_AUDIO_PROFILE_BUILD -I. -o $(BUILD_DIR)/test_audio_profile test/test_audio_profile.c
+	$(BUILD_DIR)/test_audio_profile
 	$(CC) -g -I. -o $(BUILD_DIR)/test_audio_clock test/test_audio_clock.c -lpthread -lm
 	$(BUILD_DIR)/test_audio_clock
 	$(CC) -g -I. -I../../lang/ -o $(BUILD_DIR)/test_scheduling test/test_scheduling.c -lm -lpthread
@@ -85,15 +104,15 @@ test: | $(BUILD_DIR)
 		test/test_audio_loop_utils.c audio_loop_utils.c -lsoundio -lm
 	$(BUILD_DIR)/test_audio_loop_utils
 	$(CC) -g -ffunction-sections -fdata-sections -I. -I../../lang/ \
-		-o $(BUILD_DIR)/test_hw_inputs test/test_hw_inputs.c audio_loop_utils.c record_history.c \
+		-o $(BUILD_DIR)/test_hw_inputs test/test_hw_inputs.c audio_loop_utils.c record_history.c $(RENDER_SRCS) \
 		-Xlinker $(if $(filter Darwin,$(shell uname -s)),-dead_strip,--gc-sections) -lsoundio -lsndfile -lm -lpthread
 	$(BUILD_DIR)/test_hw_inputs
 	$(CC) -g -ffunction-sections -fdata-sections -I. -I../../lang/ \
-		-o $(BUILD_DIR)/test_sf_selection test/test_sf_selection.c \
+		-o $(BUILD_DIR)/test_sf_selection test/test_sf_selection.c $(RENDER_SRCS) \
 		-Xlinker $(if $(filter Darwin,$(shell uname -s)),-dead_strip,--gc-sections) -lsndfile -lm -lpthread
 	$(BUILD_DIR)/test_sf_selection
-	$(CC) -g -ffunction-sections -fdata-sections -I. -I../../lang/ \
-		-o $(BUILD_DIR)/test_recorder test/test_recorder.c record_history.c \
+	$(CC) -g -DYLC_AUDIO_PROFILE_BUILD -ffunction-sections -fdata-sections -I. -I../../lang/ \
+		-o $(BUILD_DIR)/test_recorder test/test_recorder.c record_history.c $(RENDER_SRCS) \
 		-Xlinker $(if $(filter Darwin,$(shell uname -s)),-dead_strip,--gc-sections) -lsndfile -lm -lpthread
 	$(BUILD_DIR)/test_recorder
 

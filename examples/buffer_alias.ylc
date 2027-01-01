@@ -1,0 +1,11 @@
+open test/fixtures/audio_jit/DSP_noinit;
+open libs/engine/bindings/Synth;
+
+let original = inlet 0.25;
+let alias = buf_ref original;
+let a = array_of_buf original;
+let b = array_of_buf alias;
+
+print `before {a[0]} {b[0]}\n`;
+array_set a 0 0.75;
+print `after {a[0]} {b[0]}\n`;

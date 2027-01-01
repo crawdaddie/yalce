@@ -1,0 +1,52 @@
+import libs/ddsp/DDSP;
+let freq = [| 0.25, 0.25, 0.25 |];
+let amp = [| 1., 1., 1. |];
+let out = DDSP.sinusoidal 1 freq amp;
+let (df, da) = DDSP.sinusoidal_grad 1 freq amp amp;
+print `{out[0]} {out[2]} {df[0]} {da[2]}\n`;
+open libs/ddsp/Train;
+let f = tensor [| 3, 1 |] freq;
+let a = tensor [| 3, 1 |] amp;
+let h = tensor [| 2 |] [| 1., 0.5 |];
+let check = match oscillator f a with
+  | Some node -> (
+    let y = filter_signal h node;
+    tensor_backward_loss (tensor_sum y);
+    print `{(tensor_data node)[0]} {(tensor_data y)[2]} {(tensor_grad h)[1]} {(tensor_grad f)[0]}\n`
+  )
+  | None -> print "invalid";
+import libs/ddsp/Spectral;
+let spectral = match Spectral.loss_grad out amp with
+  | Some (loss, grad) -> print `{loss} {grad[1]}\n`
+  | None -> print "invalid";
+let hz = [| 1., 1., 1. |];
+let harmonic = DDSP.harmonic 4. hz amp [| 1., 1. |];
+let wave = DDSP.wavetable 4. hz amp [| 0., 1., 0., -1. |];
+let ir = DDSP.frequency_ir [| 1., 1., 1. |];
+let res = DDSP.resample 2 [| 0., 1. |];
+let echo = DDSP.reverb [| 9., 0.5 |] out;
+let noise = DDSP.filtered_noise 8 [| 1., 1., 1. |];
+print `{harmonic[0]} {wave[1]} {ir[2]} {res[1]} {echo[1]} {array_size noise}\n`;
+
+# Fit a short filter to an impulse response through the spectral loss.
+let impulse = array_fill_const 512 0.;
+impulse[100] := 1.;
+let target = DDSP.fir [| 0.8, 0.3 |] impulse;
+let input = tensor [| 512 |] impulse;
+let taps = tensor [| 2 |] [| 0.5, 0.1 |];
+let pred = filter_signal taps input;
+let step = match train_loss pred target with
+  | None -> print "invalid"
+  | Some before -> (
+    tensor_sgd_step 0.01 taps;
+    let updated = filter_signal taps input;
+    match Spectral.loss_grad (tensor_data updated) target with
+    | None -> print "invalid"
+    | Some (after, _) -> print `{before} {after}\n`
+  );
+let delayed = DDSP.variable_delay 2 [| 0., 0.25, 1. |] out;
+let mixed = DDSP.mix 1. delayed amp;
+let decay = DDSP.exp_decay_ir 32 0.3 1.;
+let invalid = DDSP.sinusoidal 0 freq amp;
+let muted = DDSP.sinusoidal 1 [| 0.5, 0.75 |] [| 1., 1. |];
+print `{mixed[1]} {delayed[2]} {decay[0]} {array_size invalid} {muted[1]}\n`;

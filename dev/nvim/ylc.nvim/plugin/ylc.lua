@@ -1,6 +1,6 @@
 local ylc = require("ylc")
 
-local ylc_augroup = vim.api.nvim_create_augroup("ylc.nvim", { clear = true })
+local ylc_augroup = vim.api.nvim_create_augroup("ylc.nvim.filetype", { clear = true })
 
 vim.api.nvim_create_autocmd({ "BufRead", "BufNewFile" }, {
 	group = ylc_augroup,
@@ -28,6 +28,13 @@ end, {})
 
 vim.api.nvim_create_user_command("YlcReload", function()
 	ylc.reload_or_open()
+end, {})
+
+vim.api.nvim_create_user_command("YlcKill", function()
+	local output = vim.fn.system({ "pkill", "-x", "ylc" })
+	if vim.v.shell_error ~= 0 then
+		vim.notify(output ~= "" and vim.trim(output) or "No ylc process signalled", vim.log.levels.WARN)
+	end
 end, {})
 
 vim.api.nvim_create_user_command("YlcStop", function()

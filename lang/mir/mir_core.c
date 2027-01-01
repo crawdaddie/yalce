@@ -708,7 +708,7 @@ static MirValueId MirConstructorHandler(MirBuilder *builder, Ast *app,
 }
 
 static MirValueId MirListReverseHandler(MirBuilder *builder, Ast *app,
-                                       MirCtx *ctx, MirBuiltinSymbol *symbol) {
+                                        MirCtx *ctx, MirBuiltinSymbol *symbol) {
   (void)symbol;
   if (!mir_builtin_arity(app, 1) || !is_list_type(app->type)) {
     return MIR_NO_VALUE;
@@ -1946,7 +1946,6 @@ static MirValueId MirArraySetHandler(MirBuilder *builder, Ast *app, MirCtx *ctx,
 static MirValueId MirArrayFillConstHandler(MirBuilder *builder, Ast *app,
                                            MirCtx *ctx,
                                            MirBuiltinSymbol *symbol) {
-  (void)symbol;
   if (!mir_builtin_arity(app, 2)) {
     return MIR_NO_VALUE;
   }
@@ -1959,7 +1958,6 @@ static MirValueId MirArrayFillConstHandler(MirBuilder *builder, Ast *app,
 static MirValueId MirArrayFillZeroesHandler(MirBuilder *builder, Ast *app,
                                             MirCtx *ctx,
                                             MirBuiltinSymbol *symbol) {
-  (void)symbol;
   if (!mir_builtin_arity(app, 2)) {
     return MIR_NO_VALUE;
   }
@@ -2048,8 +2046,8 @@ static MirValueId MirDynamicHandler(MirBuilder *builder, Ast *app, MirCtx *ctx,
   bool rebox = strcmp(symbol->name, DYNAMIC_REBOX) == 0;
   if (rebox || strcmp(symbol->name, DYNAMIC_WRITE) == 0) {
     if (!mir_builtin_arity(app, 2) || !is_dynamic_ref(args->type) ||
-        !app->type || (rebox ? !is_dynamic_ref(app->type)
-                             : app->type->kind != T_BOOL)) {
+        !app->type ||
+        (rebox ? !is_dynamic_ref(app->type) : app->type->kind != T_BOOL)) {
       return MIR_NO_VALUE;
     }
     MirValueId box = mir_expr(builder, args, ctx);
@@ -2351,7 +2349,7 @@ mir_lower_specialized_arithmetic_call(MirBuilder *builder, MirInstr *call,
   Type *result_type = call->type;
   if (result_type && result_type->kind == T_VAR) {
     result_type = mir_primitive_target_type(lhs_type, rhs_type,
-                                          TYPE_NAME_TYPECLASS_ARITHMETIC);
+                                            TYPE_NAME_TYPECLASS_ARITHMETIC);
   }
   if (!mir_type_is_primitive_numeric(result_type)) {
     return MIR_NO_VALUE;
@@ -2715,8 +2713,8 @@ void mir_register_core_builtins(MirProgram *program) {
       (const MirOperandUse[]){MIR_OPERAND_USE_CONSUME, MIR_OPERAND_USE_CONSUME},
       2, MIR_RESULT_OWNED);
 
-  mir_register_builtin(program, builtin_envs.list_reverse, MirListReverseHandler,
-                       MIR_BUILTIN_SYMBOL_CORE,
+  mir_register_builtin(program, builtin_envs.list_reverse,
+                       MirListReverseHandler, MIR_BUILTIN_SYMBOL_CORE,
                        (const MirOperandUse[]){MIR_OPERAND_USE_CONSUME}, 1,
                        MIR_RESULT_OWNED);
 
@@ -2802,10 +2800,14 @@ void mir_register_core_builtins(MirProgram *program) {
       (const MirOperandUse[]){MIR_OPERAND_USE_BORROW}, 1, MIR_RESULT_OWNED);
 
   // std/Dynamics.ylc declares the polymorphic signatures.
-  mir_program_register_builtin(program, DYNAMIC_BOX, NULL, MirDynamicHandler, NULL);
-  mir_program_register_builtin(program, DYNAMIC_READ, NULL, MirDynamicHandler, NULL);
-  mir_program_register_builtin(program, DYNAMIC_REBOX, NULL, MirDynamicHandler, NULL);
-  mir_program_register_builtin(program, DYNAMIC_WRITE, NULL, MirDynamicHandler, NULL);
+  mir_program_register_builtin(program, DYNAMIC_BOX, NULL, MirDynamicHandler,
+                               NULL);
+  mir_program_register_builtin(program, DYNAMIC_READ, NULL, MirDynamicHandler,
+                               NULL);
+  mir_program_register_builtin(program, DYNAMIC_REBOX, NULL, MirDynamicHandler,
+                               NULL);
+  mir_program_register_builtin(program, DYNAMIC_WRITE, NULL, MirDynamicHandler,
+                               NULL);
 
   mir_register_builtin(program, builtin_envs.sizeof_env, MirSizeOfHandler,
                        MIR_BUILTIN_SYMBOL_CORE,

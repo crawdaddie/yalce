@@ -12,21 +12,18 @@ let Drums = module () ->
     "~/Sounds/renoise-3.5.4-samples/Snares/Bodied/reggae.flac",
     "~/Sounds/renoise-3.5.4-samples/HiHats/Closed Hat/around.flac",
     "~/Sounds/renoise-3.5.4-samples/HiHats/Open Hat/mid.flac",
-  |] |> Arrays.map (SF.load_sf);
+  |] |> Arrays.map SF.load_ref;
 
   let _ = print `loaded {array_size bufs} buffers\n`;
 
   let kds = @Audio fn bias -> 
-    let rate = 1.;
-    let f = bufs[0]; 
     let t = trig 0;
     let noise = lfnoise 1. 1. 10.;
 
-    t
-    |> bufplay f.data (f.samplerate * spf) 0.
+    SF.play (bufs[0]) 1. 0. t
     |> mixadd (fn i -> 0.2 * Math.sin (i * noise)) 
     |> (*) 2. |> Math.tanh
-    |> (*) (t |> rect 0.12 |> adsr 0. 0. 1. 0.01 |> kill_on_end)
+    |> (*) (t |> rect 0.1 |> adsr 0. 0. 1. 0.01 |> kill_on_end)
     |> (*) (Math.db_amp -3.)
   ;;
 
@@ -36,11 +33,9 @@ let Drums = module () ->
   ;;
 
   let hhcls = @Audio fn retrigf rate -> 
-    let hbuf = bufs[2]; 
     let t = trig 0;
 
-    (trig retrigf)
-    |> bufplay hbuf.data (hbuf.samplerate * spf * rate) 0.
+    SF.play2 (bufs[2]) rate 0. (trig retrigf)
     |> (*) (t |> rect 0.05 |> adsr 0. 0. 1. 0.01 |> kill_on_end)
   ;;
 
@@ -50,11 +45,9 @@ let Drums = module () ->
   ;;
 
   let hhops = @Audio fn retrigf rate -> 
-    let hbuf = bufs[3]; 
     let t = trig 0;
 
-    (trig retrigf)
-    |> bufplay hbuf.data (hbuf.samplerate * spf) 0.
+    SF.play2 (bufs[3]) rate 0. (trig retrigf)
     |> (*) (t |> rect 0.1 |> adsr 0. 0.05 0.5 0.01 |> kill_on_end)
   ;;
 
@@ -64,11 +57,9 @@ let Drums = module () ->
   ;;
 
   let sns = @Audio fn retrigf rate -> 
-    let hbuf = bufs[1]; 
     let t = trig 0;
 
-    (trig retrigf)
-    |> bufplay hbuf.data (hbuf.samplerate * spf * rate) 0.
+    SF.play (bufs[1]) rate 0. (trig retrigf)
     # |> (*) (sin_osc 200.)
     |> (*) (t |> rect 0.1 |> adsr 0. 0.05 0.5 0.01 |> kill_on_end)
     |> (*) (Math.db_amp 3.)
@@ -84,13 +75,13 @@ let Drums = module () ->
 
 let g = fn () ->
   let tts_pat = fn () ->
-    Drums.hhcl 0.25 |> play_node;
+    Drums.hhcl 0.25;
     yield 0.25;
-    Drums.hhcl 0.25 |> play_node;
+    Drums.hhcl 0.25;
     yield 0.25;
-    Drums.hhop 0.5 |> play_node;
+    Drums.hhop 0.5;
     yield 0.25;
-    Math.chance 0.125 (\Drums.hhcl 0.25 |> play_node);
+    Math.chance 0.125 (\Drums.hhcl 0.25);
     yield 0.25;
     yield tts_pat ()
   ;;
@@ -111,7 +102,7 @@ let g = fn () ->
   [|3.,3.,3.,4.,3.|] |> iter
   |> cor_map
   (fn d ->
-    Drums.k () |> play_node;
+    Drums.k ();
     d * beat * 0.25
   )
   |> cor_loop

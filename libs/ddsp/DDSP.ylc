@@ -1,0 +1,212 @@
+# Adapted from Magenta DDSP (Google LLC, Apache 2.0) for Yalce arrays.
+import std/Math;
+
+let tau = 2. * Math.PI;
+let midi_to_hz = fn note -> 440. * Math.pow 2. ((note - 69.) / 12.);;
+let hz_to_midi = fn hz ->
+  if hz <= 0. then 0. else 69. + 12. * Math.log (hz / 440.) / Math.log 2.
+;;
+let exp_sigmoid = fn x ->
+  2. * Math.pow (1. / (1. + Math.exp (0. - x))) (Math.log 10.) + 0.0000001
+;;
+
+# Flatten time-major oscillator controls. Frequencies are cycles per sample.
+let phases = fn freq width ->
+  let phase = array_fill_const width 0.;
+  let out = array_fill_const (array_size freq) 0.;
+  for i = 0 .. array_size freq in (
+    let k = i % width;
+    phase[k] := phase[k] + tau * freq[i];
+    out[i] := phase[k]
+  );
+  out
+;;
+
+let valid_bank = fn width freq amp ->
+  width > 0 && array_size freq > 0 && array_size freq == array_size amp
+    && array_size freq % width == 0
+;;
+
+let sinusoidal = fn width freq amp ->
+  if valid_bank width freq amp then (
+    let angles = phases freq width;
+    let out = array_fill_const (array_size freq / width) 0.;
+    for i = 0 .. array_size freq in (
+      let t = i / width;
+      out[t] := out[t] + (if freq[i] < 0.5 then amp[i] * Math.sin (angles[i]) else 0.)
+    );
+    out
+  ) else [| |]
+;;
+
+let sinusoidal_grad = fn width freq amp dy ->
+  let n = array_size freq;
+  if valid_bank width freq amp && array_size dy * width == n then (
+    let angles = phases freq width;
+    let df = array_fill_const n 0.;
+    let da = array_fill_const n 0.;
+    # Each frequency increment affects all subsequent phases in its lane.
+    let carry = array_fill_const width 0.;
+    for j = 0 .. n in (
+      let i = n - 1 - j;
+      let k = i % width;
+      let g = dy[i / width];
+      if freq[i] < 0.5 then (
+        da[i] := g * Math.sin (angles[i]);
+        carry[k] := carry[k] + g * amp[i] * Math.cos (angles[i]);
+        ()
+      ) else ();
+      df[i] := tau * carry[k]
+    );
+    (df, da)
+  ) else ([| |], [| |])
+;;
+
+# Hold the last frame for one hop.
+let resample = fn hop frames ->
+  let n = array_size frames;
+  if hop <= 0 || n == 0 then [| |] else (
+    let out = array_fill_const (hop * n) 0.;
+    for i = 0 .. array_size out in (
+      let j = i / hop;
+      let k = if j + 1 < n then j + 1 else j;
+      out[i] := frames[j] + (frames[k] - frames[j]) * Double (i % hop) / Double hop
+    );
+    out
+  )
+;;
+
+let harmonic = fn rate hz amp weights ->
+  let width = array_size weights;
+  let n = array_size hz;
+  if rate <= 0. || n != array_size amp || width == 0 then [| |] else (
+    let freq = array_fill_const (n * width) 0.;
+    let levels = array_fill_const (n * width) 0.;
+    let total = [| 0. |];
+    for t = 0 .. n in (
+      total[0] := 0.;
+      for k = 0 .. width in (
+        let i = t * width + k;
+        freq[i] := hz[t] * Double (k + 1) / rate;
+        total[0] := total[0] + (if freq[i] < 0.5 then weights[k] else 0.)
+      );
+      for k = 0 .. width in (
+        levels[t * width + k] := if total[0] > 0. then amp[t] * weights[k] / total[0] else 0.
+      )
+    );
+    sinusoidal width freq levels
+  )
+;;
+
+let llround = extern fn Double -> Uint64;
+let u64_to_int = extern fn Uint64 -> Int;
+let wavetable = fn rate hz amp table ->
+  let size = array_size table;
+  if rate <= 0. || size == 0 || array_size hz != array_size amp then [| |] else (
+    let out = array_fill_const (array_size hz) 0.;
+    let phase = [| 0. |];
+    for i = 0 .. array_size hz in (
+      let pos = phase[0] * Double size;
+      let j = u64_to_int (llround (Math.floor pos));
+      let a = table[j];
+      out[i] := amp[i] * (a + (pos - Double j) * (table[(j + 1) % size] - a));
+      let next = phase[0] + hz[i] / rate;
+      phase[0] := next - Math.floor next
+    );
+    out
+  )
+;;
+
+# Causal FIR with a same-length output.
+let fir = fn taps x ->
+  let out = array_fill_const (array_size x) 0.;
+  for k = 0 .. array_size taps in (
+    for i = k .. array_size x in (
+      out[i] := out[i] + taps[k] * x[i - k]
+    )
+  );
+  out
+;;
+
+let fir_grad = fn taps x dy ->
+  if array_size x != array_size dy then ([| |], [| |]) else (
+    let dx = array_fill_const (array_size x) 0.;
+    let dh = array_fill_const (array_size taps) 0.;
+    for k = 0 .. array_size taps in (
+      for i = k .. array_size x in (
+        dh[k] := dh[k] + dy[i] * x[i - k];
+        dx[i - k] := dx[i - k] + dy[i] * taps[k]
+      )
+    );
+    (dh, dx)
+  )
+;;
+
+# Window a real, even inverse DFT and rotate it to causal order.
+let frequency_ir = fn magnitudes ->
+  let half = array_size magnitudes - 1;
+  if half <= 0 then [| |] else (
+    let n = 2 * half;
+    let taps = array_fill_const n 0.;
+    for i = 0 .. n in (
+      let angle = tau * Double (i - half) / Double n;
+      taps[i] := magnitudes[0] + magnitudes[half] * Math.cos (angle * Double half);
+      for k = 1 .. half in (
+        taps[i] := taps[i] + 2. * magnitudes[k] * Math.cos (angle * Double k)
+      );
+      taps[i] := taps[i] * (0.5 + 0.5 * Math.cos angle) / Double n
+    );
+    taps
+  )
+;;
+
+let filtered_noise = fn n magnitudes ->
+  let noise = array_fill_const (if n < 0 then 0 else n) 0.;
+  for i = 0 .. n in (noise[i] := Math.rrand -1. 1.);
+  fir (frequency_ir magnitudes) noise
+;;
+
+let reverb = fn ir x ->
+  let taps = array_fill_const (array_size ir) 0.;
+  for i = 1 .. array_size ir in (taps[i] := ir[i]);
+  let wet = fir taps x;
+  for i = 0 .. array_size x in (wet[i] := wet[i] + x[i]);
+  wet
+;;
+
+let exp_decay_ir = fn length gain decay ->
+  let rate = 2. + Math.exp decay;
+  let ir = array_fill_const (if length > 0 then length else 0) 0.;
+  for i = 1 .. length in (
+    let time = Double i / Double (length - 1);
+    ir[i] := gain * Math.exp (0. - rate * time) * Math.rrand -1. 1.
+  );
+  ir
+;;
+
+# Interpolate between adjacent delays, with silence before sample zero.
+let variable_delay = fn max_samples phase x ->
+  if max_samples < 0 || array_size phase != array_size x then [| |] else (
+    let out = array_fill_const (array_size x) 0.;
+    for i = 0 .. array_size x in (
+      let delay = Math.clamp 0. 1. (phase[i]) * Double max_samples;
+      let whole = u64_to_int (llround (Math.floor delay));
+      let j = i - whole;
+      let a = if j >= 0 then x[j] else 0.;
+      let b = if j > 0 then x[j - 1] else 0.;
+      out[i] := a + (b - a) * (delay - Double whole)
+    );
+    out
+  )
+;;
+
+let mix = fn level a b ->
+  if array_size a != array_size b then [| |] else (
+    let amount = Math.clamp 0. 1. level;
+    let left = Math.sqrt amount;
+    let right = Math.sqrt (1. - amount);
+    let out = array_fill_const (array_size a) 0.;
+    for i = 0 .. array_size out in (out[i] := left * a[i] + right * b[i]);
+    out
+  )
+;;

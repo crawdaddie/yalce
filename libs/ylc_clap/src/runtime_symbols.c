@@ -32,6 +32,7 @@ extern Node *ylc_create_audio_frame_node(frame_perform_func_t frame_perform,
                                          int num_inputs, int output_layout,
                                          int state_bytes,
                                          const char *meta_name);
+extern void ylc_audio_node_set_worker_safe(void *node_raw, int safe);
 extern void ylc_audio_node_set_state_init(void *node_raw, void *init_raw);
 extern Node *ylc_audio_graph_create_scalar_node(double value);
 extern Node *ylc_audio_graph_set_input_scalar(Node *node, int input,
@@ -93,6 +94,8 @@ static const ylc_runtime_symbol_t ylc_plugin_symbols[] = {
 static const ylc_runtime_symbol_t ylc_audio_jit_symbols[] = {
     {"const_sig", (void *)&ylc_audio_graph_create_scalar_node},
     {"ylc_create_audio_frame_node", (void *)&ylc_create_audio_frame_node},
+    {"ylc_audio_node_set_worker_safe",
+     (void *)&ylc_audio_node_set_worker_safe},
     {"ylc_audio_node_set_state_init",
      (void *)&ylc_audio_node_set_state_init},
     {"ylc_audio_graph_create_scalar_node",

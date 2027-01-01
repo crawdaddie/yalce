@@ -6,6 +6,18 @@ let test = module () ->
   let test_shadow = prop "note" 0 props == 42;
   let test_missing = prop "absent" 8 props == 8;
   let test_mismatch = prop "note" 1. props == 1.;
+  let unbox = fn ref: (DynamicRef) -> read_or ref 0.;;
+  let test_auto_box = unbox 2.5 == 2.5;
+  let test_generic_box = read_or 2.5 0. == 2.5;
+
+  let observed = [|0.|];
+  let timed = every [0.5,] |> bpm_ctx 120.
+    |> for_each (fn (event, _) -> observed[0] := prop "dur" 0. event.plist)
+    |> scale_dur;
+  let test_event_duration = match timed () with
+    | Some seconds -> seconds == 0.25 && observed[0] == seconds
+    | None -> false
+  ;
 
   let sample = Dynamic "kick";
   let ctx = PatternCtx 120. 0.5 0. [("sample", sample),];
@@ -23,6 +35,18 @@ let test = module () ->
     | None -> false
   ;;
   let test_bind = check 60 "a" && check 62 "a" && check 60 "b";
+
+  let test_pseg = fn () ->
+    let env = iter [0.25, 0.5, 1., 0.25] |> bpm_ctx 120.
+      |> pbind "amp" (pseg (iter [0.5, 1.]) (iter [0., 1., 0.]));
+    let sample_amp = fn () ->
+      match env () with
+      | Some (ctx, _) -> prop "amp" (-1.) ctx.plist
+      | None -> -1.
+    ;;
+    sample_amp () == 0. && sample_amp () == 0.5
+      && sample_amp () == 0.75 && sample_amp () == 0.
+  ;;
 
   # Advancing the stream must leave a retained event unchanged.
   let test_retained = fn () ->

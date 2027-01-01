@@ -1,0 +1,66 @@
+open libs/autograd/autograd;
+import libs/ddsp/DDSP;
+
+let accumulate = fn node values ->
+  let grad = tensor_grad node;
+  for i = 0 .. array_size values in (grad[i] := grad[i] + values[i])
+;;
+
+let osc_forward = fn self ->
+  let args = tensor_operands self;
+  let width = (tensor_shape (args[0]))[1];
+  tensor_set_data self (DDSP.sinusoidal width (tensor_data (args[0])) (tensor_data (args[1])))
+;;
+
+let osc_backward = fn self ->
+  let args = tensor_operands self;
+  let width = (tensor_shape (args[0]))[1];
+  let (df, da) = DDSP.sinusoidal_grad width (tensor_data (args[0])) (tensor_data (args[1])) (tensor_grad self);
+  accumulate (args[0]) df;
+  accumulate (args[1]) da;
+  self
+;;
+
+let oscillator = fn freq amp ->
+  let shape = tensor_shape freq;
+  let other = tensor_shape amp;
+  if array_size shape != 2 || array_size other != 2 then None
+  else if shape[0] != other[0] || shape[1] != other[1]
+    || array_size (tensor_data freq) != shape[0] * shape[1] then None
+  else (
+    let y = DDSP.sinusoidal (shape[1]) (tensor_data freq) (tensor_data amp);
+    if array_size y == 0 then None else
+      Some (Tensor [| shape[0] |] y osc_forward osc_backward [| freq, amp |])
+  )
+;;
+
+let fir_forward = fn self ->
+  let args = tensor_operands self;
+  tensor_set_data self (DDSP.fir (tensor_data (args[0])) (tensor_data (args[1])))
+;;
+
+let fir_backward = fn self ->
+  let args = tensor_operands self;
+  let (dh, dx) = DDSP.fir_grad (tensor_data (args[0])) (tensor_data (args[1])) (tensor_grad self);
+  accumulate (args[0]) dh;
+  accumulate (args[1]) dx;
+  self
+;;
+
+let filter_signal = fn taps x ->
+  Tensor (tensor_shape x) (DDSP.fir (tensor_data taps) (tensor_data x))
+    fir_forward fir_backward [| taps, x |]
+;;
+
+import Spectral;
+
+# Seed the existing backward tree with the loss gradient at the waveform.
+let train_loss = fn prediction target ->
+  match Spectral.loss_grad (tensor_data prediction) target with
+  | None -> None
+  | Some (loss, grad) -> (
+    accumulate prediction grad;
+    tensor_backward_tree prediction;
+    Some loss
+  )
+;;

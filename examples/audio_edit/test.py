@@ -82,11 +82,67 @@ with tempfile.TemporaryDirectory() as tmp:
     assert struct.unpack_from("<HHI", data, data.index(b"fmt ") + 8) == (3, 2, 48000)
     take.unlink()
 
-    # Replace at 1s, then undo an append and the replacement independently.
     def pcm(file):
         data = file.read_bytes()
         return data[data.index(b"data") + 8:]
 
+    for keys, start, end in (("k", 0, len(samples)), ("+klHH", rate-step, rate+step)):
+        dest = root / "normalized.wav"
+        commands = keys + ":normalize\r" + ("c" if start else "") + "g:w normalized.wav\rq"
+        subprocess.run([here / "edit", "input file.wav"], cwd=root, timeout=5,
+                       env={**env, "EDIT_KEYS": commands}, check=True, stdout=subprocess.PIPE)
+        peak = max(abs(value) for pair in samples[start:end] for value in pair)
+        for i, actual in enumerate(struct.iter_unpack("<ff", pcm(dest))):
+            divisor = peak if start <= i < end else 32768
+            assert all(math.isclose(a, b / divisor, rel_tol=1e-7)
+                       for a, b in zip(actual, samples[i])), (keys, i, actual, samples[i], divisor)
+        assert len(pcm(dest)) == len(samples) * struct.calcsize("<ff")
+        dest.unlink()
+
+    lo, hi = rate - step, rate + step
+    selected = samples[lo:hi]
+    fade_frames = rate // 100
+    cases = (
+        ("gain -6", "", [(l * 10**(-6/20), r * 10**(-6/20)) for l, r in samples]),
+        ("reverse", "", samples[::-1]),
+        ("trim", "+klHH", selected),
+        ("silence", "+klHH", samples[:lo] + [(0, 0)] * len(selected) + samples[hi:]),
+    )
+    for name in ("fadein", "fadeout"):
+        faded = []
+        for i, (left, right) in enumerate(selected):
+            edge = i if name == "fadein" else len(selected) - i - 1
+            gain = min(1, edge / (fade_frames - 1))
+            faded.append((left * gain, right * gain))
+        cases += ((name + " 10ms", "+klHH", samples[:lo] + faded + samples[hi:]),)
+
+    for command, keys, expected in cases:
+        commands = f"{keys}:{command}\rcg:w edited.wav\rq"
+        subprocess.run([here / "build/editor", "input file.wav"], cwd=root, timeout=5,
+                       env={**env, "EDIT_KEYS": commands}, check=True, stdout=subprocess.PIPE)
+        dest = root / "edited.wav"
+        for actual, pair in zip(struct.iter_unpack("<ff", pcm(dest)), expected, strict=True):
+            assert all(math.isclose(a, b / 32768, rel_tol=1e-7)
+                       for a, b in zip(actual, pair)), (command, actual, pair)
+        dest.unlink()
+
+    log = subprocess.check_output([here / "build/editor", "input file.wav"], cwd=root,
+                                  timeout=5, text=True, env={**env, "EDIT_KEYS": ":stats\rq"})
+    rms = math.sqrt(sum(l*l + r*r for l, r in samples) / (2 * len(samples))) / 32768
+    assert f"10.000 s | Peak 0.031 | RMS {rms:.3f} | Clipped samples 0" in log
+
+    grid = list(range(0, len(samples), step))
+    for command, expected in (
+        ("trim", [x - lo for x in grid if lo <= x < hi]),
+        ("silence", [x for x in grid if x < lo or x >= hi]),
+    ):
+        commands = f":chopn {len(grid)}\r+klHH:{command}\r:ref\rq"
+        log = subprocess.check_output([here / "build/editor", "input file.wav"], cwd=root,
+                                      timeout=5, text=True, env={**env, "EDIT_KEYS": commands})
+        snippet = next(line for line in log.splitlines() if line.startswith("clipboard "))
+        assert snippet.endswith(", [| " + ", ".join(map(str, expected)) + " |])"), snippet
+
+    # Replace at 1s, then undo an append and the replacement independently.
     original = root / "original.wav"
     with wave.open(str(original), "wb") as file:
         file.setparams((2, 2, 48000, 0, "NONE", ""))

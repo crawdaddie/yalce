@@ -93,6 +93,12 @@ let pair = @Audio fn first second ->
   SF.play first 1. 0. (trig 0) + SF.play second 1. 0. (trig 0)
 ;;
 let start_at = @Audio fn buffer -> SF.play buffer 1. 0.5 (trig 0);;
+let faded = @Audio fn buffer ->
+  SF.play_loop_xfade buffer 1. 0.75 0. 1. 1. (trig 0)
+;;
+let faded2 = @Audio fn buffer ->
+  SF.play_loop_xfade2 buffer 1. 0.75 0. 1. 1. (trig 0)
+;;
 let stereo_player = @Audio fn buffer rate start ->
   SF.play2 buffer rate start (trig 0)
 ;;
@@ -131,6 +137,10 @@ let check = fn () ->
       print `nested:{{probe_frame nested_voice 0}}\\n`;
       let local_voice = local second;
       print `local:{{probe_frame local_voice 0}}\\n`;
+      let loop_voice = faded first;
+      let loop2 = faded2 (SF.sf_ref_load "{stereo}");
+      let left = probe_frame loop2 0;
+      print `fade:{{probe_frame loop_voice 0}},{{left}},{{probe_lane loop2 1}}\\n`;
       let stereo_voice = kick (SF.sf_ref_load "{stereo}");
       print `stereo:{{probe_frame stereo_voice 0}}\\n`;
       let direct2 = SF.play2 first 1. 0. 1.;
@@ -178,6 +188,7 @@ check ();
                       str(ROOT), str(script)])
         assert 'samples:0.250000,0.500000,0.250000,-0.500000,0.250000' in result.stdout, result.stdout
         for expected in (
+            'fade:0.000000,-0.125000,-0.250000',
             'direct2:2,0.250000,0.250000',
             'mono2:2,0.250000,0.250000', 'stereo2:2,0.250000,0.500000',
             'stereo2-next:-0.250000,-0.500000', 'stereo2-wrap:0.250000,0.500000',

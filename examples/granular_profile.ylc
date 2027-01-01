@@ -1,0 +1,84 @@
+# Grain DSP adapted from Nathan Ho's ylc-synthesis/abstract_granular/granular.ylc.
+# Pass -- branched to profile two routes with unequal processing depths.
+open libs/audio_jit/DSP;
+import libs/audio_jit/SF;
+import std/Math;
+
+let endLevel = Math.exp -4.;
+let fall = @Audio fn dur t ->
+  let value = decay (dur * 0.25 * rect dur t) t;
+  Math.max 0. ((value - endLevel) / (1. - endLevel))
+;;
+
+let strike = @Audio fn attack tail t ->
+  let rising = rect (attack - 0.5 * spf) t;
+  rising * (1. - fall attack t) + (1. - rising) * fall tail (1. - rising)
+;;
+
+let seven = @Audio fn f r x ->
+  let f1 = f * r;
+  let f2 = f1 * r;
+  let f3 = f2 * r;
+  let f4 = f3 * r;
+  let f5 = f4 * r;
+  let f6 = f5 * r;
+  Filter.bpf_tick f 10. x + Filter.bpf_tick f1 10. x + Filter.bpf_tick f2 10. x
+    + Filter.bpf_tick f3 10. x + Filter.bpf_tick f4 10. x
+    + Filter.bpf_tick f5 10. x + Filter.bpf_tick f6 10. x
+;;
+
+let grain = @Audio fn buffer dur start rate low r pos ->
+  let t = trig 0.;
+  let x = SF.play2 buffer rate start t * pan 2 pos 1.;
+  let group = r * r * r * r * r * r * r;
+  let bank = seven low r x + seven (low * group) r x + seven (low * group * group) r x;
+  let env = strike 0.001 dur t |> kill_on_end;
+  let cutoff = 16000. * Math.pow 0.5 (Math.min 1. (sweep (1. / dur) t));
+  Filter.lpf cutoff 0.707 bank * env * 0.631
+;;
+
+let output = @Audio fn input -> Math.tanh (input * ~[1., 1.]) * 0.1;;
+let branchFilter = @Audio fn input -> Filter.lpf 2400. 0.707 (input * ~[1., 1.]);;
+let burstSize = 8;
+let bursts = 64;
+let gap = 0.125;
+let duration = 0.5;
+
+let cloud = fn buffer left right burst ->
+  for i = 0 .. burstSize in (
+    let index = burst * burstSize + i;
+    let start = 0.8 * Double (index % 127) / 127.;
+    let rate = 0.5 + 0.125 * Double (i % 5);
+    let low = 80. + 13. * Double (index % 11);
+    let pos = Double i / Double (burstSize - 1);
+    let bus = if i < burstSize / 4 then left else right;
+    (grain buffer duration start rate low 1.2 pos) ~> bus;
+    ()
+  );
+  yield gap;
+  if burst + 1 < bursts then (yield cloud buffer left right (burst + 1); ()) else ()
+;;
+
+let demo = fn buffer branched ->
+  let right = output 0. |> play_node;
+  let left = if branched then (
+    let sink = output 0. |> play_node;
+    # play_into returns its source node, so the chain keeps node identity:
+    # inlet -> middle -> sink.
+    let middle = play_into sink (branchFilter 0.);
+    let inlet = play_into middle (branchFilter 0.);
+    inlet
+  ) else right;
+  yield 0.25;
+  yield cloud buffer left right 0;
+  yield duration;
+  audio_profile_report ();
+  print "granular profile: done\n"
+;;
+
+let ylc_args = extern fn () -> Array of String;
+let args = ylc_args ();
+let branched = if array_size args == 0 then false else args[0] == "branched";
+match SF.load_ref_opt `{__DIR__}/../ylc-synthesis/abstract_granular/2026-12-24-source.wav` with
+| Some buffer -> (demo buffer branched |> play_pattern 0.; ())
+| None -> print "Cannot load the granular source WAV.\n"

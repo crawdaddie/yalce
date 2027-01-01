@@ -1,0 +1,22 @@
+let _ = dlopen "../gui/libgui_imgui.so";
+let _ = dlopen "./libvst3_editor.so";
+
+let ylc_vst3_load = extern fn Ptr -> Ptr;
+let ylc_vst3_show = extern fn Ptr -> ();
+
+let load = fn path -> ylc_vst3_load (cstr path);;
+let show_editor = fn plugin -> ylc_vst3_show plugin;;
+
+let ylc_vst3_play = extern fn Ptr -> Ptr;
+let play = fn plugin -> ylc_vst3_play plugin;;
+
+let ylc_vst3_note = extern fn Ptr -> Int -> Double -> Double -> Int;
+let ylc_vst3_param = extern fn Ptr -> Int -> Double -> Int;
+let ylc_vst3_list = extern fn Ptr -> ();
+
+let note = fn node pitch velocity seconds -> ylc_vst3_note node pitch velocity seconds;;
+let param = fn node index value -> ylc_vst3_param node index value;;
+let parameters = fn plugin -> ylc_vst3_list plugin;;
+
+let ylc_vst3_keyboard = extern fn Ptr -> ();
+let keyboard = fn plugin -> ylc_vst3_keyboard plugin;;
