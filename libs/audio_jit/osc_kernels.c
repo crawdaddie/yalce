@@ -972,6 +972,101 @@ ylc_audio_resonator_bank_kernel(ResonatorState *state, double spf,
 }
 
 __attribute__((always_inline)) double
+ylc_audio_cheby_kernel(void *state, double spf, int32_t size, int32_t offset,
+                       double *weights, double input) {
+  (void)state;
+  (void)spf;
+  weights = audio_jit_array_data(offset, weights);
+  if (!weights || size <= 0 || !isfinite(input)) {
+    return 0.0;
+  }
+
+  // Clamp before Clenshaw evaluation to avoid exponential growth outside ±1.
+  double x = fmax(-1.0, fmin(1.0, input));
+  double b1 = 0.0, b2 = 0.0;
+  for (int32_t i = size - 1; i >= 0; --i) {
+    double b = weights[i] + 2.0 * x * b1 - b2;
+    b2 = b1;
+    b1 = b;
+  }
+  return x * b1 - b2;
+}
+
+__attribute__((always_inline)) double
+ylc_audio_shaper_kernel(void *state, double spf, int32_t size, int32_t offset,
+                        double *data, double input) {
+  (void)state;
+  (void)spf;
+  data = audio_jit_array_data(offset, data);
+  if (!data || size <= 0 || !isfinite(input)) {
+    return 0.0;
+  }
+
+  // A transfer curve holds its endpoints instead of wrapping like an oscillator.
+  int32_t last = size - 1;
+  double index = (input + 1.0) * (0.5 * last);
+  if (index <= 0.0) {
+    return data[0];
+  }
+  if (index >= last) {
+    return data[last];
+  }
+
+  int32_t i = (int32_t)index;
+  return audio_jit_lerp(data[i], data[i + 1], index - i);
+}
+
+typedef enum { TABLE_CURVE, TABLE_PERIODIC } TableMode;
+
+static inline double read_bank_table(TableMode mode, int32_t length,
+                                     double *data, double x) {
+  if (mode == TABLE_PERIODIC) {
+    return audio_jit_tabread_core(length, 0, data, x, 1);
+  }
+  return ylc_audio_shaper_kernel(NULL, 0., length, 0, data, x);
+}
+
+static inline double sweep_table(int32_t size, int32_t offset, double *data,
+                                 double count, double position, double x,
+                                 TableMode mode) {
+  data = audio_jit_array_data(offset, data);
+  if (!data || !(count >= 1. && count <= size) || count != (int32_t)count ||
+      size % (int32_t)count || !isfinite(position) || !isfinite(x)) {
+    return 0.;
+  }
+
+  // Interpolate at the same coordinate in both tables, including the wrap.
+  int32_t length = size / (int32_t)count;
+  double index = fmin(1., fmax(0., position)) * (count - 1.);
+  int32_t first = (int32_t)index;
+  double *a = data + first * length;
+  double blend = index - first;
+  double left = read_bank_table(mode, length, a, x);
+  if (blend == 0.) {
+    return left;
+  }
+  double right = read_bank_table(mode, length, a + length, x);
+  return audio_jit_lerp(left, right, blend);
+}
+
+__attribute__((always_inline)) double
+ylc_audio_shaper_sweep(void *state, double spf, int32_t size, int32_t offset,
+                       double *data, double count, double position, double x) {
+  return sweep_table(size, offset, data, count, position, x, TABLE_CURVE);
+}
+
+__attribute__((always_inline)) double
+ylc_audio_wavetable_osc(PhasorState *state, double spf, int32_t size,
+                        int32_t offset, double *data, double count,
+                        double position, double hz) {
+  if (!isfinite(hz)) {
+    return 0.;
+  }
+  double phase = ylc_audio_phasor_kernel(state, spf, hz);
+  return sweep_table(size, offset, data, count, position, phase, TABLE_PERIODIC);
+}
+
+__attribute__((always_inline)) double
 ylc_audio_tabread_kernel(void *state, double spf, int32_t size, int32_t offset,
                          double *data, double phase) {
   (void)state;
@@ -2289,7 +2384,7 @@ static inline int audio_jit_list_env_next(ListEnvState *state,
   env->start = state->start.value;
   env->target = node->data.value;
   env->time = node->data.time - state->start.time;
-  env->curve = node->data.curve;
+  env->curve = state->start.curve;
   state->start = node->data;
   state->next = node->next;
   return 1;

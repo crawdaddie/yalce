@@ -168,3 +168,17 @@ let adshr_edit_values = fn label data changed ->
 let dynamic_envelope = fn label data min max changed ->
   ylc_imgui_dynamic_envelope (cstr label) data min max changed
 ;;
+
+let ylc_imgui_block_size = extern fn () -> Int;
+let ylc_imgui_timeline = extern fn Ptr -> Array of Double -> (() -> ()) -> ();
+
+let timeline_data = fn capacity ->
+  array_fill (capacity * ylc_imgui_block_size ()) (fn _ -> 0.)
+;;
+
+let timeline = fn label data changed ->
+  ylc_imgui_timeline (cstr label) data changed
+;;
+
+let ylc_imgui_text = extern fn Ptr -> ();
+let text = fn label -> ylc_imgui_text (cstr label);;

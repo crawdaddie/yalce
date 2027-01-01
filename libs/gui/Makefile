@@ -66,3 +66,8 @@ clean:
 	rm -rf $(BUILD_DIR) $(DYNAMIC_LIB) libgui_imgui.so
 
 .PHONY: all clean imgui
+
+.PHONY: test-timeline
+test-timeline: ../../test/test_timeline.cpp $(filter-out $(IMGUI_BUILD_DIR)/imgui_panel.o,$(IMGUI_OBJECTS))
+	$(CXX) $(IMGUI_CXXFLAGS) $^ $$(pkg-config --libs sdl3) -o $(BUILD_DIR)/test_timeline
+	$(BUILD_DIR)/test_timeline

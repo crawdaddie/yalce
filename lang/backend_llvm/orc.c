@@ -1,4 +1,5 @@
 #include "executable.h"
+#include <dlfcn.h>
 #include "./orc.h"
 #include "./codegen.h"
 #include "./llvm/lowering.h"
@@ -834,6 +835,13 @@ int orcjit(int argc, char **argv) {
   }
 
 cleanup:
+  // Stop live DSP callbacks before releasing their compiled code.
+  {
+    void (*stop_output)(void) = dlsym(RTLD_DEFAULT, "ylc_stop_output");
+    if (stop_output) {
+      stop_output();
+    }
+  }
   LLVMDisposeTargetMachine(target_machine);
   LLVMOrcDisposeLLJIT(jit);
   module_cache_end();

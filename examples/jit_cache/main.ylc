@@ -1,0 +1,12 @@
+# Run twice with different arguments. Only the output should change.
+# ylc --cache-debug -O3 examples/jit_cache/main.ylc -- one two
+import Series;
+
+let ylc_args = extern fn () -> Array of String;
+let args = ylc_args ();
+let lengths = array_fill (array_size args) (fn i -> array_size (args[i]));
+
+# Request String and Int specializations from the same module.
+let name = Series.last_or args "(none)";
+let size = Series.last_or lengths 0;
+print `Last argument = {name} ({size} bytes)\n`;

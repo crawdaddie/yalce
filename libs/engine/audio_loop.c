@@ -327,6 +327,11 @@ static void write_callback(struct SoundIoOutStream *outstream,
 
     while (frames_remaining > 0) {
       int subframes = min_int(frames_remaining, BUF_SIZE);
+      static int last_subframes = -1;
+      if (subframes != last_subframes) {
+        fprintf(stderr, "Audio engine frames: %d\n", subframes);
+        last_subframes = subframes;
+      }
 
       read_inputs(subframes);
 
@@ -594,6 +599,15 @@ void print_available_devices(struct SoundIo *soundio) {
   fprintf(stderr, ANSI_COLOR_RESET);
 }
 
+static struct SoundIoOutStream *live_output;
+
+void ylc_stop_output(void) {
+  if (live_output) {
+    soundio_outstream_destroy(live_output);
+    live_output = NULL;
+  }
+}
+
 int start_audio() {
 
   enum SoundIoBackend backend = SoundIoBackendNone;
@@ -685,6 +699,7 @@ int start_audio() {
   if ((err = soundio_outstream_start(outstream))) {
     panic("unable to start output device: %s", soundio_strerror(err));
   }
+  live_output = outstream;
   set_block_time(&start_time);
   return 0;
 }

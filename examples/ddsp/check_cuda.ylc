@@ -1,0 +1,15 @@
+import libs/ddsp/DDSP;
+import Cuda;
+let x = array_fill_const 513 0.;
+for i = 0 .. array_size x in (x[i] := Double i);
+let taps = [| 1., -0.5, 0.125 |];
+let expected = DDSP.fir taps x;
+let actual = array_fill_const (array_size x) 0.;
+let result = match Cuda.fir actual taps x with
+  | None -> print "CUDA failed"
+  | Some done -> (
+    for i = 0 .. array_size x in (
+      if actual[i] != expected[i] then print `Mismatch at {i} {actual[i]} {expected[i]}\n` else ()
+    );
+    print "CUDA complete\n"
+  );

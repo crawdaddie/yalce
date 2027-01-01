@@ -3509,10 +3509,9 @@ static AudioValue audio_builtin_emit_array_trigger(const AudioBuiltin *builtin,
                                                    Ast *origin,
                                                    AudioValue *args,
                                                    size_t argc);
-static AudioValue audio_builtin_emit_array_env(const AudioBuiltin *builtin,
-                                               AudioCompileCtx *audio,
-                                               Ast *origin, AudioValue *args,
-                                               size_t argc);
+static AudioValue emit_array_controls(const AudioBuiltin *builtin,
+                                      AudioCompileCtx *audio, Ast *origin,
+                                      AudioValue *args, size_t argc);
 static AudioValue audio_builtin_emit_list_env(const AudioBuiltin *builtin,
                                               AudioCompileCtx *audio,
                                               Ast *origin, AudioValue *args,
@@ -3748,6 +3747,13 @@ static const AudioBuiltin audio_builtins[] = {
      .lane_expand_mask = 0,
      .arg_order = NULL,
      .kernel_argc = 0},
+
+    // The optional RAVE library owns inference and advances once per stereo pair.
+    {.name = "rave_stream",
+     .source_argc = 7,
+     .kernel_symbol = "ylc_rave_kernel",
+     .emit = audio_builtin_emit_num_stateless,
+     .lane_expand_mask = AUDIO_ARG_MASK(6)},
 
     {.name = "fold2",
      .source_argc = 2,
@@ -4112,6 +4118,33 @@ static const AudioBuiltin audio_builtins[] = {
      .arg_order = NULL,
      .kernel_argc = 0},
 
+    {.name = "cheby",
+     .source_argc = 2,
+     .kernel_symbol = "ylc_audio_cheby_kernel",
+     .emit = audio_builtin_emit_tabread,
+     .lane_expand_mask = AUDIO_ARG_MASK(1)},
+
+    {.name = "shaper_sweep",
+     .source_argc = 4,
+     .kernel_symbol = "ylc_audio_shaper_sweep",
+     .emit = emit_array_controls,
+     .lane_expand_mask = AUDIO_ARG_MASK(2) | AUDIO_ARG_MASK(3)},
+
+    {.name = "wavetable_osc",
+     .source_argc = 4,
+     .kernel_symbol = "ylc_audio_wavetable_osc",
+     .emit = emit_array_controls,
+     .state_size = sizeof(PhasorState),
+     .state_align = __alignof__(PhasorState),
+     .state_name = "wavetable.phase",
+     .lane_expand_mask = AUDIO_ARG_MASK(2) | AUDIO_ARG_MASK(3)},
+
+    {.name = "shaper",
+     .source_argc = 2,
+     .kernel_symbol = "ylc_audio_shaper_kernel",
+     .emit = audio_builtin_emit_tabread,
+     .lane_expand_mask = AUDIO_ARG_MASK(1)},
+
     {.name = "tabread",
      .source_argc = 2,
      .kernel_symbol = "ylc_audio_tabread_kernel",
@@ -4355,7 +4388,7 @@ static const AudioBuiltin audio_builtins[] = {
     {.name = "array_env",
      .source_argc = 3,
      .kernel_symbol = "ylc_audio_array_env_kernel",
-     .emit = audio_builtin_emit_array_env,
+     .emit = emit_array_controls,
      .state_size = sizeof(ArrayEnvState),
      .state_align = __alignof__(ArrayEnvState),
      .state_name = "array_env.state",
@@ -5249,7 +5282,7 @@ static AudioValue audio_mir_emit_array_control_values(
     const char *state_name, size_t state_size, size_t state_align,
     uint64_t control_expand_mask) {
   if (!audio || !origin || !controls || control_count == 0 || !kernel_symbol ||
-      !state_name) {
+      (state_size && !state_name)) {
     return AUDIO_VALUE_NULL;
   }
 
@@ -5302,17 +5335,21 @@ static AudioValue audio_mir_emit_array_control_values(
   }
 
   for (int lane = 0; lane < lanes; ++lane) {
-    const char *slot_name =
-        lanes > 1 ? mir_arena_printf(audio->arena, "%s.%d", state_name, lane)
-                  : state_name;
-    AudioStateSlot *slot = audio_mir_reserve_state_block(
-        audio, state_size, state_align, slot_name);
-    if (!slot) {
-      return AUDIO_VALUE_NULL;
+    MirValueId state_ptr = audio->state_param;
+    if (state_size) {
+      const char *slot_name =
+          lanes > 1 ? mir_arena_printf(audio->arena, "%s.%d", state_name, lane)
+                    : state_name;
+      AudioStateSlot *slot = audio_mir_reserve_state_block(
+          audio, state_size, state_align, slot_name);
+      if (!slot) {
+        return AUDIO_VALUE_NULL;
+      }
+      state_ptr = audio_mir_state_slot_ptr(
+          audio, b, origin, audio->state_param, slot->offset, &t_char);
+    } else if (state_ptr == MIR_NO_VALUE) {
+      state_ptr = mir_const_undef(b, audio->ptr_char_type, origin);
     }
-
-    MirValueId state_ptr = audio_mir_state_slot_ptr(
-        audio, b, origin, audio->state_param, slot->offset, &t_char);
     if (state_ptr == MIR_NO_VALUE) {
       return AUDIO_VALUE_NULL;
     }
@@ -6222,27 +6259,18 @@ static AudioValue audio_builtin_emit_adsr_array(const AudioBuiltin *builtin,
       control_mask);
 }
 
-static AudioValue audio_builtin_emit_array_env(const AudioBuiltin *builtin,
-                                               AudioCompileCtx *audio,
-                                               Ast *origin, AudioValue *args,
-                                               size_t argc) {
-  if (!builtin || argc != 3) {
+static AudioValue emit_array_controls(const AudioBuiltin *builtin,
+                                      AudioCompileCtx *audio, Ast *origin,
+                                      AudioValue *args, size_t argc) {
+  if (!builtin || argc != (size_t)builtin->source_argc || argc < 2) {
     return AUDIO_VALUE_NULL;
   }
 
-  uint64_t control_mask = 0;
-  if (builtin->lane_expand_mask & AUDIO_ARG_MASK(1)) {
-    control_mask |= AUDIO_ARG_MASK(0);
-  }
-  if (builtin->lane_expand_mask & AUDIO_ARG_MASK(2)) {
-    control_mask |= AUDIO_ARG_MASK(1);
-  }
-
-  AudioValue controls[] = {args[1], args[2]};
+  // The shared array occupies argument zero, before the lane controls.
   return audio_mir_emit_array_control_values(
-      audio, origin, args[0], controls, 2, builtin->kernel_symbol,
+      audio, origin, args[0], args + 1, argc - 1, builtin->kernel_symbol,
       builtin->state_name, builtin->state_size, builtin->state_align,
-      control_mask);
+      builtin->lane_expand_mask >> 1);
 }
 
 static AudioValue audio_builtin_emit_list_env(const AudioBuiltin *builtin,
